@@ -33,24 +33,9 @@ func TestPrometheusIncreaseAlertsFireOnSingleEvents(t *testing.T) {
 	checked := 0
 	for _, group := range rules.Groups {
 		for _, rule := range group.Rules {
-			matches := increaseRange.FindAllStringSubmatch(rule.Expr, -1)
-			if len(matches) == 0 {
-				continue
+			if checkIncreaseAlertTiming(t, rel, rule, increaseRange) {
+				checked++
 			}
-			pending, err := time.ParseDuration(rule.For)
-			if err != nil {
-				t.Fatalf("%s alert %s for = %q: %v", rel, rule.Alert, rule.For, err)
-			}
-			for _, match := range matches {
-				window, err := time.ParseDuration(match[1])
-				if err != nil {
-					t.Fatalf("%s alert %s range %q: %v", rel, rule.Alert, match[1], err)
-				}
-				if pending >= window {
-					t.Fatalf("%s alert %s waits for %s on an increase over %s; a single event leaves the range before the alert fires", rel, rule.Alert, pending, window)
-				}
-			}
-			checked++
 		}
 	}
 	// PackmonMetricsStoreReadFailure, PackmonDegradedResponses and
@@ -58,4 +43,26 @@ func TestPrometheusIncreaseAlertsFireOnSingleEvents(t *testing.T) {
 	if checked < 3 {
 		t.Fatalf("%s: checked %d increase() alerts, want at least 3", rel, checked)
 	}
+}
+
+func checkIncreaseAlertTiming(t *testing.T, rel string, rule prometheusAlertRule, increaseRange *regexp.Regexp) bool {
+	t.Helper()
+	matches := increaseRange.FindAllStringSubmatch(rule.Expr, -1)
+	if len(matches) == 0 {
+		return false
+	}
+	pending, err := time.ParseDuration(rule.For)
+	if err != nil {
+		t.Fatalf("%s alert %s for = %q: %v", rel, rule.Alert, rule.For, err)
+	}
+	for _, match := range matches {
+		window, err := time.ParseDuration(match[1])
+		if err != nil {
+			t.Fatalf("%s alert %s range %q: %v", rel, rule.Alert, match[1], err)
+		}
+		if pending >= window {
+			t.Fatalf("%s alert %s waits for %s on an increase over %s; a single event leaves the range before the alert fires", rel, rule.Alert, pending, window)
+		}
+	}
+	return true
 }

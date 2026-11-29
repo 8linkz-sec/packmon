@@ -106,12 +106,7 @@ func scanTemplateFile(file, source string, markup *templateMarkup) {
 				open = append(open, tag)
 			}
 		case html.EndTagToken:
-			for i := len(open) - 1; i >= 0; i-- {
-				if open[i].name == token.Data {
-					open = open[:i]
-					break
-				}
-			}
+			open = closeTemplateTag(open, token.Data)
 		case html.TextToken:
 			if len(open) > 0 && strings.TrimSpace(token.Data) != "" {
 				markup.texts = append(markup.texts, templateText{
@@ -121,6 +116,15 @@ func scanTemplateFile(file, source string, markup *templateMarkup) {
 		}
 		line += strings.Count(raw, "\n")
 	}
+}
+
+func closeTemplateTag(open []*templateTag, name string) []*templateTag {
+	for i := len(open) - 1; i >= 0; i-- {
+		if open[i].name == name {
+			return open[:i]
+		}
+	}
+	return open
 }
 
 func normalizeAccessibleText(text string) string {

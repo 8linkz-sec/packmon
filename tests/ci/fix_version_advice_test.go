@@ -28,43 +28,7 @@ func TestFixVersionAdviceStaysVersionAware(t *testing.T) {
 	var offenders []string
 
 	err := filepath.WalkDir(repoRoot, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
-			switch entry.Name() {
-			case ".git", ".gotmp", "node_modules", "vendor":
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		// internal/version owns both functions and legitimately calls the blind
-		// one as the documented fallback.
-		if strings.Contains(filepath.ToSlash(path), "/internal/version/") {
-			return nil
-		}
-
-		data, readErr := os.ReadFile(path) //nolint:gosec // repository walk over checked-in sources
-		if readErr != nil {
-			return readErr
-		}
-		for lineNumber, line := range strings.Split(string(data), "\n") {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "//") {
-				continue
-			}
-			// Match the blind call without matching the version-aware "...For(".
-			for _, blind := range []string{"ExtractFixedVersion(", "ExtractFixedVersionConstraint("} {
-				if strings.Contains(line, blind) {
-					offenders = append(offenders,
-						filepath.ToSlash(path)+":"+itoa(lineNumber+1)+" calls "+strings.TrimSuffix(blind, "("))
-				}
-			}
-		}
-		return nil
+		return collectBlindFixedVersionCalls(path, entry, walkErr, &offenders)
 	})
 	if err != nil {
 		t.Fatalf("walk repository: %v", err)
@@ -75,6 +39,58 @@ func TestFixVersionAdviceStaysVersionAware(t *testing.T) {
 			"Use version.ExtractFixedVersionFor / ExtractFixedVersionConstraintFor instead: they select\n"+
 			"the fix from the range the installed version falls in. See internal/version/fixed_for_version.go.",
 			strings.Join(offenders, "\n  "))
+	}
+}
+
+func collectBlindFixedVersionCalls(path string, entry os.DirEntry, walkErr error, offenders *[]string) error {
+	if walkErr != nil {
+		return walkErr
+	}
+	if entry.IsDir() {
+		if skipBlindFixedVersionDirectory(entry.Name()) {
+			return filepath.SkipDir
+		}
+		return nil
+	}
+	if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		return nil
+	}
+	// internal/version owns both functions and legitimately calls the blind
+	// one as the documented fallback.
+	if strings.Contains(filepath.ToSlash(path), "/internal/version/") {
+		return nil
+	}
+
+	data, readErr := os.ReadFile(path) //nolint:gosec // repository walk over checked-in sources
+	if readErr != nil {
+		return readErr
+	}
+	appendBlindFixedVersionCalls(path, string(data), offenders)
+	return nil
+}
+
+func appendBlindFixedVersionCalls(path, source string, offenders *[]string) {
+	for lineNumber, line := range strings.Split(source, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "//") {
+			continue
+		}
+		// Match the blind call without matching the version-aware "...For(".
+		for _, blind := range []string{"ExtractFixedVersion(", "ExtractFixedVersionConstraint("} {
+			if strings.Contains(line, blind) {
+				*offenders = append(*offenders,
+					filepath.ToSlash(path)+":"+itoa(lineNumber+1)+" calls "+strings.TrimSuffix(blind, "("))
+			}
+		}
+	}
+}
+
+func skipBlindFixedVersionDirectory(name string) bool {
+	switch name {
+	case ".git", ".gotmp", "node_modules", "vendor":
+		return true
+	default:
+		return false
 	}
 }
 

@@ -59,25 +59,7 @@ func HandleFeeds(store Store, renderer *Renderer, logger *slog.Logger) http.Hand
 			if feedhealth.IsSyntheticStatus(s.FeedName) {
 				continue
 			}
-			status, reason := feedHealth(s)
-			row := FeedRow{
-				FeedName:       s.FeedName,
-				Status:         status,
-				StatusReason:   reason,
-				LastSyncAt:     s.LastSyncAt,
-				LastSyncStatus: s.LastSyncStatus,
-				EntriesSynced:  s.EntriesSynced,
-				EntriesTotal:   s.EntriesTotal,
-				RejectedCount:  feedhealth.RejectedRecordCount(s),
-				LastError:      logsafe.RedactDiagnosticMessage(s.LastError),
-			}
-			if s.LastSyncAt != nil {
-				row.LastSyncAtTime = *s.LastSyncAt
-			}
-			if s.LastSyncDuration != nil {
-				row.DurationStr = s.LastSyncDuration.Round(time.Millisecond).String()
-			}
-			rows = append(rows, row)
+			rows = append(rows, feedStatusRow(s))
 		}
 
 		data := FeedStatusData{
@@ -86,21 +68,46 @@ func HandleFeeds(store Store, renderer *Renderer, logger *slog.Logger) http.Hand
 			LoadError: loadError,
 		}
 
-		// Partial response for HTMX polling.
-		if partial == "status" && isHTMXRequest(r) {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			if err := renderer.RenderPartial(w, "feeds.html", "feed-status-partial", data); err != nil {
-				logger.Error("feeds: partial render failed", requestLogAttrs(r, "error", err)...)
-				http.Error(w, "internal server error", http.StatusInternalServerError)
-			}
-			return
-		}
+		renderFeeds(w, r, renderer, logger, partial, data)
+	}
+}
 
-		if err := renderer.Render(w, "feeds.html", data); err != nil {
-			logger.Error("feeds: render failed", requestLogAttrs(r, "error", err)...)
+func renderFeeds(w http.ResponseWriter, r *http.Request, renderer *Renderer, logger *slog.Logger, partial string, data FeedStatusData) {
+	// Partial response for HTMX polling.
+	if partial == "status" && isHTMXRequest(r) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if err := renderer.RenderPartial(w, "feeds.html", "feed-status-partial", data); err != nil {
+			logger.Error("feeds: partial render failed", requestLogAttrs(r, "error", err)...)
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 		}
+		return
 	}
+	if err := renderer.Render(w, "feeds.html", data); err != nil {
+		logger.Error("feeds: render failed", requestLogAttrs(r, "error", err)...)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+	}
+}
+
+func feedStatusRow(s db.FeedSyncStatus) FeedRow {
+	status, reason := feedHealth(s)
+	row := FeedRow{
+		FeedName:       s.FeedName,
+		Status:         status,
+		StatusReason:   reason,
+		LastSyncAt:     s.LastSyncAt,
+		LastSyncStatus: s.LastSyncStatus,
+		EntriesSynced:  s.EntriesSynced,
+		EntriesTotal:   s.EntriesTotal,
+		RejectedCount:  feedhealth.RejectedRecordCount(s),
+		LastError:      logsafe.RedactDiagnosticMessage(s.LastError),
+	}
+	if s.LastSyncAt != nil {
+		row.LastSyncAtTime = *s.LastSyncAt
+	}
+	if s.LastSyncDuration != nil {
+		row.DurationStr = s.LastSyncDuration.Round(time.Millisecond).String()
+	}
+	return row
 }
 
 func isHTMXRequest(r *http.Request) bool {

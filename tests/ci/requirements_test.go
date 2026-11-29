@@ -184,20 +184,25 @@ func TestAutoSBOMRequirementsDoNotAdvertiseUnsupportedLockManagersAsTargets(t *t
 		filepath.Join("scripts", "lib", "requirements.sh"),
 		filepath.Join("scripts", "lib", "requirements.ps1"),
 	} {
-		data, err := os.ReadFile(filepath.Join(root, rel)) //nolint:gosec // static repository fixture path.
-		if err != nil {
-			t.Fatalf("read %s: %v", rel, err)
+		assertUnsupportedLockfileGuards(t, root, rel)
+	}
+}
+
+func assertUnsupportedLockfileGuards(t *testing.T, root, rel string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, rel)) //nolint:gosec // static repository fixture path.
+	if err != nil {
+		t.Fatalf("read %s: %v", rel, err)
+	}
+	text := string(data)
+	for _, want := range []string{"pnpm-lock.yaml", "yarn.lock", "package-lock.json", "npm-shrinkwrap.json"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("%s missing node lockfile skip guard marker %q", rel, want)
 		}
-		text := string(data)
-		for _, want := range []string{"pnpm-lock.yaml", "yarn.lock", "package-lock.json", "npm-shrinkwrap.json"} {
-			if !strings.Contains(text, want) {
-				t.Fatalf("%s missing node lockfile skip guard marker %q", rel, want)
-			}
-		}
-		for _, forbidden := range []string{"pipfile|pipfile.lock", `"pipfile"`, `"pipfile.lock"`} {
-			if strings.Contains(strings.ToLower(text), forbidden) {
-				t.Fatalf("%s still maps unsupported Pipenv target marker %q", rel, forbidden)
-			}
+	}
+	for _, forbidden := range []string{"pipfile|pipfile.lock", `"pipfile"`, `"pipfile.lock"`} {
+		if strings.Contains(strings.ToLower(text), forbidden) {
+			t.Fatalf("%s still maps unsupported Pipenv target marker %q", rel, forbidden)
 		}
 	}
 }
@@ -234,6 +239,11 @@ func TestGoAutoSBOMRequirementsUseGoToolchainOnly(t *testing.T) {
 		t.Fatal("REQUIREMENTS.md still documents cyclonedx-gomod as a Go auto-SBOM target requirement")
 	}
 
+	assertGoAutoSBOMScriptMarkers(t, root)
+}
+
+func assertGoAutoSBOMScriptMarkers(t *testing.T, root string) {
+	t.Helper()
 	scriptMarkers := map[string][]string{
 		filepath.Join("scripts", "lib", "requirements.sh"): {
 			"AUTO_SBOM_MANIFESTS_PATH=\"$ROOT_DIR/internal/sbomgen/auto_sbom_manifests.tsv\"",

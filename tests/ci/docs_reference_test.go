@@ -206,18 +206,7 @@ func TestPrometheusStarterAlertsCoverPackmonHealthSignals(t *testing.T) {
 		t.Fatalf("%s must define at least one Prometheus rule group", rel)
 	}
 
-	alerts := map[string]prometheusAlertRule{}
-	for _, group := range rules.Groups {
-		if strings.TrimSpace(group.Name) == "" {
-			t.Fatalf("%s contains a rule group without a name", rel)
-		}
-		for _, rule := range group.Rules {
-			if rule.Alert == "" {
-				continue
-			}
-			alerts[rule.Alert] = rule
-		}
-	}
+	alerts := starterAlertsFromRules(t, rel, rules)
 
 	requiredAlerts := map[string][]string{
 		"PackmonDBPoolSaturation":        {"packmon_db_pool_connections"},
@@ -234,28 +223,7 @@ func TestPrometheusStarterAlertsCoverPackmonHealthSignals(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s missing starter alert %s", rel, alertName)
 		}
-		if strings.TrimSpace(rule.For) == "" {
-			t.Fatalf("%s alert %s missing sustained threshold duration", rel, alertName)
-		}
-		if got := rule.Labels["service"]; got != "packmon" {
-			t.Fatalf("%s alert %s service label = %q, want packmon", rel, alertName, got)
-		}
-		if got := strings.TrimSpace(rule.Labels["severity"]); got == "" {
-			t.Fatalf("%s alert %s missing severity label", rel, alertName)
-		}
-		for _, annotation := range []string{"summary", "description", "runbook_url"} {
-			if strings.TrimSpace(rule.Annotations[annotation]) == "" {
-				t.Fatalf("%s alert %s missing %s annotation", rel, alertName, annotation)
-			}
-		}
-		if runbook := rule.Annotations["runbook_url"]; !strings.HasPrefix(runbook, "docs/runbook.md#") {
-			t.Fatalf("%s alert %s runbook_url = %q, want docs/runbook.md anchor", rel, alertName, runbook)
-		}
-		for _, marker := range metricMarkers {
-			if !strings.Contains(rule.Expr, marker) {
-				t.Fatalf("%s alert %s expression missing metric %s", rel, alertName, marker)
-			}
-		}
+		assertStarterAlertHealthSignal(t, rel, alertName, rule, metricMarkers)
 	}
 
 	runbookData, err := os.ReadFile(filepath.Join(root, "docs", "runbook.md")) //nolint:gosec // static repository documentation path.
@@ -264,6 +232,49 @@ func TestPrometheusStarterAlertsCoverPackmonHealthSignals(t *testing.T) {
 	}
 	if !strings.Contains(string(runbookData), "docs/monitoring/packmon-alerts.yml") {
 		t.Fatal("docs/runbook.md must link the versioned Packmon Prometheus starter alert rules")
+	}
+}
+
+func starterAlertsFromRules(t *testing.T, rel string, rules prometheusRulesFile) map[string]prometheusAlertRule {
+	t.Helper()
+	alerts := map[string]prometheusAlertRule{}
+	for _, group := range rules.Groups {
+		if strings.TrimSpace(group.Name) == "" {
+			t.Fatalf("%s contains a rule group without a name", rel)
+		}
+		for _, rule := range group.Rules {
+			if rule.Alert == "" {
+				continue
+			}
+			alerts[rule.Alert] = rule
+		}
+	}
+	return alerts
+}
+
+func assertStarterAlertHealthSignal(t *testing.T, rel, alertName string, rule prometheusAlertRule, metricMarkers []string) {
+	t.Helper()
+	if strings.TrimSpace(rule.For) == "" {
+		t.Fatalf("%s alert %s missing sustained threshold duration", rel, alertName)
+	}
+	if got := rule.Labels["service"]; got != "packmon" {
+		t.Fatalf("%s alert %s service label = %q, want packmon", rel, alertName, got)
+	}
+	if got := strings.TrimSpace(rule.Labels["severity"]); got == "" {
+		t.Fatalf("%s alert %s missing severity label", rel, alertName)
+	}
+	for _, annotation := range []string{"summary", "description", "runbook_url"} {
+		if strings.TrimSpace(rule.Annotations[annotation]) == "" {
+			t.Fatalf("%s alert %s missing %s annotation", rel, alertName, annotation)
+		}
+	}
+	if runbook := rule.Annotations["runbook_url"]; !strings.HasPrefix(runbook, "docs/runbook.md#") {
+		t.Fatalf("%s alert %s runbook_url = %q, want docs/runbook.md anchor", rel, alertName, runbook)
+	}
+	for _, marker := range metricMarkers {
+		if !strings.Contains(rule.Expr, marker) {
+			t.Fatalf("%s alert %s expression missing metric %s", rel, alertName, marker)
+		}
 	}
 }
 
@@ -359,32 +370,36 @@ func TestPrometheusStarterAlertsHaveUniqueValidMetadataAndRunbookAnchors(t *test
 func markdownHeadingAnchors(markdown string) map[string]int {
 	anchors := make(map[string]int)
 	for _, line := range strings.Split(markdown, "\n") {
-		heading := strings.TrimSpace(line)
-		heading = strings.TrimLeft(heading, "#")
-		if heading == strings.TrimSpace(line) {
-			continue
-		}
-		heading = strings.TrimSpace(heading)
-		var anchor strings.Builder
-		previousHyphen := false
-		for _, r := range strings.ToLower(heading) {
-			switch {
-			case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-				anchor.WriteRune(r)
-				previousHyphen = false
-			case r == ' ' || r == '-':
-				if anchor.Len() > 0 && !previousHyphen {
-					anchor.WriteByte('-')
-					previousHyphen = true
-				}
-			}
-		}
-		value := strings.TrimSuffix(anchor.String(), "-")
+		value := markdownHeadingAnchor(line)
 		if value != "" {
 			anchors[value]++
 		}
 	}
 	return anchors
+}
+
+func markdownHeadingAnchor(line string) string {
+	heading := strings.TrimSpace(line)
+	heading = strings.TrimLeft(heading, "#")
+	if heading == strings.TrimSpace(line) {
+		return ""
+	}
+	heading = strings.TrimSpace(heading)
+	var anchor strings.Builder
+	previousHyphen := false
+	for _, r := range strings.ToLower(heading) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			anchor.WriteRune(r)
+			previousHyphen = false
+		case r == ' ' || r == '-':
+			if anchor.Len() > 0 && !previousHyphen {
+				anchor.WriteByte('-')
+				previousHyphen = true
+			}
+		}
+	}
+	return strings.TrimSuffix(anchor.String(), "-")
 }
 
 type prometheusRulesFile struct {

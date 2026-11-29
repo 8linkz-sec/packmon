@@ -224,26 +224,31 @@ func TestDockerComposePostgresDataStaysInsideNamedVolume(t *testing.T) {
 	for _, name := range []string{"docker-compose.yml", "docker-compose.server.yml"} {
 		name := name
 		t.Run(name, func(t *testing.T) {
-			compose := readComposeContract(t, name)
-			postgres := requireComposeService(t, compose, "postgres")
-			server := requireComposeService(t, compose, "packmon-server")
-			const pgMount = "/var/lib/postgresql/data"
-			pgdata := path.Clean(postgres.Environment["PGDATA"])
-			rel, err := filepath.Rel(filepath.FromSlash(pgMount), filepath.FromSlash(pgdata))
-			if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				t.Fatalf("PGDATA %q is not a child of %q", pgdata, pgMount)
-			}
-			_, postgresDeclared := compose.Volumes["postgres-data"]
-			if !slices.Contains(postgres.Volumes, "postgres-data:/var/lib/postgresql/data") || !postgresDeclared {
-				t.Fatalf("postgres volume contract = volumes %#v declarations %#v", postgres.Volumes, compose.Volumes)
-			}
-			if !slices.Contains(server.Volumes, "feed-data:/data/feeds") || server.Environment["PACKMON_FEED_DATA_DIR"] != map[string]string{"docker-compose.yml": "${PACKMON_FEED_DATA_DIR:-/data/feeds}", "docker-compose.server.yml": "/data/feeds"}[name] {
-				t.Fatalf("feed volume contract = environment %#v volumes %#v", server.Environment, server.Volumes)
-			}
-			if _, ok := compose.Volumes["feed-data"]; !ok {
-				t.Fatal("feed-data named volume is not declared")
-			}
+			assertPostgresDataVolume(t, name)
 		})
+	}
+}
+
+func assertPostgresDataVolume(t *testing.T, name string) {
+	t.Helper()
+	compose := readComposeContract(t, name)
+	postgres := requireComposeService(t, compose, "postgres")
+	server := requireComposeService(t, compose, "packmon-server")
+	const pgMount = "/var/lib/postgresql/data"
+	pgdata := path.Clean(postgres.Environment["PGDATA"])
+	rel, err := filepath.Rel(filepath.FromSlash(pgMount), filepath.FromSlash(pgdata))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		t.Fatalf("PGDATA %q is not a child of %q", pgdata, pgMount)
+	}
+	_, postgresDeclared := compose.Volumes["postgres-data"]
+	if !slices.Contains(postgres.Volumes, "postgres-data:/var/lib/postgresql/data") || !postgresDeclared {
+		t.Fatalf("postgres volume contract = volumes %#v declarations %#v", postgres.Volumes, compose.Volumes)
+	}
+	if !slices.Contains(server.Volumes, "feed-data:/data/feeds") || server.Environment["PACKMON_FEED_DATA_DIR"] != map[string]string{"docker-compose.yml": "${PACKMON_FEED_DATA_DIR:-/data/feeds}", "docker-compose.server.yml": "/data/feeds"}[name] {
+		t.Fatalf("feed volume contract = environment %#v volumes %#v", server.Environment, server.Volumes)
+	}
+	if _, ok := compose.Volumes["feed-data"]; !ok {
+		t.Fatal("feed-data named volume is not declared")
 	}
 }
 
