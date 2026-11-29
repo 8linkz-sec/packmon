@@ -34,33 +34,7 @@ func TestMetricsStoreContractRequiresStoreDerivedSeries(t *testing.T) {
 		t.Fatalf("ParseFile() error = %v", err)
 	}
 
-	var metricsStore *ast.InterfaceType
-	var handler *ast.FuncDecl
-	for _, decl := range file.Decls {
-		switch decl := decl.(type) {
-		case *ast.GenDecl:
-			for _, spec := range decl.Specs {
-				typeSpec, ok := spec.(*ast.TypeSpec)
-				if !ok {
-					continue
-				}
-				switch typeSpec.Name.Name {
-				case "scanTotalsProvider", "dbPoolStatsProvider":
-					t.Fatalf("telemetry.go still declares optional provider %s", typeSpec.Name.Name)
-				case "MetricsStore":
-					var ok bool
-					metricsStore, ok = typeSpec.Type.(*ast.InterfaceType)
-					if !ok {
-						t.Fatalf("MetricsStore is %T, want interface", typeSpec.Type)
-					}
-				}
-			}
-		case *ast.FuncDecl:
-			if decl.Name.Name == "MetricsHandlerWithRegistry" {
-				handler = decl
-			}
-		}
-	}
+	metricsStore, handler := metricsStoreContractDeclarations(t, file)
 	if metricsStore == nil {
 		t.Fatal("telemetry.go missing explicit MetricsStore interface")
 	}
@@ -85,6 +59,41 @@ func TestMetricsStoreContractRequiresStoreDerivedSeries(t *testing.T) {
 	if got := handlerParamTypeName(handler, 1); got != "MetricsStore" {
 		t.Fatalf("MetricsHandlerWithRegistry store parameter type = %q, want MetricsStore", got)
 	}
+}
+
+func metricsStoreContractDeclarations(t *testing.T, file *ast.File) (*ast.InterfaceType, *ast.FuncDecl) {
+	t.Helper()
+	var metricsStore *ast.InterfaceType
+	var handler *ast.FuncDecl
+	for _, decl := range file.Decls {
+		if general, ok := decl.(*ast.GenDecl); ok {
+			metricsStore = metricsStoreTypeDeclaration(t, general, metricsStore)
+		}
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == "MetricsHandlerWithRegistry" {
+			handler = fn
+		}
+	}
+	return metricsStore, handler
+}
+
+func metricsStoreTypeDeclaration(t *testing.T, general *ast.GenDecl, current *ast.InterfaceType) *ast.InterfaceType {
+	t.Helper()
+	for _, spec := range general.Specs {
+		typeSpec, ok := spec.(*ast.TypeSpec)
+		if !ok {
+			continue
+		}
+		switch typeSpec.Name.Name {
+		case "scanTotalsProvider", "dbPoolStatsProvider":
+			t.Fatalf("telemetry.go still declares optional provider %s", typeSpec.Name.Name)
+		case "MetricsStore":
+			current, ok = typeSpec.Type.(*ast.InterfaceType)
+			if !ok {
+				t.Fatalf("MetricsStore is %T, want interface", typeSpec.Type)
+			}
+		}
+	}
+	return current
 }
 
 func interfaceMethodNames(iface *ast.InterfaceType) map[string]bool {
@@ -127,14 +136,7 @@ func TestWriteMetricsDelegatesToMetricGroupWriters(t *testing.T) {
 		t.Fatalf("ParseFile() error = %v", err)
 	}
 
-	funcs := make(map[string]*ast.FuncDecl)
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok {
-			continue
-		}
-		funcs[fn.Name.Name] = fn
-	}
+	funcs := metricWriterDeclarations(file)
 
 	want := []string{
 		"writeProcessMetrics",
@@ -168,6 +170,21 @@ func TestWriteMetricsDelegatesToMetricGroupWriters(t *testing.T) {
 		t.Fatalf("writeMetrics statement count = %d, want %d dispatcher statements", got, wantLen)
 	}
 
+	assertMetricWriterOrder(t, writeMetrics, want)
+}
+
+func metricWriterDeclarations(file *ast.File) map[string]*ast.FuncDecl {
+	funcs := make(map[string]*ast.FuncDecl)
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok {
+			funcs[fn.Name.Name] = fn
+		}
+	}
+	return funcs
+}
+
+func assertMetricWriterOrder(t *testing.T, writeMetrics *ast.FuncDecl, want []string) {
+	t.Helper()
 	var got []string
 	for i, stmt := range writeMetrics.Body.List {
 		if i == 8 {
