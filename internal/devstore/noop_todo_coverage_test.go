@@ -85,6 +85,14 @@ func TestNoopFeedRevisionFallbacksAndCopies(t *testing.T) {
 
 	ctx := context.Background()
 	store := newNoopStore()
+	zero := time.Time{}
+	assertNoopFeedStatusOrdering(t, store, ctx)
+	assertNoopFeedConfigRevisions(t, store, ctx, zero)
+	assertNoopSystemSettingsRevisions(t, ctx, zero)
+}
+
+func assertNoopFeedStatusOrdering(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if status, err := store.GetFeedSyncStatus(ctx, "missing"); err != nil || status != nil {
 		t.Fatalf("GetFeedSyncStatus(missing) = %+v, %v; want nil, nil", status, err)
 	}
@@ -97,8 +105,10 @@ func TestNoopFeedRevisionFallbacksAndCopies(t *testing.T) {
 	if err != nil || len(statuses) != 2 || statuses[0].FeedName != "a-feed" {
 		t.Fatalf("ListFeedSyncStatuses() = %+v, %v; want sorted statuses", statuses, err)
 	}
+}
 
-	zero := time.Time{}
+func assertNoopFeedConfigRevisions(t *testing.T, store *Store, ctx context.Context, zero time.Time) {
+	t.Helper()
 	interval := 15 * time.Minute
 	if err := store.UpsertFeedConfigWithAudit(ctx, &db.FeedConfig{
 		FeedName: " OSV ", SyncInterval: &interval, ExpectedUpdatedAt: &zero,
@@ -137,7 +147,10 @@ func TestNoopFeedRevisionFallbacksAndCopies(t *testing.T) {
 	if err != nil || len(configs) != 2 || configs[0].FeedName != "alpha" || configs[1].FeedName != "osv" {
 		t.Fatalf("ListFeedConfigs(sorted) = %+v, %v", configs, err)
 	}
+}
 
+func assertNoopSystemSettingsRevisions(t *testing.T, ctx context.Context, zero time.Time) {
+	t.Helper()
 	settingsStore := newNoopStore()
 	if err := settingsStore.UpsertSystemSettingsWithAudit(ctx, &db.SystemSettings{
 		BlockThreshold: "HIGH", ExpectedUpdatedAt: &zero,
@@ -304,6 +317,14 @@ func TestNoopQueueStatusAndRetentionEdges(t *testing.T) {
 
 	ctx := context.Background()
 	store := newNoopStore()
+	assertNoopClaimErrors(t, store, ctx)
+	assertNoopEnqueueStatusEdges(t, store, ctx)
+	old := assertNoopCheckStatusRetention(t, store, ctx)
+	assertNoopQueueStatsAndPagination(t, store, ctx, old)
+}
+
+func assertNoopClaimErrors(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if err := store.CompleteClaimedRefresh(ctx, 1, nil, nil); err == nil {
 		t.Fatal("CompleteClaimedRefresh(nil claim) error = nil")
 	}
@@ -311,7 +332,10 @@ func TestNoopQueueStatusAndRetentionEdges(t *testing.T) {
 	if err := store.CompleteClaimedRefresh(ctx, 404, &claim, nil); err != nil {
 		t.Fatalf("CompleteClaimedRefresh(missing) error = %v", err)
 	}
+}
 
+func assertNoopEnqueueStatusEdges(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	created, position, err := store.EnqueueRefresh(ctx, &db.RefreshJob{
 		Ecosystem: "npm", Name: "terminal", Source: "socket", Status: "DONE",
 	})
@@ -336,7 +360,10 @@ func TestNoopQueueStatusAndRetentionEdges(t *testing.T) {
 	if got := store.refreshJobs[1]; got.Name != "invalid" || got.Priority != 0 || got.Status != db.RefreshStatusPending {
 		t.Fatalf("duplicate enqueue changed existing job to %+v, want unchanged priority 0 pending job", got)
 	}
+}
 
+func assertNoopCheckStatusRetention(t *testing.T, store *Store, ctx context.Context) time.Time {
+	t.Helper()
 	old := time.Now().UTC().Add(-48 * time.Hour)
 	fresh := time.Now().UTC()
 	for _, status := range []db.PackageCheckStatus{
@@ -360,7 +387,11 @@ func TestNoopQueueStatusAndRetentionEdges(t *testing.T) {
 	if got, _ := store.GetPackageCheckStatus(ctx, "npm", "other-source", "other"); got == nil {
 		t.Fatal("PrunePackageCheckStatus removed non-socket row")
 	}
+	return old
+}
 
+func assertNoopQueueStatsAndPagination(t *testing.T, store *Store, ctx context.Context, old time.Time) {
+	t.Helper()
 	store.mu.Lock()
 	store.refreshJobs = append(store.refreshJobs,
 		db.RefreshJob{ID: 20, Name: "newest-paused", Status: db.RefreshStatusPaused, Source: "socket", RequestedAt: old},
@@ -438,6 +469,12 @@ func TestNoopScanLogPaginationAndSearchEdges(t *testing.T) {
 
 	ctx := context.Background()
 	store := newNoopStore()
+	assertNoopScanLogPagination(t, store, ctx)
+	assertNoopPackageSearchEdges(t, store, ctx)
+}
+
+func assertNoopScanLogPagination(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	for _, entry := range []db.ScanLogEntry{
 		{ScanID: "one", IdempotencyKey: "same", ScannedAt: time.Now().UTC()},
 		{ScanID: "duplicate", IdempotencyKey: "same", ScannedAt: time.Now().UTC()},
@@ -466,7 +503,10 @@ func TestNoopScanLogPaginationAndSearchEdges(t *testing.T) {
 	if err != nil || len(recent) != 0 {
 		t.Fatalf("ListRecentScans(offset past end) = %+v, %v", recent, err)
 	}
+}
 
+func assertNoopPackageSearchEdges(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	withdrawn := time.Now().UTC()
 	store.vulnerable = map[string]db.Vulnerability{
 		"ACTIVE": {

@@ -277,6 +277,14 @@ func TestNoopStoreQueueLifecycleAndStuckReset(t *testing.T) {
 	store := newNoopStore()
 	ctx := context.Background()
 
+	first := assertNoopQueuePriorityAndDequeue(t, store, ctx)
+	assertNoopStuckJobReset(t, store, ctx, first)
+	assertNoopQueueRetryAndError(t, store, ctx, first)
+	assertNoopQueuePurgeAndClear(t, store, ctx)
+}
+
+func assertNoopQueuePriorityAndDequeue(t *testing.T, store *Store, ctx context.Context) *db.RefreshJob {
+	t.Helper()
 	createdLow, posLow, err := store.EnqueueRefresh(ctx, &db.RefreshJob{Ecosystem: "npm", Name: "slow", Source: "socket", Priority: 3})
 	if err != nil {
 		t.Fatalf("EnqueueRefresh(low) error = %v", err)
@@ -296,7 +304,11 @@ func TestNoopStoreQueueLifecycleAndStuckReset(t *testing.T) {
 	if first == nil || first.Name != "fast" || first.Status != "processing" {
 		t.Fatalf("first dequeued job = %+v, want fast processing", first)
 	}
+	return first
+}
 
+func assertNoopStuckJobReset(t *testing.T, store *Store, ctx context.Context, first *db.RefreshJob) {
+	t.Helper()
 	old := time.Now().UTC().Add(-10 * time.Minute)
 	store.mu.Lock()
 	for i := range store.refreshJobs {
@@ -312,7 +324,10 @@ func TestNoopStoreQueueLifecycleAndStuckReset(t *testing.T) {
 	if reset != 1 {
 		t.Fatalf("ResetStuckJobs() = %d, want 1", reset)
 	}
+}
 
+func assertNoopQueueRetryAndError(t *testing.T, store *Store, ctx context.Context, first *db.RefreshJob) {
+	t.Helper()
 	if err := store.UpdateQueueJobPriority(ctx, first.ID, 2); err != nil {
 		t.Fatalf("UpdateQueueJobPriority() error = %v", err)
 	}
@@ -349,6 +364,10 @@ func TestNoopStoreQueueLifecycleAndStuckReset(t *testing.T) {
 			t.Fatalf("stored queue error missing %q in %q", want, jobs[0].Error)
 		}
 	}
+}
+
+func assertNoopQueuePurgeAndClear(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	stats, err := store.QueueStats(ctx)
 	if err != nil {
 		t.Fatalf("QueueStats() error = %v", err)
@@ -686,6 +705,14 @@ func TestNoopStoreFeedStatusConfigScanAndAPIKeyHelpers(t *testing.T) {
 	store := newNoopStore()
 	ctx := context.Background()
 
+	assertNoopFeedStatusCopy(t, store, ctx)
+	assertNoopFeedConfigCopy(t, store, ctx)
+	assertNoopScanLogRetention(t, store, ctx)
+	assertNoopAPIKeyTouch(t, store, ctx)
+}
+
+func assertNoopFeedStatusCopy(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	metadata := []byte(`{"etag":"one"}`)
 	now := time.Now().UTC()
 	duration := 2 * time.Second
@@ -718,6 +745,11 @@ func TestNoopStoreFeedStatusConfigScanAndAPIKeyHelpers(t *testing.T) {
 	if status.LastSyncDuration == nil || *status.LastSyncDuration != 2*time.Second {
 		t.Fatalf("feed status LastSyncDuration = %v, want copied duration", status.LastSyncDuration)
 	}
+	assertNoopFeedStatusReadMutation(t, store, ctx, status)
+}
+
+func assertNoopFeedStatusReadMutation(t *testing.T, store *Store, ctx context.Context, status *db.FeedSyncStatus) {
+	t.Helper()
 	status.Metadata[0] = '['
 	*status.LastSyncAt = status.LastSyncAt.Add(48 * time.Hour)
 	*status.LastSyncDuration = 30 * time.Second
@@ -746,7 +778,10 @@ func TestNoopStoreFeedStatusConfigScanAndAPIKeyHelpers(t *testing.T) {
 	if len(listedAgain) != 1 || string(listedAgain[0].Metadata) != `{"etag":"one"}` {
 		t.Fatalf("ListFeedSyncStatuses after mutation = %+v, want stored metadata unchanged", listedAgain)
 	}
+}
 
+func assertNoopFeedConfigCopy(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	interval := 30 * time.Minute
 	if err := store.UpsertFeedConfig(ctx, &db.FeedConfig{FeedName: " GHSA ", Enabled: true, Mode: "self", SyncInterval: &interval}); err != nil {
 		t.Fatalf("UpsertFeedConfig() error = %v", err)
@@ -771,7 +806,10 @@ func TestNoopStoreFeedStatusConfigScanAndAPIKeyHelpers(t *testing.T) {
 	if cfg, _ := store.GetFeedConfig(ctx, "ghsa"); cfg != nil {
 		t.Fatalf("GetFeedConfig(after delete) = %+v, want nil", cfg)
 	}
+}
 
+func assertNoopScanLogRetention(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	oldScanTime := time.Now().UTC().Add(-2 * time.Hour)
 	recentScanTime := time.Now().UTC().Add(-30 * time.Minute)
 	if err := store.InsertScanLog(ctx, &db.ScanLogEntry{ScanID: "scan-1", ScannedAt: oldScanTime, PackagesCount: 4, FindingsCount: 1}); err != nil {
@@ -815,7 +853,10 @@ func TestNoopStoreFeedStatusConfigScanAndAPIKeyHelpers(t *testing.T) {
 	if len(daily) != 1 {
 		t.Fatalf("CountScansByDay() len = %d, want 1", len(daily))
 	}
+}
 
+func assertNoopAPIKeyTouch(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	expires := time.Now().UTC().Add(time.Hour)
 	keyID, err := store.CreateAPIKey(ctx, "ci", "hash", &expires)
 	if err != nil {
@@ -846,6 +887,13 @@ func TestNoopStoreManualAdvisoryAndNoopMethods(t *testing.T) {
 	store := newNoopStore()
 	ctx := context.Background()
 
+	assertNoopManualAdvisoryLifecycle(t, store, ctx)
+	assertNoopReputationStubMethods(t, store, ctx)
+	assertNoopFeedAndMiscStubMethods(t, store, ctx)
+}
+
+func assertNoopManualAdvisoryLifecycle(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if err := store.UpsertManualAdvisory(ctx, &db.ManualAdvisory{
 		ID:          domain.ManualAdvisoryIDPrefix + "vuln",
 		FindingType: "vulnerability",
@@ -890,7 +938,10 @@ func TestNoopStoreManualAdvisoryAndNoopMethods(t *testing.T) {
 	if len(advisories) != 1 || advisories[0].ID != domain.ManualAdvisoryIDPrefix+"mal" {
 		t.Fatalf("manual advisories after delete = %+v, want only malicious advisory", advisories)
 	}
+}
 
+func assertNoopReputationStubMethods(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if reps, err := store.FindReputationFindingsBatch(ctx, nil, "reversinglabs"); err != nil || reps != nil {
 		t.Fatalf("FindReputationFindingsBatch() = %+v, %v; want nil nil", reps, err)
 	}
@@ -906,6 +957,10 @@ func TestNoopStoreManualAdvisoryAndNoopMethods(t *testing.T) {
 	if updated, err := store.PropagateSeverityViaAliases(ctx); err != nil || updated != 0 {
 		t.Fatalf("PropagateSeverityViaAliases() = %d, %v; want 0 nil", updated, err)
 	}
+}
+
+func assertNoopFeedAndMiscStubMethods(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if updated, err := store.SetCISAKEV(ctx, nil); err != nil || updated != 0 {
 		t.Fatalf("SetCISAKEV() = %d, %v; want 0 nil", updated, err)
 	}
@@ -924,6 +979,11 @@ func TestNoopStoreManualAdvisoryAndNoopMethods(t *testing.T) {
 	if updated, err := store.EnrichVulnCheck(ctx, nil); err != nil || updated != 0 {
 		t.Fatalf("EnrichVulnCheck() = %d, %v; want 0 nil", updated, err)
 	}
+	assertNoopRemainingStubMethods(t, store, ctx)
+}
+
+func assertNoopRemainingStubMethods(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if cveIDs, err := store.FindUnknownSeverityCVEIDs(ctx, "", 100); err != nil || cveIDs != nil {
 		t.Fatalf("FindUnknownSeverityCVEIDs() = %+v, %v; want nil nil", cveIDs, err)
 	}
