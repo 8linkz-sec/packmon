@@ -97,7 +97,14 @@ func TestF099AdminAuthAuditFailureBranches(t *testing.T) {
 	audit := func(action string) *db.AdminAuditEntry {
 		return &db.AdminAuditEntry{Action: action, Details: []byte(`{"phase":"test"}`), IP: "2001:db8::1", CorrelationID: "corr-f099"}
 	}
+	f099TestAuditMutationFailures(t, ctx, audit)
+	f099TestPasswordFailures(t, ctx)
+	f099TestAuditReadFailures(t, ctx, audit)
+	f099TestAuditWriteFailures(t, ctx, audit)
+}
 
+func f099TestAuditMutationFailures(t *testing.T, ctx context.Context, audit func(string) *db.AdminAuditEntry) {
+	t.Helper()
 	t.Run("pipeline success", func(t *testing.T) {
 		tx := f099SuccessfulAuditTx(t, "password_change")
 		mutations := 0
@@ -134,7 +141,10 @@ func TestF099AdminAuthAuditFailureBranches(t *testing.T) {
 			t.Fatalf("runAdminAuthAuditMutationTx() = %v, want admin audit error", err)
 		}
 	})
+}
 
+func f099TestPasswordFailures(t *testing.T, ctx context.Context) {
+	t.Helper()
 	t.Run("password exec", func(t *testing.T) {
 		want := errors.New("password update failed")
 		err := changeAdminPasswordTx(ctx, f099ScriptedExecer{exec: func(string, ...any) (pgconn.CommandTag, error) {
@@ -153,7 +163,16 @@ func TestF099AdminAuthAuditFailureBranches(t *testing.T) {
 			t.Fatalf("changeAdminPasswordTx() = %v, want ErrAdminAuthConflict", err)
 		}
 	})
+}
 
+func f099TestAuditReadFailures(t *testing.T, ctx context.Context, audit func(string) *db.AdminAuditEntry) {
+	t.Helper()
+	f099TestAuditLockAndSequenceFailures(t, ctx, audit)
+	f099TestAuditPredecessorAndInsertFailures(t, ctx, audit)
+}
+
+func f099TestAuditLockAndSequenceFailures(t *testing.T, ctx context.Context, audit func(string) *db.AdminAuditEntry) {
+	t.Helper()
 	t.Run("login lock", func(t *testing.T) {
 		want := errors.New("login lock failed")
 		tx := &f099ScriptedTx{exec: func(sql string, _ ...any) (pgconn.CommandTag, error) {
@@ -178,7 +197,10 @@ func TestF099AdminAuthAuditFailureBranches(t *testing.T) {
 			t.Fatalf("insertAdminAuditLogTx() = %v, want sequence error", err)
 		}
 	})
+}
 
+func f099TestAuditPredecessorAndInsertFailures(t *testing.T, ctx context.Context, audit func(string) *db.AdminAuditEntry) {
+	t.Helper()
 	t.Run("predecessor read", func(t *testing.T) {
 		want := errors.New("predecessor failed")
 		calls := 0
@@ -214,7 +236,10 @@ func TestF099AdminAuthAuditFailureBranches(t *testing.T) {
 			t.Fatalf("insertAdminAuditLogTx() = %v, want insert error", err)
 		}
 	})
+}
 
+func f099TestAuditWriteFailures(t *testing.T, ctx context.Context, audit func(string) *db.AdminAuditEntry) {
+	t.Helper()
 	t.Run("digest update", func(t *testing.T) {
 		want := errors.New("digest failed")
 		tx := f099SuccessfulAuditTx(t, "password_change")
