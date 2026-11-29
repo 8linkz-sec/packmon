@@ -124,7 +124,11 @@ func TestSyncRowPageBuilderBoundsTheOtherDatasetsByBytes(t *testing.T) {
 	if page := b.finish(); len(page.rows) != 3 || !page.hasMore {
 		t.Fatalf("budget-cut malicious page rows=%d hasMore=%v, want three rows and more data", len(page.rows), page.hasMore)
 	}
+	assertOtherDatasetPageBudgets(t)
+}
 
+func assertOtherDatasetPageBudgets(t *testing.T) {
+	t.Helper()
 	reputation := newSyncRowPageBuilder(10, 10000, syncReputationWireBytes)
 	if !reputation.add(budgetReputation(t, 0, 50000)) {
 		t.Fatal("add(first oversized reputation row) = false, want the first row always accepted")
@@ -232,7 +236,35 @@ func TestSyncPageOfOversizedRowsStaysBelowTheClientCap(t *testing.T) {
 
 	const rowSize = 700 << 10
 	limit := synccontract.MaxLimit
+	datasets := buildOversizedSyncDatasets(t, limit, rowSize)
+	truncated, next := nextSyncExportCursor(db.SyncCursor{}, syncVulnerabilityRowKeyset, datasets, limit)
+	if !truncated || next == nil || next.VulnerabilitiesDone || next.MaliciousDone || next.ReputationDone || next.LifecycleDone {
+		t.Fatalf("oversized page = truncated %v next %+v, want every dataset to continue", truncated, next)
+	}
 
+	resp := synccontract.ResponseFromExport(&db.SyncExport{
+		SyncedAt:        time.Unix(1700000000, 0).UTC(),
+		SyncedXID:       math.MaxInt64,
+		Vulnerabilities: datasets.vulnerabilities,
+		Malicious:       datasets.malicious,
+		Reputation:      datasets.reputation,
+		Lifecycle:       datasets.lifecycle,
+		Truncated:       truncated,
+		NextCursor:      next,
+	}, "healthy", map[string]string{"osv": "2026-11-01T00:00:00Z"})
+	var body countingWriter
+	enc := json.NewEncoder(&body)
+	enc.SetEscapeHTML(true)
+	if err := enc.Encode(resp); err != nil {
+		t.Fatalf("encode oversized page: %v", err)
+	}
+	if limit := synccontract.MaxResponseBytes - syncPageEnvelopeHeadroom; body.n > limit {
+		t.Fatalf("oversized page encodes to %d bytes, want at most %d (client cap %d)", body.n, limit, synccontract.MaxResponseBytes)
+	}
+}
+
+func buildOversizedSyncDatasets(t *testing.T, limit, rowSize int) syncDatasets {
+	t.Helper()
 	vulns := newSyncVulnerabilityPageBuilder(syncVulnerabilityRowKeyset, limit, "", db.SyncVulnerabilityPageByteBudget)
 	for i := 0; i < limit; i++ {
 		row := db.SyncVulnerability{ID: "GHSA-" + strconv.Itoa(i), Ecosystem: "npm", Name: "pkg"}
@@ -261,40 +293,21 @@ func TestSyncPageOfOversizedRowsStaysBelowTheClientCap(t *testing.T) {
 	}
 
 	vulnPage, malPage, repPage, lifePage := vulns.finish(), malicious.finish(), reputation.finish(), lifecycle.finish()
-	for name, rows := range map[string]int{"vulnerabilities": len(vulnPage.rows), "malicious": len(malPage.rows), "reputation": len(repPage.rows), "lifecycle": len(lifePage.rows)} {
-		if rows < 1 || rows >= limit {
-			t.Fatalf("%s page holds %d rows, want the byte budget to cut it after at least one row", name, rows)
-		}
-	}
-	datasets := syncDatasets{
+	assertOversizedDatasetPageCounts(t, limit, map[string]int{"vulnerabilities": len(vulnPage.rows), "malicious": len(malPage.rows), "reputation": len(repPage.rows), "lifecycle": len(lifePage.rows)})
+	return syncDatasets{
 		vulnerabilities: vulnPage.rows, vulnerabilitiesHaveMore: vulnPage.hasMore,
 		malicious: malPage.rows, maliciousHaveMore: malPage.hasMore,
 		reputation: repPage.rows, reputationHaveMore: repPage.hasMore,
 		lifecycle: lifePage.rows, lifecycleHaveMore: lifePage.hasMore,
 	}
-	truncated, next := nextSyncExportCursor(db.SyncCursor{}, syncVulnerabilityRowKeyset, datasets, limit)
-	if !truncated || next == nil || next.VulnerabilitiesDone || next.MaliciousDone || next.ReputationDone || next.LifecycleDone {
-		t.Fatalf("oversized page = truncated %v next %+v, want every dataset to continue", truncated, next)
-	}
+}
 
-	resp := synccontract.ResponseFromExport(&db.SyncExport{
-		SyncedAt:        time.Unix(1700000000, 0).UTC(),
-		SyncedXID:       math.MaxInt64,
-		Vulnerabilities: datasets.vulnerabilities,
-		Malicious:       datasets.malicious,
-		Reputation:      datasets.reputation,
-		Lifecycle:       datasets.lifecycle,
-		Truncated:       truncated,
-		NextCursor:      next,
-	}, "healthy", map[string]string{"osv": "2026-11-01T00:00:00Z"})
-	var body countingWriter
-	enc := json.NewEncoder(&body)
-	enc.SetEscapeHTML(true)
-	if err := enc.Encode(resp); err != nil {
-		t.Fatalf("encode oversized page: %v", err)
-	}
-	if limit := synccontract.MaxResponseBytes - syncPageEnvelopeHeadroom; body.n > limit {
-		t.Fatalf("oversized page encodes to %d bytes, want at most %d (client cap %d)", body.n, limit, synccontract.MaxResponseBytes)
+func assertOversizedDatasetPageCounts(t *testing.T, limit int, counts map[string]int) {
+	t.Helper()
+	for name, rows := range counts {
+		if rows < 1 || rows >= limit {
+			t.Fatalf("%s page holds %d rows, want the byte budget to cut it after at least one row", name, rows)
+		}
 	}
 }
 

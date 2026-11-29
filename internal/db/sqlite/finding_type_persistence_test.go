@@ -43,7 +43,12 @@ func TestPersistedMaliciousRiskTypesRemainSupplyChainFindings(t *testing.T) {
 		t.Fatalf("FindMalicious(typosquatting) error = %v", err)
 	}
 	requireSupplyChain("single typosquatting", single, "RISK-TYPO", "typosquatting", "9.9.9")
+	assertVersionedRiskTypeBatch(t, store, ctx)
+	assertVersionlessRiskTypeBatch(t, store, ctx)
+}
 
+func assertVersionedRiskTypeBatch(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	batch, err := store.FindMaliciousBatch(ctx, []db.PackageQuery{
 		{Ecosystem: "npm", Name: "supply-pkg", Version: "1.2.3"},
 		{Ecosystem: "npm", Name: "typo-pkg", Version: "2.0.0"},
@@ -64,7 +69,10 @@ func TestPersistedMaliciousRiskTypesRemainSupplyChainFindings(t *testing.T) {
 			t.Errorf("versioned batch[%q] = %+v, present=%t", id, finding, ok)
 		}
 	}
+}
 
+func assertVersionlessRiskTypeBatch(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	versionless, err := store.FindMaliciousBatch(ctx, []db.PackageQuery{
 		{Ecosystem: "npm", Name: "supply-pkg"},
 		{Ecosystem: "npm", Name: "typo-pkg"},

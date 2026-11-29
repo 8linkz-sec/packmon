@@ -232,6 +232,24 @@ func TestSyncRefetchesReputationAfterServerReenablesIt(t *testing.T) {
 	}
 
 	requests := recorder.requests()
+	assertReputationRefetchRequests(t, requests)
+	if got := countLocalReputation(t, store); got != 1 {
+		t.Fatalf("local reputation rows after re-enable = %d, want refetched row", got)
+	}
+	if got := reputationResyncMeta(t, store); got != "" {
+		t.Fatalf("reputation resync meta = %q, want cleared after complete refetch", got)
+	}
+	lastSync, err := store.GetSyncMeta(ctx, syncMetaKeyLastSync)
+	if err != nil {
+		t.Fatalf("GetSyncMeta(last sync) error = %v", err)
+	}
+	if lastSync != "2026-11-01T10:00:00Z" {
+		t.Fatalf("last sync = %q, want the delta snapshot, not the reputation refetch snapshot", lastSync)
+	}
+}
+
+func assertReputationRefetchRequests(t *testing.T, requests []url.Values) {
+	t.Helper()
 	if len(requests) != 3 {
 		t.Fatalf("requests = %d, want delta page plus two reputation refetch pages", len(requests))
 	}
@@ -251,19 +269,6 @@ func TestSyncRefetchesReputationAfterServerReenablesIt(t *testing.T) {
 	}
 	if requests[2].Get("snapshot") != "2026-11-01T10:00:05Z" || requests[2].Get("snapshot_xid") != "710" || requests[2].Get("reputation_cursor") != "after-left-pad" {
 		t.Fatalf("second refetch request = %v, want pinned snapshot and reputation keyset cursor", requests[2])
-	}
-	if got := countLocalReputation(t, store); got != 1 {
-		t.Fatalf("local reputation rows after re-enable = %d, want refetched row", got)
-	}
-	if got := reputationResyncMeta(t, store); got != "" {
-		t.Fatalf("reputation resync meta = %q, want cleared after complete refetch", got)
-	}
-	lastSync, err := store.GetSyncMeta(ctx, syncMetaKeyLastSync)
-	if err != nil {
-		t.Fatalf("GetSyncMeta(last sync) error = %v", err)
-	}
-	if lastSync != "2026-11-01T10:00:00Z" {
-		t.Fatalf("last sync = %q, want the delta snapshot, not the reputation refetch snapshot", lastSync)
 	}
 }
 

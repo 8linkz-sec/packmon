@@ -77,6 +77,23 @@ func TestManualAdvisoryToVulnerabilityDefaultsAndMetadata(t *testing.T) {
 	if len(vuln.Sources) != 1 || vuln.Sources[0].Source != domain.ManualAdvisorySource || vuln.Sources[0].SourceID != "manual:test-1" || vuln.Sources[0].URL != "" {
 		t.Fatalf("sources = %#v", vuln.Sources)
 	}
+	assertManualVulnerabilityMetadataAndAffected(t, vuln)
+	vuln.Aliases[0].AliasID = "changed"
+	vuln.Sources[0].RawJSON[0] = '['
+	vuln.AffectedPackages[0].Name = "changed"
+	second := ManualAdvisoryToVulnerability(input)
+	if !reflect.DeepEqual(*input, original) || second.ID != "manual:test-1" || second.Aliases[0].AliasID != "manual:test-1" || second.AffectedPackages[0].Name != "left-pad" || !json.Valid(second.Sources[0].RawJSON) {
+		t.Fatalf("vulnerability conversion retained mutable output state: input=%+v second=%+v", *input, second)
+	}
+
+	fallback := ManualAdvisoryToVulnerability(&ManualAdvisory{Ecosystem: " Unsupported ", Severity: " low "})
+	if fallback.Severity != "LOW" || fallback.AffectedPackages[0].Ecosystem != "Unsupported" {
+		t.Fatalf("invalid-ecosystem fallback = %+v", fallback)
+	}
+}
+
+func assertManualVulnerabilityMetadataAndAffected(t *testing.T, vuln *Vulnerability) {
+	t.Helper()
 	var metadata map[string]string
 	if err := json.Unmarshal(vuln.Sources[0].RawJSON, &metadata); err != nil {
 		t.Fatalf("metadata = %s: %v", vuln.Sources[0].RawJSON, err)
@@ -90,18 +107,6 @@ func TestManualAdvisoryToVulnerabilityDefaultsAndMetadata(t *testing.T) {
 	affected := vuln.AffectedPackages[0]
 	if affected.Ecosystem != "npm" || affected.Name != "left-pad" || string(affected.VersionRanges) != "[]" || string(affected.VersionsAffected) != "[]" {
 		t.Fatalf("affected package = %+v", affected)
-	}
-	vuln.Aliases[0].AliasID = "changed"
-	vuln.Sources[0].RawJSON[0] = '['
-	vuln.AffectedPackages[0].Name = "changed"
-	second := ManualAdvisoryToVulnerability(input)
-	if !reflect.DeepEqual(*input, original) || second.ID != "manual:test-1" || second.Aliases[0].AliasID != "manual:test-1" || second.AffectedPackages[0].Name != "left-pad" || !json.Valid(second.Sources[0].RawJSON) {
-		t.Fatalf("vulnerability conversion retained mutable output state: input=%+v second=%+v", *input, second)
-	}
-
-	fallback := ManualAdvisoryToVulnerability(&ManualAdvisory{Ecosystem: " Unsupported ", Severity: " low "})
-	if fallback.Severity != "LOW" || fallback.AffectedPackages[0].Ecosystem != "Unsupported" {
-		t.Fatalf("invalid-ecosystem fallback = %+v", fallback)
 	}
 }
 

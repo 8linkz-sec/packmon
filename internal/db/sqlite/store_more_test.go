@@ -194,21 +194,7 @@ func TestMigrateSchemaAddsRowKeyToOldVulnerabilityTable(t *testing.T) {
 	if err := migrateSchema(rawDB); err != nil {
 		t.Fatalf("migrateSchema() error = %v", err)
 	}
-	if hasRowKey, err := tableHasColumn(rawDB, "vulnerabilities_local", "row_key"); err != nil || !hasRowKey {
-		t.Fatalf("tableHasColumn(after) = %v, %v; want true nil", hasRowKey, err)
-	}
-	if hasVersionsAffected, err := tableHasColumn(rawDB, "vulnerabilities_local", "versions_affected"); err != nil || !hasVersionsAffected {
-		t.Fatalf("tableHasColumn(versions_affected) = %v, %v; want true nil", hasVersionsAffected, err)
-	}
-	if hasReferences, err := tableHasColumn(rawDB, "vulnerabilities_local", "references_json"); err != nil || !hasReferences {
-		t.Fatalf("tableHasColumn(references_json) = %v, %v; want true nil", hasReferences, err)
-	}
-	if hasVulnSource, err := tableHasColumn(rawDB, "vulnerabilities_local", "source"); err != nil || !hasVulnSource {
-		t.Fatalf("tableHasColumn(vulnerability source) = %v, %v; want true nil", hasVulnSource, err)
-	}
-	if hasMaliciousSource, err := tableHasColumn(rawDB, "malicious_local", "source"); err != nil || !hasMaliciousSource {
-		t.Fatalf("tableHasColumn(malicious source) = %v, %v; want true nil", hasMaliciousSource, err)
-	}
+	assertMigratedVulnerabilityColumns(t, rawDB)
 
 	var rowKey, versionsAffected, referencesJSON, source string
 	if err := rawDB.QueryRow(`SELECT row_key, versions_affected, references_json, source FROM vulnerabilities_local WHERE id = 'GHSA-old'`).Scan(&rowKey, &versionsAffected, &referencesJSON, &source); err != nil {
@@ -235,6 +221,25 @@ func TestMigrateSchemaAddsRowKeyToOldVulnerabilityTable(t *testing.T) {
 
 	if err := migrateSchema(rawDB); err != nil {
 		t.Fatalf("migrateSchema(idempotent) error = %v", err)
+	}
+}
+
+func assertMigratedVulnerabilityColumns(t *testing.T, rawDB *sql.DB) {
+	t.Helper()
+	if hasRowKey, err := tableHasColumn(rawDB, "vulnerabilities_local", "row_key"); err != nil || !hasRowKey {
+		t.Fatalf("tableHasColumn(after) = %v, %v; want true nil", hasRowKey, err)
+	}
+	if hasVersionsAffected, err := tableHasColumn(rawDB, "vulnerabilities_local", "versions_affected"); err != nil || !hasVersionsAffected {
+		t.Fatalf("tableHasColumn(versions_affected) = %v, %v; want true nil", hasVersionsAffected, err)
+	}
+	if hasReferences, err := tableHasColumn(rawDB, "vulnerabilities_local", "references_json"); err != nil || !hasReferences {
+		t.Fatalf("tableHasColumn(references_json) = %v, %v; want true nil", hasReferences, err)
+	}
+	if hasVulnSource, err := tableHasColumn(rawDB, "vulnerabilities_local", "source"); err != nil || !hasVulnSource {
+		t.Fatalf("tableHasColumn(vulnerability source) = %v, %v; want true nil", hasVulnSource, err)
+	}
+	if hasMaliciousSource, err := tableHasColumn(rawDB, "malicious_local", "source"); err != nil || !hasMaliciousSource {
+		t.Fatalf("tableHasColumn(malicious source) = %v, %v; want true nil", hasMaliciousSource, err)
 	}
 }
 
