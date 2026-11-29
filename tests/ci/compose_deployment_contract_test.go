@@ -113,109 +113,128 @@ func TestDockerComposeResolvedServiceContracts(t *testing.T) {
 
 	local := renderComposeContract(t, []string{"docker-compose.yml", "docker-compose.override.yml"}, validComposeEnvironment())
 	production := renderComposeContract(t, []string{"docker-compose.server.yml"}, validComposeEnvironment())
-
-	assertComposeModel := func(t *testing.T, model composeFileContract, productionModel bool) {
-		t.Helper()
-		postgres := requireComposeService(t, model, "postgres")
-		server := requireComposeService(t, model, "packmon-server")
-		migrate := requireComposeService(t, model, "packmon-migrate")
-		backup := requireComposeService(t, model, "packmon-backup")
-
-		if productionModel {
-			if !reflect.DeepEqual(migrate.Profiles, []string{"manual"}) || !reflect.DeepEqual(backup.Profiles, []string{"manual"}) {
-				t.Fatalf("production one-shot profiles = migrate %#v backup %#v, want [manual]", migrate.Profiles, backup.Profiles)
-			}
-		} else if len(migrate.Profiles) != 0 {
-			t.Fatalf("local migrate profiles = %#v, want cleared", migrate.Profiles)
-		}
-
-		assertDependencyCondition(t, migrate, "postgres", "service_healthy")
-		assertDependencyCondition(t, server, "postgres", "service_healthy")
-		assertDependencyCondition(t, backup, "postgres", "service_healthy")
-		if productionModel {
-			if _, ok := server.DependsOn["packmon-migrate"]; ok {
-				t.Fatal("production server must not depend on the manual migrate service")
-			}
-		} else {
-			assertDependencyCondition(t, server, "packmon-migrate", "service_completed_successfully")
-		}
-
-		if got := server.Environment["PACKMON_SERVER_MODE"]; got != "production" {
-			t.Fatalf("server mode = %q, want production", got)
-		}
-		wantInsecure := "false"
-		if !productionModel {
-			wantInsecure = "true"
-		}
-		if got := server.Environment["PACKMON_ALLOW_INSECURE_LOCAL_HTTP"]; got != wantInsecure {
-			t.Fatalf("insecure HTTP = %q, want %q", got, wantInsecure)
-		}
-		if got := server.Environment["PACKMON_METRICS_HOST"]; got != "127.0.0.1" {
-			t.Fatalf("metrics host = %q, want literal loopback", got)
-		}
-		for _, published := range append(postgres.Ports, server.Ports...) {
-			if !strings.HasPrefix(published, "127.0.0.1:") {
-				t.Fatalf("published port %q is not loopback-only", published)
-			}
-		}
-		if got := server.Environment["PACKMON_SERVER_PORT"]; got != "8080" {
-			t.Fatalf("resolved server listener port = %q, want 8080", got)
-		}
-		if !slices.Contains(server.Ports, "127.0.0.1:8080:8080") {
-			t.Fatalf("server ports = %#v, want matching listener mapping", server.Ports)
-		}
-
-		wantRestart := ""
-		if productionModel {
-			wantRestart = "unless-stopped"
-		}
-		if postgres.Restart != wantRestart || server.Restart != wantRestart {
-			t.Fatalf("long-lived restart = postgres %q server %q, want %q", postgres.Restart, server.Restart, wantRestart)
-		}
-		for name, service := range map[string]composeServiceContract{"migrate": migrate, "backup": backup} {
-			if service.Restart != "" && service.Restart != "no" {
-				t.Fatalf("%s restart = %q, want no restart", name, service.Restart)
-			}
-		}
-		if got := server.Environment["PACKMON_FEED_DATA_DIR"]; got != "/data/feeds" || !slices.Contains(server.Volumes, "feed-data:/data/feeds:rw") {
-			t.Fatalf("feed persistence = dir %q volumes %#v", got, server.Volumes)
-		}
-
-		for name, service := range map[string]composeServiceContract{"postgres": postgres, "server": server, "migrate": migrate, "backup": backup} {
-			if service.Logging.Driver != "json-file" || service.Logging.Options["max-size"] != "10m" || service.Logging.Options["max-file"] != "5" {
-				t.Fatalf("%s logging = %#v", name, service.Logging)
-			}
-		}
-		assertResources := func(name string, service composeServiceContract, memory, cpus, reservation string) {
-			t.Helper()
-			if fmt.Sprint(service.Deploy.Resources.Limits["memory"]) != memory || fmt.Sprint(service.Deploy.Resources.Limits["cpus"]) != cpus || fmt.Sprint(service.Deploy.Resources.Reservations["memory"]) != reservation {
-				t.Fatalf("%s resources = %#v", name, service.Deploy.Resources)
-			}
-		}
-		assertResources("postgres", postgres, "536870912", "1", "134217728")
-		assertResources("server", server, "1073741824", "2", "268435456")
-		assertResources("migrate", migrate, "536870912", "1", "134217728")
-
-		if !strings.Contains(postgres.Image, "@sha256:") || postgres.Image != backup.Image {
-			t.Fatalf("PostgreSQL/backup images must share a digest pin: %q / %q", postgres.Image, backup.Image)
-		}
-		if server.Build.Target != "server" || migrate.Build.Target != "server" {
-			t.Fatalf("server build targets = server %q migrate %q", server.Build.Target, migrate.Build.Target)
-		}
-
-		wantMigrateEnv := []string{"PACKMON_DB_CONNECT_TIMEOUT", "PACKMON_DB_HOST", "PACKMON_DB_NAME", "PACKMON_DB_PASSWORD", "PACKMON_DB_PORT", "PACKMON_DB_SSLMODE", "PACKMON_DB_USER", "PACKMON_LOG_FORMAT", "PACKMON_LOG_LEVEL"}
-		gotMigrateEnv := make([]string, 0, len(migrate.Environment))
-		for key := range migrate.Environment {
-			gotMigrateEnv = append(gotMigrateEnv, key)
-		}
-		slices.Sort(gotMigrateEnv)
-		if !reflect.DeepEqual(gotMigrateEnv, wantMigrateEnv) {
-			t.Fatalf("migrate environment keys = %#v, want exact database/logging subset %#v", gotMigrateEnv, wantMigrateEnv)
-		}
-	}
-
 	t.Run("local", func(t *testing.T) { assertComposeModel(t, local, false) })
 	t.Run("production", func(t *testing.T) { assertComposeModel(t, production, true) })
+}
+
+func assertComposeModel(t *testing.T, model composeFileContract, productionModel bool) {
+	t.Helper()
+	postgres := requireComposeService(t, model, "postgres")
+	server := requireComposeService(t, model, "packmon-server")
+	migrate := requireComposeService(t, model, "packmon-migrate")
+	backup := requireComposeService(t, model, "packmon-backup")
+	assertComposeProfilesAndDependencies(t, productionModel, server, migrate, backup)
+	assertComposePortsAndEnvironment(t, productionModel, postgres, server)
+	assertComposeRestartAndPersistence(t, productionModel, postgres, server, migrate, backup)
+	assertComposeLoggingAndResources(t, postgres, server, migrate, backup)
+	assertComposeImagesAndMigrateEnvironment(t, postgres, server, migrate, backup)
+}
+
+func assertComposeProfilesAndDependencies(t *testing.T, productionModel bool, server, migrate, backup composeServiceContract) {
+	t.Helper()
+	if productionModel {
+		if !reflect.DeepEqual(migrate.Profiles, []string{"manual"}) || !reflect.DeepEqual(backup.Profiles, []string{"manual"}) {
+			t.Fatalf("production one-shot profiles = migrate %#v backup %#v, want [manual]", migrate.Profiles, backup.Profiles)
+		}
+	} else if len(migrate.Profiles) != 0 {
+		t.Fatalf("local migrate profiles = %#v, want cleared", migrate.Profiles)
+	}
+
+	assertDependencyCondition(t, migrate, "postgres", "service_healthy")
+	assertDependencyCondition(t, server, "postgres", "service_healthy")
+	assertDependencyCondition(t, backup, "postgres", "service_healthy")
+	if productionModel {
+		if _, ok := server.DependsOn["packmon-migrate"]; ok {
+			t.Fatal("production server must not depend on the manual migrate service")
+		}
+	} else {
+		assertDependencyCondition(t, server, "packmon-migrate", "service_completed_successfully")
+	}
+}
+
+func assertComposePortsAndEnvironment(t *testing.T, productionModel bool, postgres, server composeServiceContract) {
+	t.Helper()
+	if got := server.Environment["PACKMON_SERVER_MODE"]; got != "production" {
+		t.Fatalf("server mode = %q, want production", got)
+	}
+	wantInsecure := "false"
+	if !productionModel {
+		wantInsecure = "true"
+	}
+	if got := server.Environment["PACKMON_ALLOW_INSECURE_LOCAL_HTTP"]; got != wantInsecure {
+		t.Fatalf("insecure HTTP = %q, want %q", got, wantInsecure)
+	}
+	if got := server.Environment["PACKMON_METRICS_HOST"]; got != "127.0.0.1" {
+		t.Fatalf("metrics host = %q, want literal loopback", got)
+	}
+	for _, published := range append(postgres.Ports, server.Ports...) {
+		if !strings.HasPrefix(published, "127.0.0.1:") {
+			t.Fatalf("published port %q is not loopback-only", published)
+		}
+	}
+	if got := server.Environment["PACKMON_SERVER_PORT"]; got != "8080" {
+		t.Fatalf("resolved server listener port = %q, want 8080", got)
+	}
+	if !slices.Contains(server.Ports, "127.0.0.1:8080:8080") {
+		t.Fatalf("server ports = %#v, want matching listener mapping", server.Ports)
+	}
+}
+
+func assertComposeRestartAndPersistence(t *testing.T, productionModel bool, postgres, server, migrate, backup composeServiceContract) {
+	t.Helper()
+	wantRestart := ""
+	if productionModel {
+		wantRestart = "unless-stopped"
+	}
+	if postgres.Restart != wantRestart || server.Restart != wantRestart {
+		t.Fatalf("long-lived restart = postgres %q server %q, want %q", postgres.Restart, server.Restart, wantRestart)
+	}
+	for name, service := range map[string]composeServiceContract{"migrate": migrate, "backup": backup} {
+		if service.Restart != "" && service.Restart != "no" {
+			t.Fatalf("%s restart = %q, want no restart", name, service.Restart)
+		}
+	}
+	if got := server.Environment["PACKMON_FEED_DATA_DIR"]; got != "/data/feeds" || !slices.Contains(server.Volumes, "feed-data:/data/feeds:rw") {
+		t.Fatalf("feed persistence = dir %q volumes %#v", got, server.Volumes)
+	}
+}
+
+func assertComposeLoggingAndResources(t *testing.T, postgres, server, migrate, backup composeServiceContract) {
+	t.Helper()
+	for name, service := range map[string]composeServiceContract{"postgres": postgres, "server": server, "migrate": migrate, "backup": backup} {
+		if service.Logging.Driver != "json-file" || service.Logging.Options["max-size"] != "10m" || service.Logging.Options["max-file"] != "5" {
+			t.Fatalf("%s logging = %#v", name, service.Logging)
+		}
+	}
+	assertResources := func(name string, service composeServiceContract, memory, cpus, reservation string) {
+		t.Helper()
+		if fmt.Sprint(service.Deploy.Resources.Limits["memory"]) != memory || fmt.Sprint(service.Deploy.Resources.Limits["cpus"]) != cpus || fmt.Sprint(service.Deploy.Resources.Reservations["memory"]) != reservation {
+			t.Fatalf("%s resources = %#v", name, service.Deploy.Resources)
+		}
+	}
+	assertResources("postgres", postgres, "536870912", "1", "134217728")
+	assertResources("server", server, "1073741824", "2", "268435456")
+	assertResources("migrate", migrate, "536870912", "1", "134217728")
+}
+
+func assertComposeImagesAndMigrateEnvironment(t *testing.T, postgres, server, migrate, backup composeServiceContract) {
+	t.Helper()
+	if !strings.Contains(postgres.Image, "@sha256:") || postgres.Image != backup.Image {
+		t.Fatalf("PostgreSQL/backup images must share a digest pin: %q / %q", postgres.Image, backup.Image)
+	}
+	if server.Build.Target != "server" || migrate.Build.Target != "server" {
+		t.Fatalf("server build targets = server %q migrate %q", server.Build.Target, migrate.Build.Target)
+	}
+
+	wantMigrateEnv := []string{"PACKMON_DB_CONNECT_TIMEOUT", "PACKMON_DB_HOST", "PACKMON_DB_NAME", "PACKMON_DB_PASSWORD", "PACKMON_DB_PORT", "PACKMON_DB_SSLMODE", "PACKMON_DB_USER", "PACKMON_LOG_FORMAT", "PACKMON_LOG_LEVEL"}
+	gotMigrateEnv := make([]string, 0, len(migrate.Environment))
+	for key := range migrate.Environment {
+		gotMigrateEnv = append(gotMigrateEnv, key)
+	}
+	slices.Sort(gotMigrateEnv)
+	if !reflect.DeepEqual(gotMigrateEnv, wantMigrateEnv) {
+		t.Fatalf("migrate environment keys = %#v, want exact database/logging subset %#v", gotMigrateEnv, wantMigrateEnv)
+	}
 }
 
 func TestDockerComposePostgresDataStaysInsideNamedVolume(t *testing.T) {
@@ -305,7 +324,25 @@ func assertComposeBackupCommand(t *testing.T, command string) {
 
 func TestDockerComposeShutdownGraceCoversConfiguredTimeout(t *testing.T) {
 	t.Parallel()
+	assertComposeShutdownExpressions(t)
+	for _, model := range []string{"local", "production"} {
+		for _, values := range []struct {
+			name     string
+			shutdown string
+			grace    string
+		}{
+			{name: "defaults", shutdown: "15s", grace: "25s"},
+			{name: "custom", shutdown: "30s", grace: "35s"},
+		} {
+			t.Run(model+"_"+values.name, func(t *testing.T) {
+				assertComposeShutdownGrace(t, model, values.shutdown, values.grace)
+			})
+		}
+	}
+}
 
+func assertComposeShutdownExpressions(t *testing.T) {
+	t.Helper()
 	const (
 		shutdownExpression = "${PACKMON_SERVER_SHUTDOWN_TIMEOUT:-15s}"
 		graceExpression    = "${PACKMON_SERVER_STOP_GRACE_PERIOD:-25s}"
@@ -320,59 +357,50 @@ func TestDockerComposeShutdownGraceCoversConfiguredTimeout(t *testing.T) {
 			t.Fatalf("%s container shutdown timeout = %q, want explicit expression %q", name, server.Environment["PACKMON_SERVER_SHUTDOWN_TIMEOUT"], shutdownExpression)
 		}
 	}
+}
 
-	for _, model := range []string{"local", "production"} {
-		model := model
-		for _, values := range []struct {
-			name     string
-			shutdown string
-			grace    string
-		}{
-			{name: "defaults", shutdown: "15s", grace: "25s"},
-			{name: "custom", shutdown: "30s", grace: "35s"},
-		} {
-			values := values
-			t.Run(model+"_"+values.name, func(t *testing.T) {
-				env := validComposeEnvironment()
-				env["PACKMON_SERVER_SHUTDOWN_TIMEOUT"] = values.shutdown
-				env["PACKMON_SERVER_STOP_GRACE_PERIOD"] = values.grace
-				var compose composeFileContract
-				if model == "local" {
-					compose = renderComposeContract(t, []string{"docker-compose.yml"}, env)
-				} else {
-					stage := stageComposeFiles(t, []string{"docker-compose.server.yml"})
-					serviceEnv := filepath.Join(stage, "shutdown.env")
-					if err := os.WriteFile(serviceEnv, []byte("PACKMON_SERVER_SHUTDOWN_TIMEOUT=2s\nPACKMON_SERVER_STOP_GRACE_PERIOD=3s\n"), 0o600); err != nil {
-						t.Fatalf("write synthetic shutdown environment: %v", err)
-					}
-					overlay := filepath.Join(stage, "shutdown.override.yml")
-					if err := os.WriteFile(overlay, []byte("services:\n  packmon-server:\n    env_file: !override\n      - path: shutdown.env\n        required: true\n"), 0o600); err != nil {
-						t.Fatalf("write synthetic shutdown overlay: %v", err)
-					}
-					compose = runComposeConfig(t, stage, []string{filepath.Join(stage, "docker-compose.server.yml"), overlay}, env, true)
-				}
-				server := requireComposeService(t, compose, "packmon-server")
-				configured, err := time.ParseDuration(server.Environment["PACKMON_SERVER_SHUTDOWN_TIMEOUT"])
-				if err != nil {
-					t.Fatalf("parse configured timeout: %v", err)
-				}
-				containerGrace, err := time.ParseDuration(server.Environment["PACKMON_SERVER_STOP_GRACE_PERIOD"])
-				if err != nil {
-					t.Fatalf("parse configured container stop grace: %v", err)
-				}
-				grace, err := time.ParseDuration(server.StopGracePeriod)
-				if err != nil {
-					t.Fatalf("parse stop grace period: %v", err)
-				}
-				if configured != mustParseComposeDuration(t, values.shutdown) || grace != mustParseComposeDuration(t, values.grace) || containerGrace != grace {
-					t.Fatalf("resolved shutdown/grace = %s/%s (container grace %s), want %s/%s", configured, grace, containerGrace, values.shutdown, values.grace)
-				}
-				if grace < configured || grace-configured < 5*time.Second {
-					t.Fatalf("configured shutdown timeout %s lacks the five-second stop-grace buffer in %s", configured, grace)
-				}
-			})
-		}
+func assertComposeShutdownGrace(t *testing.T, model, shutdown, wantGrace string) {
+	t.Helper()
+	env := validComposeEnvironment()
+	env["PACKMON_SERVER_SHUTDOWN_TIMEOUT"] = shutdown
+	env["PACKMON_SERVER_STOP_GRACE_PERIOD"] = wantGrace
+	compose := renderComposeShutdownModel(t, model, env)
+	server := requireComposeService(t, compose, "packmon-server")
+	configured, err := time.ParseDuration(server.Environment["PACKMON_SERVER_SHUTDOWN_TIMEOUT"])
+	if err != nil {
+		t.Fatalf("parse configured timeout: %v", err)
 	}
+	containerGrace, err := time.ParseDuration(server.Environment["PACKMON_SERVER_STOP_GRACE_PERIOD"])
+	if err != nil {
+		t.Fatalf("parse configured container stop grace: %v", err)
+	}
+	grace, err := time.ParseDuration(server.StopGracePeriod)
+	if err != nil {
+		t.Fatalf("parse stop grace period: %v", err)
+	}
+	if configured != mustParseComposeDuration(t, shutdown) || grace != mustParseComposeDuration(t, wantGrace) || containerGrace != grace {
+		t.Fatalf("resolved shutdown/grace = %s/%s (container grace %s), want %s/%s", configured, grace, containerGrace, shutdown, wantGrace)
+	}
+	if grace < configured || grace-configured < 5*time.Second {
+		t.Fatalf("configured shutdown timeout %s lacks the five-second stop-grace buffer in %s", configured, grace)
+	}
+}
+
+func renderComposeShutdownModel(t *testing.T, model string, env map[string]string) composeFileContract {
+	t.Helper()
+	if model == "local" {
+		return renderComposeContract(t, []string{"docker-compose.yml"}, env)
+	}
+	stage := stageComposeFiles(t, []string{"docker-compose.server.yml"})
+	serviceEnv := filepath.Join(stage, "shutdown.env")
+	if err := os.WriteFile(serviceEnv, []byte("PACKMON_SERVER_SHUTDOWN_TIMEOUT=2s\nPACKMON_SERVER_STOP_GRACE_PERIOD=3s\n"), 0o600); err != nil {
+		t.Fatalf("write synthetic shutdown environment: %v", err)
+	}
+	overlay := filepath.Join(stage, "shutdown.override.yml")
+	if err := os.WriteFile(overlay, []byte("services:\n  packmon-server:\n    env_file: !override\n      - path: shutdown.env\n        required: true\n"), 0o600); err != nil {
+		t.Fatalf("write synthetic shutdown overlay: %v", err)
+	}
+	return runComposeConfig(t, stage, []string{filepath.Join(stage, "docker-compose.server.yml"), overlay}, env, true)
 }
 
 func mustParseComposeDuration(t *testing.T, value string) time.Duration {
