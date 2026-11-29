@@ -292,9 +292,7 @@ func exportSyncDatasets(ctx context.Context, opts db.SyncExportOptions, cursor d
 	)
 
 	if !cursor.VulnerabilitiesDone {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		launchSyncDatasetExporter(&wg, errCh, 0, func() error {
 			page, err := exporters.vulnerabilities(ctx, syncOptionsWithOffset(opts, cursor.Vulnerabilities), snapshot, snapshotXID)
 			datasets.vulnerabilities, datasets.vulnerabilitiesHaveMore = page.rows, page.hasMore
 			datasets.vulnerabilitiesWithoutAffected = page.withoutAffected
@@ -302,43 +300,29 @@ func exportSyncDatasets(ctx context.Context, opts db.SyncExportOptions, cursor d
 			datasets.vulnerabilitiesNextCursor, datasets.vulnerabilitiesSplit = page.nextCursor, page.split
 			datasets.vulnerabilitiesSplitAdvisory = page.splitAdvisoryID
 			datasets.vulnerabilitiesSplitStart, datasets.vulnerabilitiesSplitComplete = page.splitStart, page.splitComplete
-			if err != nil {
-				errCh <- syncDatasetExportError{order: 0, err: err}
-			}
-		}()
+			return err
+		})
 	}
 	if !cursor.MaliciousDone {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		launchSyncDatasetExporter(&wg, errCh, 1, func() error {
 			page, err := exporters.malicious(ctx, syncOptionsWithOffset(opts, cursor.Malicious), snapshot, snapshotXID)
 			datasets.malicious, datasets.maliciousHaveMore = page.rows, page.hasMore
-			if err != nil {
-				errCh <- syncDatasetExportError{order: 1, err: err}
-			}
-		}()
+			return err
+		})
 	}
 	if !cursor.ReputationDone {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		launchSyncDatasetExporter(&wg, errCh, 2, func() error {
 			page, err := exporters.reputation(ctx, syncOptionsWithOffset(opts, cursor.Reputation), snapshot, snapshotXID)
 			datasets.reputation, datasets.reputationHaveMore = page.rows, page.hasMore
-			if err != nil {
-				errCh <- syncDatasetExportError{order: 2, err: err}
-			}
-		}()
+			return err
+		})
 	}
 	if !cursor.LifecycleDone {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		launchSyncDatasetExporter(&wg, errCh, 3, func() error {
 			page, err := exporters.lifecycle(ctx, syncOptionsWithOffset(opts, cursor.Lifecycle), snapshot, snapshotXID)
 			datasets.lifecycle, datasets.lifecycleHaveMore = page.rows, page.hasMore
-			if err != nil {
-				errCh <- syncDatasetExportError{order: 3, err: err}
-			}
-		}()
+			return err
+		})
 	}
 
 	wg.Wait()
@@ -356,6 +340,16 @@ func exportSyncDatasets(ctx context.Context, opts db.SyncExportOptions, cursor d
 		return syncDatasets{}, firstErr
 	}
 	return datasets, nil
+}
+
+func launchSyncDatasetExporter(wg *sync.WaitGroup, errCh chan<- syncDatasetExportError, order int, export func() error) {
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := export(); err != nil {
+			errCh <- syncDatasetExportError{order: order, err: err}
+		}
+	}()
 }
 
 func (s *Store) resolveSyncSnapshot(ctx context.Context, opts db.SyncExportOptions) (time.Time, uint64, error) {
@@ -1051,37 +1045,15 @@ func (s *Store) exportSyncMalicious(ctx context.Context, opts db.SyncExportOptio
 			(removed_at IS NOT NULL) AS withdrawn
 		FROM malicious_findings mf
 		WHERE updated_at <= $1`
-
 	args := []any{snapshot}
 	addSyncWindowFilters(&query, &args, opts, snapshotXID,
 		`updated_at`,
 		`mf.xmin`,
 	)
-	if opts.Since == nil {
-		query += ` AND removed_at IS NULL`
+	query, args, err := appendSyncMaliciousFilters(opts, query, args)
+	if err != nil {
+		return syncRowPage[db.SyncMalicious]{}, err
 	}
-	if len(opts.Ecosystems) > 0 {
-		query += fmt.Sprintf(` AND ecosystem = ANY($%d)`, len(args)+1)
-		args = append(args, opts.Ecosystems)
-	}
-	if opts.Cursor.MaliciousCursor != "" {
-		cursor, err := decodeSyncCursorKey(opts.Cursor.MaliciousCursor, 3)
-		if err != nil {
-			return syncRowPage[db.SyncMalicious]{}, fmt.Errorf("postgres: invalid malicious sync cursor: %w", err)
-		}
-		query += fmt.Sprintf(` AND (ecosystem, name, id) > ($%d, $%d, $%d)`, len(args)+1, len(args)+2, len(args)+3)
-		args = append(args, cursor[0], cursor[1], cursor[2])
-	}
-	query += ` ORDER BY ecosystem ASC, name ASC, id ASC`
-	if opts.Limit > 0 {
-		query += fmt.Sprintf(` LIMIT $%d`, len(args)+1)
-		args = append(args, opts.Limit)
-		if opts.Offset > 0 && opts.Cursor.MaliciousCursor == "" {
-			query += fmt.Sprintf(` OFFSET $%d`, len(args)+1)
-			args = append(args, opts.Offset)
-		}
-	}
-
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return syncRowPage[db.SyncMalicious]{}, fmt.Errorf("postgres: export sync malicious findings: %w", err)
@@ -1117,6 +1089,34 @@ func (s *Store) exportSyncMalicious(ctx context.Context, opts db.SyncExportOptio
 	}
 
 	return builder.finish(), nil
+}
+
+func appendSyncMaliciousFilters(opts db.SyncExportOptions, query string, args []any) (string, []any, error) {
+	if opts.Since == nil {
+		query += ` AND removed_at IS NULL`
+	}
+	if len(opts.Ecosystems) > 0 {
+		query += fmt.Sprintf(` AND ecosystem = ANY($%d)`, len(args)+1)
+		args = append(args, opts.Ecosystems)
+	}
+	if opts.Cursor.MaliciousCursor != "" {
+		cursor, err := decodeSyncCursorKey(opts.Cursor.MaliciousCursor, 3)
+		if err != nil {
+			return "", nil, fmt.Errorf("postgres: invalid malicious sync cursor: %w", err)
+		}
+		query += fmt.Sprintf(` AND (ecosystem, name, id) > ($%d, $%d, $%d)`, len(args)+1, len(args)+2, len(args)+3)
+		args = append(args, cursor[0], cursor[1], cursor[2])
+	}
+	query += ` ORDER BY ecosystem ASC, name ASC, id ASC`
+	if opts.Limit > 0 {
+		query += fmt.Sprintf(` LIMIT $%d`, len(args)+1)
+		args = append(args, opts.Limit)
+		if opts.Offset > 0 && opts.Cursor.MaliciousCursor == "" {
+			query += fmt.Sprintf(` OFFSET $%d`, len(args)+1)
+			args = append(args, opts.Offset)
+		}
+	}
+	return query, args, nil
 }
 
 type syncLifecycleQueryArgs struct {

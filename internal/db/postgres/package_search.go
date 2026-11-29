@@ -205,32 +205,39 @@ func (s *Store) packageSearchTasks(collectors []packageSearchCollector, like, se
 }
 
 func runPackageSearchCollectors(ctx context.Context, tasks []packageSearchTask, concurrent bool) (map[string]*db.PackageSearchResult, error) {
-	results := make(map[string]*db.PackageSearchResult)
 	if len(tasks) == 0 {
-		return results, nil
+		return make(map[string]*db.PackageSearchResult), nil
 	}
 	if !concurrent || len(tasks) == 1 {
-		for _, task := range tasks {
-			partial, err := task.run(ctx)
-			if err != nil {
-				return nil, err
-			}
-			mergePackageSearchResultMaps(results, partial)
-		}
-		return results, nil
+		return runSequentialPackageSearchCollectors(ctx, tasks)
 	}
+	return runConcurrentPackageSearchCollectors(ctx, tasks)
+}
 
+func runSequentialPackageSearchCollectors(ctx context.Context, tasks []packageSearchTask) (map[string]*db.PackageSearchResult, error) {
+	results := make(map[string]*db.PackageSearchResult)
+	for _, task := range tasks {
+		partial, err := task.run(ctx)
+		if err != nil {
+			return nil, err
+		}
+		mergePackageSearchResultMaps(results, partial)
+	}
+	return results, nil
+}
+
+type packageSearchTaskResult struct {
+	order   int
+	results map[string]*db.PackageSearchResult
+	err     error
+}
+
+func runConcurrentPackageSearchCollectors(ctx context.Context, tasks []packageSearchTask) (map[string]*db.PackageSearchResult, error) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	type taskResult struct {
-		order   int
-		results map[string]*db.PackageSearchResult
-		err     error
-	}
-
 	var wg sync.WaitGroup
-	resultCh := make(chan taskResult, len(tasks))
+	resultCh := make(chan packageSearchTaskResult, len(tasks))
 	for i, task := range tasks {
 		i, task := i, task
 		wg.Add(1)
@@ -240,7 +247,7 @@ func runPackageSearchCollectors(ctx context.Context, tasks []packageSearchTask, 
 			if err != nil {
 				cancel()
 			}
-			resultCh <- taskResult{order: i, results: partial, err: err}
+			resultCh <- packageSearchTaskResult{order: i, results: partial, err: err}
 		}()
 	}
 
@@ -248,35 +255,48 @@ func runPackageSearchCollectors(ctx context.Context, tasks []packageSearchTask, 
 	close(resultCh)
 
 	partials := make([]map[string]*db.PackageSearchResult, len(tasks))
-	firstErrOrder := len(tasks)
-	var firstErr error
-	firstNonContextErrOrder := len(tasks)
-	var firstNonContextErr error
+	priority := packageSearchErrorPriority{firstErrOrder: len(tasks), firstNonContextErrOrder: len(tasks)}
 	for result := range resultCh {
 		partials[result.order] = result.results
-		if result.err == nil {
-			continue
-		}
-		if result.order < firstErrOrder {
-			firstErrOrder = result.order
-			firstErr = result.err
-		}
-		if !isContextCancellationError(result.err) && result.order < firstNonContextErrOrder {
-			firstNonContextErrOrder = result.order
-			firstNonContextErr = result.err
-		}
+		priority.consider(result)
 	}
-	if firstNonContextErr != nil {
-		return nil, firstNonContextErr
-	}
-	if firstErr != nil {
-		return nil, firstErr
+	if err := priority.result(); err != nil {
+		return nil, err
 	}
 
+	results := make(map[string]*db.PackageSearchResult)
 	for _, partial := range partials {
 		mergePackageSearchResultMaps(results, partial)
 	}
 	return results, nil
+}
+
+type packageSearchErrorPriority struct {
+	firstErrOrder           int
+	firstErr                error
+	firstNonContextErrOrder int
+	firstNonContextErr      error
+}
+
+func (p *packageSearchErrorPriority) consider(result packageSearchTaskResult) {
+	if result.err == nil {
+		return
+	}
+	if result.order < p.firstErrOrder {
+		p.firstErrOrder = result.order
+		p.firstErr = result.err
+	}
+	if !isContextCancellationError(result.err) && result.order < p.firstNonContextErrOrder {
+		p.firstNonContextErrOrder = result.order
+		p.firstNonContextErr = result.err
+	}
+}
+
+func (p packageSearchErrorPriority) result() error {
+	if p.firstNonContextErr != nil {
+		return p.firstNonContextErr
+	}
+	return p.firstErr
 }
 
 func isContextCancellationError(err error) bool {
