@@ -1261,18 +1261,7 @@ func (h *AdminHandler) HandlePasswordChange(w http.ResponseWriter, r *http.Reque
 
 	ip := clientIP(r)
 	if h.isLockedOut(ip) {
-		telemetry.Default().IncAuthLoginFailures()
-		if claim, ok := h.claimLockoutAudit(ip); ok {
-			h.logger.Warn("password change attempt from locked out principal", h.adminLogAttrs(r, "client_ip", ip)...)
-			if err := h.auditLog(r, "login_lockout", map[string]string{
-				"reason": "too many failed attempts",
-			}); err != nil {
-				h.releaseLockoutAudit(claim)
-				http.Redirect(w, r, adminSettingsErrorRedirectPrefix+url.QueryEscape(settingsAuditLogMessage), http.StatusSeeOther)
-				return
-			}
-		}
-		http.Redirect(w, r, adminSettingsErrorRedirectPrefix+url.QueryEscape(web.Message("admin.settings.error.password.too_many_attempts")), http.StatusSeeOther)
+		h.handleLockedOutPasswordChange(w, r, ip)
 		return
 	}
 
@@ -1311,13 +1300,7 @@ func (h *AdminHandler) HandlePasswordChange(w http.ResponseWriter, r *http.Reque
 	}
 
 	if auth.CheckPassword(adminAuth.PasswordHash, newPassword) {
-		if err := h.auditLog(r, "password_change_failed", map[string]string{
-			"reason": "new password reused current password",
-		}); err != nil {
-			http.Redirect(w, r, adminSettingsErrorRedirectPrefix+url.QueryEscape(settingsAuditLogMessage), http.StatusSeeOther)
-			return
-		}
-		http.Redirect(w, r, adminSettingsErrorRedirectPrefix+url.QueryEscape(web.Message("admin.settings.error.password.reused")), http.StatusSeeOther)
+		h.handleReusedPasswordChange(w, r)
 		return
 	}
 
@@ -1339,7 +1322,35 @@ func (h *AdminHandler) HandlePasswordChange(w http.ResponseWriter, r *http.Reque
 		http.Redirect(w, r, adminSettingsErrorRedirectPrefix+url.QueryEscape(settingsMutationErrorMessage(updateErr, web.Message("admin.settings.error.password.update"))), http.StatusSeeOther)
 		return
 	}
+	h.completePasswordChangeSessionRotation(w, r, ip)
+}
 
+func (h *AdminHandler) handleLockedOutPasswordChange(w http.ResponseWriter, r *http.Request, ip string) {
+	telemetry.Default().IncAuthLoginFailures()
+	if claim, ok := h.claimLockoutAudit(ip); ok {
+		h.logger.Warn("password change attempt from locked out principal", h.adminLogAttrs(r, "client_ip", ip)...)
+		if err := h.auditLog(r, "login_lockout", map[string]string{
+			"reason": "too many failed attempts",
+		}); err != nil {
+			h.releaseLockoutAudit(claim)
+			http.Redirect(w, r, adminSettingsErrorRedirectPrefix+url.QueryEscape(settingsAuditLogMessage), http.StatusSeeOther)
+			return
+		}
+	}
+	http.Redirect(w, r, adminSettingsErrorRedirectPrefix+url.QueryEscape(web.Message("admin.settings.error.password.too_many_attempts")), http.StatusSeeOther)
+}
+
+func (h *AdminHandler) handleReusedPasswordChange(w http.ResponseWriter, r *http.Request) {
+	if err := h.auditLog(r, "password_change_failed", map[string]string{
+		"reason": "new password reused current password",
+	}); err != nil {
+		http.Redirect(w, r, adminSettingsErrorRedirectPrefix+url.QueryEscape(settingsAuditLogMessage), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, adminSettingsErrorRedirectPrefix+url.QueryEscape(web.Message("admin.settings.error.password.reused")), http.StatusSeeOther)
+}
+
+func (h *AdminHandler) completePasswordChangeSessionRotation(w http.ResponseWriter, r *http.Request, ip string) {
 	// The password and its audit are committed. From this point until a valid
 	// exclusive replacement session exists, any error or panic must fail closed
 	// by invalidating every admin session. Pre-auth login sessions are retained.

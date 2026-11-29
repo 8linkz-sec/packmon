@@ -833,18 +833,7 @@ func TestAdminFeedSyncNowHTMXAndUnavailableBranches(t *testing.T) {
 	req.Header.Set("HX-Request", "true")
 	rec := httptest.NewRecorder()
 	handler.HandleFeedSyncNow(rec, req)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Unknown feed") {
-		t.Fatalf("unknown feed response = %d %q", rec.Code, rec.Body.String())
-	}
-	for _, want := range []string{
-		`role="alert"`,
-		`aria-live="assertive"`,
-		`aria-atomic="true"`,
-	} {
-		if !strings.Contains(rec.Body.String(), want) {
-			t.Fatalf("unknown feed HTMX response missing accessible error marker %q: %s", want, rec.Body.String())
-		}
-	}
+	assertUnknownFeedHTMXResponse(t, rec)
 
 	req, _ = authenticatedAdminFormRequest(t, sm, "/admin/feeds/sync", url.Values{"feed_name": {"socket"}})
 	rec = httptest.NewRecorder()
@@ -912,6 +901,22 @@ func TestAdminFeedSyncNowHTMXAndUnavailableBranches(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("syncFeed was not called")
+	}
+}
+
+func assertUnknownFeedHTMXResponse(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Unknown feed") {
+		t.Fatalf("unknown feed response = %d %q", rec.Code, rec.Body.String())
+	}
+	for _, want := range []string{
+		`role="alert"`,
+		`aria-live="assertive"`,
+		`aria-atomic="true"`,
+	} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("unknown feed HTMX response missing accessible error marker %q: %s", want, rec.Body.String())
+		}
 	}
 }
 
@@ -1179,7 +1184,11 @@ func TestMarkFeedSyncRunningPreservesStatusMetadataAndHandlesErrors(t *testing.T
 	if string(status.Metadata) != `{"cursor":"old"}` {
 		t.Fatalf("metadata = %s, want copied metadata", string(status.Metadata))
 	}
+	assertFeedSyncRunningLoadFailurePreservesStatus(t, store, handler, lastSuccessfulSync)
+}
 
+func assertFeedSyncRunningLoadFailurePreservesStatus(t *testing.T, store *adminErrorStore, handler *AdminHandler, lastSuccessfulSync time.Time) {
+	t.Helper()
 	before := store.feedStatuses["osv"]
 	store.fail = map[string]error{"GetFeedSyncStatus": context.Canceled}
 	if err := handler.markFeedSyncRunning(context.Background(), "", "osv"); !errors.Is(err, context.Canceled) {
@@ -1229,38 +1238,43 @@ func TestAdminQueueValidationBranches(t *testing.T) {
 func TestAdminQueuePriorityRejectsUndocumentedLevelsWithoutAudit(t *testing.T) {
 	for _, priority := range []string{"4", "9"} {
 		t.Run(priority, func(t *testing.T) {
-			store := newAdminStoreStub()
-			jobID := store.addQueueJob("pending")
-			handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
-
-			req, _ := authenticatedAdminFormRequest(t, sm, "/admin/queue/priority", url.Values{
-				"job_id":   {strconv.Itoa(jobID)},
-				"priority": {priority},
-			})
-			rec := httptest.NewRecorder()
-			handler.HandleQueuePriorityUpdate(rec, req)
-
-			if rec.Code != http.StatusSeeOther {
-				t.Fatalf("HandleQueuePriorityUpdate status = %d, want 303", rec.Code)
-			}
-			if got := rec.Header().Get("Location"); !strings.Contains(got, "Invalid+priority") {
-				t.Fatalf("Location = %q, want invalid priority redirect", got)
-			}
-			jobs, err := store.ListQueueJobs(context.Background(), "", 10)
-			if err != nil {
-				t.Fatalf("ListQueueJobs() error = %v", err)
-			}
-			if len(jobs) != 1 || jobs[0].Priority != 3 {
-				t.Fatalf("jobs after rejected priority = %+v, want priority 3", jobs)
-			}
-			audit, err := store.ListAdminAuditLog(context.Background(), 10)
-			if err != nil {
-				t.Fatalf("ListAdminAuditLog() error = %v", err)
-			}
-			if adminFlowAuditContains(audit, "queue_priority_update") {
-				t.Fatalf("audit log contains queue_priority_update after rejected priority: %+v", audit)
-			}
+			assertAdminQueueRejectsPriority(t, priority)
 		})
+	}
+}
+
+func assertAdminQueueRejectsPriority(t *testing.T, priority string) {
+	t.Helper()
+	store := newAdminStoreStub()
+	jobID := store.addQueueJob("pending")
+	handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
+
+	req, _ := authenticatedAdminFormRequest(t, sm, "/admin/queue/priority", url.Values{
+		"job_id":   {strconv.Itoa(jobID)},
+		"priority": {priority},
+	})
+	rec := httptest.NewRecorder()
+	handler.HandleQueuePriorityUpdate(rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("HandleQueuePriorityUpdate status = %d, want 303", rec.Code)
+	}
+	if got := rec.Header().Get("Location"); !strings.Contains(got, "Invalid+priority") {
+		t.Fatalf("Location = %q, want invalid priority redirect", got)
+	}
+	jobs, err := store.ListQueueJobs(context.Background(), "", 10)
+	if err != nil {
+		t.Fatalf("ListQueueJobs() error = %v", err)
+	}
+	if len(jobs) != 1 || jobs[0].Priority != 3 {
+		t.Fatalf("jobs after rejected priority = %+v, want priority 3", jobs)
+	}
+	audit, err := store.ListAdminAuditLog(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListAdminAuditLog() error = %v", err)
+	}
+	if adminFlowAuditContains(audit, "queue_priority_update") {
+		t.Fatalf("audit log contains queue_priority_update after rejected priority: %+v", audit)
 	}
 }
 
@@ -1274,35 +1288,40 @@ func TestAdminQueueClearRejectsInvalidStatusesWithoutAudit(t *testing.T) {
 		{name: "bogus", values: url.Values{"status": {"bogus"}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			store := newAdminStoreStub()
-			store.addQueueJob("pending")
-			handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
-
-			req, _ := authenticatedAdminFormRequest(t, sm, "/admin/queue/clear", tt.values)
-			rec := httptest.NewRecorder()
-			handler.HandleQueueClear(rec, req)
-
-			if rec.Code != http.StatusSeeOther {
-				t.Fatalf("HandleQueueClear status = %d, want 303", rec.Code)
-			}
-			if got := rec.Header().Get("Location"); !strings.Contains(got, "Invalid+queue+status") {
-				t.Fatalf("Location = %q, want invalid status redirect", got)
-			}
-			jobs, err := store.ListQueueJobs(context.Background(), "", 10)
-			if err != nil {
-				t.Fatalf("ListQueueJobs() error = %v", err)
-			}
-			if len(jobs) != 1 || jobs[0].Status != "pending" {
-				t.Fatalf("jobs after rejected clear = %+v, want one pending job", jobs)
-			}
-			audit, err := store.ListAdminAuditLog(context.Background(), 10)
-			if err != nil {
-				t.Fatalf("ListAdminAuditLog() error = %v", err)
-			}
-			if adminFlowAuditContains(audit, "queue_clear") {
-				t.Fatalf("audit log contains queue_clear after rejected clear: %+v", audit)
-			}
+			assertAdminQueueRejectsClearStatus(t, tt.values)
 		})
+	}
+}
+
+func assertAdminQueueRejectsClearStatus(t *testing.T, values url.Values) {
+	t.Helper()
+	store := newAdminStoreStub()
+	store.addQueueJob("pending")
+	handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
+
+	req, _ := authenticatedAdminFormRequest(t, sm, "/admin/queue/clear", values)
+	rec := httptest.NewRecorder()
+	handler.HandleQueueClear(rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("HandleQueueClear status = %d, want 303", rec.Code)
+	}
+	if got := rec.Header().Get("Location"); !strings.Contains(got, "Invalid+queue+status") {
+		t.Fatalf("Location = %q, want invalid status redirect", got)
+	}
+	jobs, err := store.ListQueueJobs(context.Background(), "", 10)
+	if err != nil {
+		t.Fatalf("ListQueueJobs() error = %v", err)
+	}
+	if len(jobs) != 1 || jobs[0].Status != "pending" {
+		t.Fatalf("jobs after rejected clear = %+v, want one pending job", jobs)
+	}
+	audit, err := store.ListAdminAuditLog(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListAdminAuditLog() error = %v", err)
+	}
+	if adminFlowAuditContains(audit, "queue_clear") {
+		t.Fatalf("audit log contains queue_clear after rejected clear: %+v", audit)
 	}
 }
 

@@ -317,31 +317,36 @@ func TestF075StreamingLateFailuresPreserveState(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			seed := []db.EPSSEntry{{CVEID: "CVE-2026-7001", Score: 0.4, Percentile: 0.6}}
-			store := &f075AtomicEPSSStore{
-				snapshot:      append([]db.EPSSEntry(nil), seed...),
-				failEmitBatch: tt.failEmitBatch,
-			}
-			h := newTestFeedImportHandler(store)
-			_, total, err := h.importEPSSRequest(context.Background(), "epss", f075EPSSRequest(strings.NewReader(tt.body)), func(int, int) db.AdminAuditEntry {
-				return db.AdminAuditEntry{Action: "feed_import"}
-			})
-			if err == nil {
-				t.Fatal("late streamed import error = nil, want rejection")
-			}
-			if tt.wantError != nil && !errors.Is(err, tt.wantError) {
-				t.Fatalf("error = %v, want it to wrap %v", err, tt.wantError)
-			}
-			if total != tt.wantTotal {
-				t.Fatalf("entries total = %d, want %d", total, tt.wantTotal)
-			}
-			if !reflect.DeepEqual(store.batchSizes, tt.wantBatches) {
-				t.Fatalf("batch sizes = %v, want %v", store.batchSizes, tt.wantBatches)
-			}
-			if !reflect.DeepEqual(store.snapshot, seed) || store.statusWrites != 0 || store.auditWrites != 0 {
-				t.Fatalf("failed stream committed state: snapshot=%+v status=%d audit=%d", store.snapshot, store.statusWrites, store.auditWrites)
-			}
+			assertLateEPSSStreamFailurePreservesState(t, tt.body, tt.failEmitBatch, tt.wantTotal, tt.wantBatches, tt.wantError)
 		})
+	}
+}
+
+func assertLateEPSSStreamFailurePreservesState(t *testing.T, body string, failEmitBatch, wantTotal int, wantBatches []int, wantError error) {
+	t.Helper()
+	seed := []db.EPSSEntry{{CVEID: "CVE-2026-7001", Score: 0.4, Percentile: 0.6}}
+	store := &f075AtomicEPSSStore{
+		snapshot:      append([]db.EPSSEntry(nil), seed...),
+		failEmitBatch: failEmitBatch,
+	}
+	h := newTestFeedImportHandler(store)
+	_, total, err := h.importEPSSRequest(context.Background(), "epss", f075EPSSRequest(strings.NewReader(body)), func(int, int) db.AdminAuditEntry {
+		return db.AdminAuditEntry{Action: "feed_import"}
+	})
+	if err == nil {
+		t.Fatal("late streamed import error = nil, want rejection")
+	}
+	if wantError != nil && !errors.Is(err, wantError) {
+		t.Fatalf("error = %v, want it to wrap %v", err, wantError)
+	}
+	if total != wantTotal {
+		t.Fatalf("entries total = %d, want %d", total, wantTotal)
+	}
+	if !reflect.DeepEqual(store.batchSizes, wantBatches) {
+		t.Fatalf("batch sizes = %v, want %v", store.batchSizes, wantBatches)
+	}
+	if !reflect.DeepEqual(store.snapshot, seed) || store.statusWrites != 0 || store.auditWrites != 0 {
+		t.Fatalf("failed stream committed state: snapshot=%+v status=%d audit=%d", store.snapshot, store.statusWrites, store.auditWrites)
 	}
 }
 
@@ -494,25 +499,7 @@ func TestF075VulnCheckNullShapesAreRejectedAtomically(t *testing.T) {
 
 func TestF075StreamingHTTPRejectionsPreserveStoredData(t *testing.T) {
 	t.Run("EPSS late invalid record", func(t *testing.T) {
-		seed := []db.EPSSEntry{{CVEID: "CVE-2026-7005", Score: 0.4, Percentile: 0.6}}
-		store := &f075AtomicEPSSStore{snapshot: append([]db.EPSSEntry(nil), seed...)}
-		h := newTestFeedImportHandler(store)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/epss/import", strings.NewReader(f075EPSSEntriesBody(epssImportStreamBatchSize+1, true, "")))
-		req.SetPathValue("feed", "epss")
-		req.Header.Set("Content-Type", "application/json")
-		rr := httptest.NewRecorder()
-
-		h.HandleImport(rr, req)
-
-		if rr.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400: %s", rr.Code, rr.Body.String())
-		}
-		if !reflect.DeepEqual(store.snapshot, seed) || store.statusWrites != 0 || store.auditWrites != 0 || len(store.auditEntries) != 0 {
-			t.Fatalf("rejected EPSS import committed data: snapshot=%+v status=%d audit=%d/%d", store.snapshot, store.statusWrites, store.auditWrites, len(store.auditEntries))
-		}
-		if len(store.upsertedStatuses) != 1 || store.upsertedStatuses[0].LastSyncStatus != db.FeedSyncStatusRejected || store.upsertedStatuses[0].EntriesTotal != epssImportStreamBatchSize+1 {
-			t.Fatalf("rejected EPSS status = %+v", store.upsertedStatuses)
-		}
+		assertEPSSLateInvalidHTTPImportPreservesState(t)
 	})
 
 	t.Run("VulnCheck invalid final status", func(t *testing.T) {
@@ -537,6 +524,29 @@ func TestF075StreamingHTTPRejectionsPreserveStoredData(t *testing.T) {
 			t.Fatalf("rejected VulnCheck status = %+v", store.upsertedStatuses)
 		}
 	})
+}
+
+func assertEPSSLateInvalidHTTPImportPreservesState(t *testing.T) {
+	t.Helper()
+	seed := []db.EPSSEntry{{CVEID: "CVE-2026-7005", Score: 0.4, Percentile: 0.6}}
+	store := &f075AtomicEPSSStore{snapshot: append([]db.EPSSEntry(nil), seed...)}
+	h := newTestFeedImportHandler(store)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/epss/import", strings.NewReader(f075EPSSEntriesBody(epssImportStreamBatchSize+1, true, "")))
+	req.SetPathValue("feed", "epss")
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+
+	h.HandleImport(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", rr.Code, rr.Body.String())
+	}
+	if !reflect.DeepEqual(store.snapshot, seed) || store.statusWrites != 0 || store.auditWrites != 0 || len(store.auditEntries) != 0 {
+		t.Fatalf("rejected EPSS import committed data: snapshot=%+v status=%d audit=%d/%d", store.snapshot, store.statusWrites, store.auditWrites, len(store.auditEntries))
+	}
+	if len(store.upsertedStatuses) != 1 || store.upsertedStatuses[0].LastSyncStatus != db.FeedSyncStatusRejected || store.upsertedStatuses[0].EntriesTotal != epssImportStreamBatchSize+1 {
+		t.Fatalf("rejected EPSS status = %+v", store.upsertedStatuses)
+	}
 }
 
 func TestF075VulnCheckLateFailuresPreserveState(t *testing.T) {

@@ -792,31 +792,7 @@ func TestAPIOperationalErrorLogsIncludeCorrelationID(t *testing.T) {
 
 	t.Run("feed status store error", func(t *testing.T) {
 		t.Parallel()
-
-		var logs bytes.Buffer
-		h := newLogCaptureHandler(&stubStore{feedStatusesErr: errors.New("db down")}, &logs)
-		req := withCorrelationID(httptest.NewRequest(http.MethodGet, "/api/v1/feeds/status", nil), "corr-feed-status")
-		rr := httptest.NewRecorder()
-
-		h.HandleFeedStatus(rr, req)
-
-		if rr.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
-		}
-		var resp FeedStatusResponse
-		if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
-			t.Fatalf("decode feed status response: %v", err)
-		}
-		if resp.Status != "degraded" {
-			t.Fatalf("status response = %+v, want degraded status", resp)
-		}
-		if resp.Message != "feed status unavailable: feed sync status rows could not be read" {
-			t.Fatalf("message = %q, want read failure message", resp.Message)
-		}
-		if len(resp.Feeds) != 0 {
-			t.Fatalf("feeds = %+v, want none when status rows cannot be read", resp.Feeds)
-		}
-		requireLogField(t, &logs, "correlation_id", "corr-feed-status")
+		assertFeedStatusFailureLogCorrelationID(t)
 	})
 
 	t.Run("feed import decode error", func(t *testing.T) {
@@ -914,6 +890,34 @@ func TestAPIOperationalErrorLogsIncludeCorrelationID(t *testing.T) {
 		}
 		requireLogField(t, &logs, "correlation_id", "corr-feed-state")
 	})
+}
+
+func assertFeedStatusFailureLogCorrelationID(t *testing.T) {
+	t.Helper()
+	var logs bytes.Buffer
+	h := newLogCaptureHandler(&stubStore{feedStatusesErr: errors.New("db down")}, &logs)
+	req := withCorrelationID(httptest.NewRequest(http.MethodGet, "/api/v1/feeds/status", nil), "corr-feed-status")
+	rr := httptest.NewRecorder()
+
+	h.HandleFeedStatus(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	var resp FeedStatusResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode feed status response: %v", err)
+	}
+	if resp.Status != "degraded" {
+		t.Fatalf("status response = %+v, want degraded status", resp)
+	}
+	if resp.Message != "feed status unavailable: feed sync status rows could not be read" {
+		t.Fatalf("message = %q, want read failure message", resp.Message)
+	}
+	if len(resp.Feeds) != 0 {
+		t.Fatalf("feeds = %+v, want none when status rows cannot be read", resp.Feeds)
+	}
+	requireLogField(t, &logs, "correlation_id", "corr-feed-status")
 }
 
 // ---------------------------------------------------------------------------
@@ -2638,18 +2642,20 @@ func TestHandleCheckRequestBodyLimitBoundary(t *testing.T) {
 	}
 }
 
+type checkCoordinateCase struct {
+	name        string
+	ecosystem   domain.Ecosystem
+	packageName string
+	version     string
+	wantStatus  int
+	wantName    string
+	wantVersion string
+}
+
 func TestHandleCheckPackageCoordinateContract(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name        string
-		ecosystem   domain.Ecosystem
-		packageName string
-		version     string
-		wantStatus  int
-		wantName    string
-		wantVersion string
-	}{
+	tests := []checkCoordinateCase{
 		{name: "ordinary coordinate", packageName: "left-pad", version: "1.0.0", wantStatus: http.StatusOK, wantName: "left-pad", wantVersion: "1.0.0"},
 		{name: "blank name", packageName: " \t ", version: "1.0.0", wantStatus: http.StatusBadRequest},
 		{name: "blank version", packageName: "left-pad", version: " \t ", wantStatus: http.StatusBadRequest},
@@ -2677,44 +2683,46 @@ func TestHandleCheckPackageCoordinateContract(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-
-			ecosystem := tt.ecosystem
-			if ecosystem == "" {
-				ecosystem = domain.EcosystemNPM
-			}
-			store := &stubStore{}
-			h := newTestHandler(store)
-			body, err := json.Marshal(domain.ScanRequest{Packages: []domain.Package{{
-				Name:      tt.packageName,
-				Version:   tt.version,
-				Ecosystem: ecosystem,
-			}}})
-			if err != nil {
-				t.Fatalf("marshal check request: %v", err)
-			}
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/check", bytes.NewReader(body))
-			req.Header.Set("Content-Type", "application/json")
-			rr := httptest.NewRecorder()
-
-			h.HandleCheck(rr, req)
-
-			if rr.Code != tt.wantStatus {
-				t.Fatalf("status = %d, want %d: %s", rr.Code, tt.wantStatus, rr.Body.String())
-			}
-			if tt.wantStatus != http.StatusOK {
-				if len(store.vulnerabilityQueries) != 0 || len(store.maliciousQueries) != 0 {
-					t.Fatalf("rejected coordinate reached lookups: vulnerability=%+v malicious=%+v", store.vulnerabilityQueries, store.maliciousQueries)
-				}
-				return
-			}
-			if len(store.vulnerabilityQueries) != 1 {
-				t.Fatalf("vulnerability queries = %+v, want one normalized coordinate", store.vulnerabilityQueries)
-			}
-			got := store.vulnerabilityQueries[0]
-			if got.Name != tt.wantName || got.Version != tt.wantVersion || got.Ecosystem != string(ecosystem) {
-				t.Fatalf("normalized coordinate = %+v, want %s/%q@%q", got, ecosystem, tt.wantName, tt.wantVersion)
-			}
+			assertCheckCoordinateCase(t, tt)
 		})
+	}
+}
+
+func assertCheckCoordinateCase(t *testing.T, tt checkCoordinateCase) {
+	t.Helper()
+	ecosystem := tt.ecosystem
+	if ecosystem == "" {
+		ecosystem = domain.EcosystemNPM
+	}
+	store := &stubStore{}
+	h := newTestHandler(store)
+	body, err := json.Marshal(domain.ScanRequest{Packages: []domain.Package{{
+		Name:      tt.packageName,
+		Version:   tt.version,
+		Ecosystem: ecosystem,
+	}}})
+	if err != nil {
+		t.Fatalf("marshal check request: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/check", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	h.HandleCheck(rr, req)
+	if rr.Code != tt.wantStatus {
+		t.Fatalf("status = %d, want %d: %s", rr.Code, tt.wantStatus, rr.Body.String())
+	}
+	if tt.wantStatus != http.StatusOK {
+		if len(store.vulnerabilityQueries) != 0 || len(store.maliciousQueries) != 0 {
+			t.Fatalf("rejected coordinate reached lookups: vulnerability=%+v malicious=%+v", store.vulnerabilityQueries, store.maliciousQueries)
+		}
+		return
+	}
+	if len(store.vulnerabilityQueries) != 1 {
+		t.Fatalf("vulnerability queries = %+v, want one normalized coordinate", store.vulnerabilityQueries)
+	}
+	got := store.vulnerabilityQueries[0]
+	if got.Name != tt.wantName || got.Version != tt.wantVersion || got.Ecosystem != string(ecosystem) {
+		t.Fatalf("normalized coordinate = %+v, want %s/%q@%q", got, ecosystem, tt.wantName, tt.wantVersion)
 	}
 }
 
@@ -4518,7 +4526,11 @@ func TestHandleFeedImportUsesAtomicStoreForVulnerabilityAndMaliciousImports(t *t
 	if store.vulnerabilityStatus == nil || store.vulnerabilityStatus.FeedName != "osv" || store.vulnerabilityStatus.EntriesSynced != 1 || store.vulnerabilityStatus.EntriesTotal != 2 {
 		t.Fatalf("vulnerability status = %+v, want osv 1/2", store.vulnerabilityStatus)
 	}
+	assertMaliciousAtomicImport(t, h, store)
+}
 
+func assertMaliciousAtomicImport(t *testing.T, h *FeedImportHandler, store *atomicImportTestStore) {
+	t.Helper()
 	malBody := `{
 		"malicious":[{"id":"MAL-atomic","ecosystem":"npm","name":"evil","severity":"HIGH"}],
 		"delete_malicious_ids":["MAL-old"],
@@ -4637,36 +4649,39 @@ func TestHandleFeedImportEnrichmentFeeds(t *testing.T) {
 		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			store := &stubStore{}
-			if tt.feed == "epss" {
-				store.epssCleared = 2
-			}
-			h := newTestFeedImportHandler(store)
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/"+tt.feed+"/import", strings.NewReader(tt.body))
-			req.SetPathValue("feed", tt.feed)
-			req.Header.Set("Content-Type", "application/json")
-			rr := httptest.NewRecorder()
-
-			h.HandleImport(rr, req)
-
-			if rr.Code != http.StatusOK {
-				t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
-			}
-			var resp importResponse
-			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
-				t.Fatalf("decode response: %v", err)
-			}
-			if resp.Feed != tt.feed {
-				t.Fatalf("feed = %q, want %q", resp.Feed, tt.feed)
-			}
-			if tt.feed == "epss" && resp.Deleted != 2 {
-				t.Fatalf("epss Deleted = %d, want 2", resp.Deleted)
-			}
-			tt.assertions(t, store, resp)
-			if len(store.auditEntries) != 1 {
-				t.Fatalf("audit entries = %d, want one audited enrichment import", len(store.auditEntries))
-			}
+			assertFeedImportEnrichmentCase(t, tt.feed, tt.body, tt.assertions)
 		})
+	}
+}
+
+func assertFeedImportEnrichmentCase(t *testing.T, feed, body string, assertions func(*testing.T, *stubStore, importResponse)) {
+	t.Helper()
+	store := &stubStore{}
+	if feed == "epss" {
+		store.epssCleared = 2
+	}
+	h := newTestFeedImportHandler(store)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/"+feed+"/import", strings.NewReader(body))
+	req.SetPathValue("feed", feed)
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	h.HandleImport(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	var resp importResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.Feed != feed {
+		t.Fatalf("feed = %q, want %q", resp.Feed, feed)
+	}
+	if feed == "epss" && resp.Deleted != 2 {
+		t.Fatalf("epss Deleted = %d, want 2", resp.Deleted)
+	}
+	assertions(t, store, resp)
+	if len(store.auditEntries) != 1 {
+		t.Fatalf("audit entries = %d, want one audited enrichment import", len(store.auditEntries))
 	}
 }
 
@@ -5201,46 +5216,48 @@ func TestHandleFeedImportSelectorMapping(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.feed, func(t *testing.T) {
 			t.Parallel()
-
-			store := &stubStore{}
-			h := newTestFeedImportHandler(store)
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/"+tt.feed+"/import", strings.NewReader(tt.body))
-			req.SetPathValue("feed", tt.feed)
-			req.Header.Set("Content-Type", "application/json")
-			rr := httptest.NewRecorder()
-
-			h.HandleImport(rr, req)
-
-			if rr.Code != http.StatusOK {
-				t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
-			}
-			var resp importResponse
-			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
-				t.Fatalf("decode response: %v", err)
-			}
-			if resp.Feed != tt.wantResponseFeed {
-				t.Fatalf("response feed = %q, want %q", resp.Feed, tt.wantResponseFeed)
-			}
-			mutationCounts := map[string]int{
-				"vulnerability": len(store.upsertedVulns),
-				"malicious":     len(store.upsertedMalicious),
-				"vulncheck":     len(store.vulnCheckEntries),
-				"cisakev":       len(store.cisaKEVIDs) + len(store.replacedCISAKEVIDs),
-				"epss":          len(store.epssEntries),
-			}
-			for mutation, count := range mutationCounts {
-				want := 0
-				if mutation == tt.wantMutation {
-					want = 1
-				}
-				if count != want {
-					t.Fatalf("%s mutation count = %d, want %d; all counts=%v", mutation, count, want, mutationCounts)
-				}
-			}
-			if tt.wantMutation == "malicious" && store.upsertedMalicious[0].Source != tt.wantResponseFeed {
-				t.Fatalf("malicious source = %q, want normalized route feed %q", store.upsertedMalicious[0].Source, tt.wantResponseFeed)
-			}
+			assertFeedImportSelectorCase(t, tt.feed, tt.body, tt.wantResponseFeed, tt.wantMutation)
 		})
+	}
+}
+
+func assertFeedImportSelectorCase(t *testing.T, feed, body, wantResponseFeed, wantMutation string) {
+	t.Helper()
+	store := &stubStore{}
+	h := newTestFeedImportHandler(store)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/"+feed+"/import", strings.NewReader(body))
+	req.SetPathValue("feed", feed)
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	h.HandleImport(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	var resp importResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.Feed != wantResponseFeed {
+		t.Fatalf("response feed = %q, want %q", resp.Feed, wantResponseFeed)
+	}
+	mutationCounts := map[string]int{
+		"vulnerability": len(store.upsertedVulns),
+		"malicious":     len(store.upsertedMalicious),
+		"vulncheck":     len(store.vulnCheckEntries),
+		"cisakev":       len(store.cisaKEVIDs) + len(store.replacedCISAKEVIDs),
+		"epss":          len(store.epssEntries),
+	}
+	for mutation, count := range mutationCounts {
+		want := 0
+		if mutation == wantMutation {
+			want = 1
+		}
+		if count != want {
+			t.Fatalf("%s mutation count = %d, want %d; all counts=%v", mutation, count, want, mutationCounts)
+		}
+	}
+	if wantMutation == "malicious" && store.upsertedMalicious[0].Source != wantResponseFeed {
+		t.Fatalf("malicious source = %q, want normalized route feed %q", store.upsertedMalicious[0].Source, wantResponseFeed)
 	}
 }
 
@@ -5263,37 +5280,41 @@ func TestHandleFeedImportStatusOnlyMatrix(t *testing.T) {
 	} {
 		t.Run(tt.feed, func(t *testing.T) {
 			t.Parallel()
-
-			store := &stubStore{}
-			h := newTestFeedImportHandler(store)
-			body := `{"status":{"last_sync_status":"error","last_error":"status-only import"}}`
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/"+tt.feed+"/import", strings.NewReader(body))
-			req.SetPathValue("feed", tt.feed)
-			req.Header.Set("Content-Type", "application/json")
-			rr := httptest.NewRecorder()
-
-			h.HandleImport(rr, req)
-
-			if rr.Code != tt.wantStatus {
-				t.Fatalf("status = %d, want %d: %s", rr.Code, tt.wantStatus, rr.Body.String())
-			}
-			if len(store.upsertedVulns)+len(store.upsertedMalicious)+len(store.vulnCheckEntries)+len(store.cisaKEVIDs)+len(store.replacedCISAKEVIDs)+len(store.epssEntries) != 0 {
-				t.Fatalf("status-only import mutated feed data: %+v", store)
-			}
-			if tt.wantStatus != http.StatusOK {
-				return
-			}
-			var resp importResponse
-			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
-				t.Fatalf("decode response: %v", err)
-			}
-			if resp.Feed != tt.wantResponseFeed || resp.Imported != 0 || resp.Deleted != 0 || resp.EntriesTotal != 0 {
-				t.Fatalf("status-only response = %+v, want feed=%q and zero counts", resp, tt.wantResponseFeed)
-			}
-			if len(store.upsertedStatuses) != 1 || store.upsertedStatuses[0].LastSyncStatus != "error" {
-				t.Fatalf("stored status = %+v, want one error status", store.upsertedStatuses)
-			}
+			assertFeedImportStatusOnly(t, tt.feed, tt.wantStatus, tt.wantResponseFeed)
 		})
+	}
+}
+
+func assertFeedImportStatusOnly(t *testing.T, feed string, wantStatus int, wantResponseFeed string) {
+	t.Helper()
+	store := &stubStore{}
+	h := newTestFeedImportHandler(store)
+	body := `{"status":{"last_sync_status":"error","last_error":"status-only import"}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/"+feed+"/import", strings.NewReader(body))
+	req.SetPathValue("feed", feed)
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+
+	h.HandleImport(rr, req)
+
+	if rr.Code != wantStatus {
+		t.Fatalf("status = %d, want %d: %s", rr.Code, wantStatus, rr.Body.String())
+	}
+	if len(store.upsertedVulns)+len(store.upsertedMalicious)+len(store.vulnCheckEntries)+len(store.cisaKEVIDs)+len(store.replacedCISAKEVIDs)+len(store.epssEntries) != 0 {
+		t.Fatalf("status-only import mutated feed data: %+v", store)
+	}
+	if wantStatus != http.StatusOK {
+		return
+	}
+	var resp importResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.Feed != wantResponseFeed || resp.Imported != 0 || resp.Deleted != 0 || resp.EntriesTotal != 0 {
+		t.Fatalf("status-only response = %+v, want feed=%q and zero counts", resp, wantResponseFeed)
+	}
+	if len(store.upsertedStatuses) != 1 || store.upsertedStatuses[0].LastSyncStatus != "error" {
+		t.Fatalf("stored status = %+v, want one error status", store.upsertedStatuses)
 	}
 }
 

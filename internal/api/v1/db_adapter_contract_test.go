@@ -375,7 +375,11 @@ func TestDBStoreAdapterPreservesLookupBatchTimeContextAndResults(t *testing.T) {
 	if !reflect.DeepEqual(store.args["FindLifecycleFindingsBatch"], wantLifecycle) {
 		t.Fatalf("lifecycle args = %+v, want %+v", store.args["FindLifecycleFindingsBatch"], wantLifecycle)
 	}
+	assertAdapterMiscLookupResults(t, ctx, adapter, store)
+}
 
+func assertAdapterMiscLookupResults(t *testing.T, ctx context.Context, adapter *DBStoreAdapter, store *adapterContractStore) {
+	t.Helper()
 	statuses, err := adapter.ListFeedSyncStatuses(ctx)
 	if err != nil || !reflect.DeepEqual(statuses, []db.FeedSyncStatus{{FeedName: "first"}, {FeedName: "second"}}) {
 		t.Fatalf("ListFeedSyncStatuses() = %+v, %v", statuses, err)

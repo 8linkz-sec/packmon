@@ -1407,7 +1407,11 @@ func TestHandleSyncValidationAndOptions(t *testing.T) {
 	if !store.opts.SnapshotAt.IsZero() {
 		t.Fatalf("default SnapshotAt = %v, want zero so store uses database clock", store.opts.SnapshotAt)
 	}
+	assertSyncValidationErrorsAndMethods(t, h, store)
+}
 
+func assertSyncValidationErrorsAndMethods(t *testing.T, h *Handler, store *syncExportStore) {
+	t.Helper()
 	errorCases := []string{
 		"/api/v1/sync?since=bad",
 		"/api/v1/sync?snapshot=bad",
@@ -1434,8 +1438,8 @@ func TestHandleSyncValidationAndOptions(t *testing.T) {
 	}
 
 	store.err = errors.New("export failed")
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/sync", nil)
-	rr = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sync", nil)
+	rr := httptest.NewRecorder()
 	h.HandleSync(rr, req)
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("export error status = %d, want 500", rr.Code)
@@ -1502,6 +1506,12 @@ func TestHandleSyncOpenAPIPaginationRequestMatrix(t *testing.T) {
 	if !reflect.DeepEqual(store.opts.Ecosystems, []string{"npm", "go"}) {
 		t.Fatalf("forwarded ecosystems = %#v, want [npm go]", store.opts.Ecosystems)
 	}
+	assertSyncPaginationCursors(t, store, validQuery)
+	assertSyncPaginationMinimumAndInvalidRequests(t)
+}
+
+func assertSyncPaginationCursors(t *testing.T, store *syncExportStore, validQuery url.Values) {
+	t.Helper()
 	cursor := store.opts.Cursor
 	if cursor.Vulnerabilities != 10000 || cursor.Malicious != 10000 || cursor.Reputation != 10000 || cursor.Lifecycle != 10000 {
 		t.Fatalf("forwarded legacy offsets = %+v, want every dataset at 10000", cursor)
@@ -1515,7 +1525,10 @@ func TestHandleSyncOpenAPIPaginationRequestMatrix(t *testing.T) {
 	if !cursor.VulnerabilitiesDone || !cursor.MaliciousDone || !cursor.ReputationDone || !cursor.LifecycleDone {
 		t.Fatalf("forwarded done flags = %+v, want all true", cursor)
 	}
+}
 
+func assertSyncPaginationMinimumAndInvalidRequests(t *testing.T) {
+	t.Helper()
 	minimumQuery := "/api/v1/sync?since_xid=0&snapshot_xid=0&limit=1&offset=0&vulnerabilities_offset=0&malicious_offset=0&reputation_offset=0&lifecycle_offset=0&vulnerabilities_done=false&malicious_done=false&reputation_done=false&lifecycle_done=false"
 	minimumStore := &syncExportStore{export: &db.SyncExport{SyncedAt: time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)}}
 	minimumHandler := newTestHandler(&minimumStore.stubStore)
