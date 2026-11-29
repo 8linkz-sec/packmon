@@ -160,56 +160,13 @@ func TestMakeLintRunsTagAwareGolangCIGate(t *testing.T) {
 	wantTaggedArgs := append([]string{"run", "--build-tags", "integration,e2e"}, wantTaggedPackages...)
 	wantTaggedCall := "golangci-lint:" + strings.Join(wantTaggedArgs, " ")
 
-	assertCalls := func(t *testing.T, fixture makeFixture) {
-		t.Helper()
-		calls := readStubCallFields(t, fixture.logPath)
-		normalCount := 0
-		var runCalls [][]string
-		var taggedCalls [][]string
-		for _, fields := range calls {
-			if len(fields) >= 2 && slices.Equal(fields[:2], []string{"golangci-lint", "run"}) {
-				runCalls = append(runCalls, fields)
-			}
-			if slices.Equal(fields, []string{"golangci-lint", "run", "./..."}) {
-				normalCount++
-			}
-			if len(fields) >= 4 && slices.Equal(fields[:4], []string{"golangci-lint", "run", "--build-tags", "integration,e2e"}) {
-				taggedCalls = append(taggedCalls, fields)
-			}
-		}
-		if normalCount != 1 {
-			t.Fatalf("normal golangci-lint invocation count = %d, want 1; calls:\n%s", normalCount, strings.Join(readStubCalls(t, fixture.logPath), "\n"))
-		}
-		if len(runCalls) != 2 {
-			t.Fatalf("golangci-lint run invocation count = %d, want exactly the normal and tag-aware gates; calls:\n%s", len(runCalls), strings.Join(readStubCalls(t, fixture.logPath), "\n"))
-		}
-		if len(taggedCalls) != 1 {
-			t.Fatalf("tag-aware golangci-lint invocation count = %d, want 1; calls:\n%s", len(taggedCalls), strings.Join(readStubCalls(t, fixture.logPath), "\n"))
-		}
-		gotPackages := taggedCalls[0][4:]
-		seen := make(map[string]bool, len(gotPackages))
-		for _, pkg := range gotPackages {
-			if seen[pkg] {
-				t.Fatalf("tag-aware lint package %q appears more than once in argv %q", pkg, taggedCalls[0])
-			}
-			seen[pkg] = true
-		}
-		if !slices.Equal(taggedCalls[0][1:], wantTaggedArgs) {
-			t.Fatalf("tag-aware golangci-lint argv = %q, want exact argv %q", taggedCalls[0], append([]string{"golangci-lint"}, wantTaggedArgs...))
-		}
-		slices.Sort(gotPackages)
-		if !slices.Equal(gotPackages, wantTaggedPackages) {
-			t.Fatalf("tag-aware lint package argv = %q, want exact tagged package inventory %q", gotPackages, wantTaggedPackages)
-		}
-	}
-
 	t.Run("success", func(t *testing.T) {
 		fixture := newMakeFixture(t, makeBin, "checkout")
 		output, err := fixture.run(t, nil, "lint")
 		if err != nil {
 			t.Fatalf("make lint with successful stubs: %v\n%s", err, output)
 		}
-		assertCalls(t, fixture)
+		assertLintMakeCalls(t, fixture, wantTaggedArgs, wantTaggedPackages)
 	})
 
 	t.Run("tag-aware failure propagates", func(t *testing.T) {
@@ -218,11 +175,59 @@ func TestMakeLintRunsTagAwareGolangCIGate(t *testing.T) {
 		if err == nil {
 			t.Fatalf("make lint succeeded after injected tag-aware golangci-lint exit 42\n%s", output)
 		}
-		assertCalls(t, fixture)
+		assertLintMakeCalls(t, fixture, wantTaggedArgs, wantTaggedPackages)
 		if countExactCall(readStubCalls(t, fixture.logPath), wantTaggedCall) != 1 {
 			t.Fatalf("injected tag-aware golangci-lint invocation count = %d, want 1", countExactCall(readStubCalls(t, fixture.logPath), wantTaggedCall))
 		}
 	})
+}
+
+func assertLintMakeCalls(t *testing.T, fixture makeFixture, wantTaggedArgs, wantTaggedPackages []string) {
+	t.Helper()
+	calls := readStubCallFields(t, fixture.logPath)
+	normalCount := 0
+	var runCalls [][]string
+	var taggedCalls [][]string
+	for _, fields := range calls {
+		if len(fields) >= 2 && slices.Equal(fields[:2], []string{"golangci-lint", "run"}) {
+			runCalls = append(runCalls, fields)
+		}
+		if slices.Equal(fields, []string{"golangci-lint", "run", "./..."}) {
+			normalCount++
+		}
+		if len(fields) >= 4 && slices.Equal(fields[:4], []string{"golangci-lint", "run", "--build-tags", "integration,e2e"}) {
+			taggedCalls = append(taggedCalls, fields)
+		}
+	}
+	if normalCount != 1 {
+		t.Fatalf("normal golangci-lint invocation count = %d, want 1; calls:\n%s", normalCount, strings.Join(readStubCalls(t, fixture.logPath), "\n"))
+	}
+	if len(runCalls) != 2 {
+		t.Fatalf("golangci-lint run invocation count = %d, want exactly the normal and tag-aware gates; calls:\n%s", len(runCalls), strings.Join(readStubCalls(t, fixture.logPath), "\n"))
+	}
+	if len(taggedCalls) != 1 {
+		t.Fatalf("tag-aware golangci-lint invocation count = %d, want 1; calls:\n%s", len(taggedCalls), strings.Join(readStubCalls(t, fixture.logPath), "\n"))
+	}
+	assertTaggedLintCall(t, taggedCalls[0], wantTaggedArgs, wantTaggedPackages)
+}
+
+func assertTaggedLintCall(t *testing.T, taggedCall, wantTaggedArgs, wantTaggedPackages []string) {
+	t.Helper()
+	gotPackages := taggedCall[4:]
+	seen := make(map[string]bool, len(gotPackages))
+	for _, pkg := range gotPackages {
+		if seen[pkg] {
+			t.Fatalf("tag-aware lint package %q appears more than once in argv %q", pkg, taggedCall)
+		}
+		seen[pkg] = true
+	}
+	if !slices.Equal(taggedCall[1:], wantTaggedArgs) {
+		t.Fatalf("tag-aware golangci-lint argv = %q, want exact argv %q", taggedCall, append([]string{"golangci-lint"}, wantTaggedArgs...))
+	}
+	slices.Sort(gotPackages)
+	if !slices.Equal(gotPackages, wantTaggedPackages) {
+		t.Fatalf("tag-aware lint package argv = %q, want exact tagged package inventory %q", gotPackages, wantTaggedPackages)
+	}
 }
 
 func TestTaggedTestPackagesIgnoreUntrackedIgnoredCopies(t *testing.T) {
@@ -275,7 +280,16 @@ func TestParallelMakeTargetsSerializeNPMCI(t *testing.T) {
 	if err := os.Mkdir(barrierDir, 0o750); err != nil {
 		t.Fatalf("create npm barrier: %v", err)
 	}
+	ready, attempts, decisions := runParallelMakeTargets(t, fixture, barrierDir)
+	calls := readStubCallRecords(t, fixture.logPath)
+	npmCalls := assertParallelNPMCalls(t, fixture, calls)
+	assertParallelTargetCalls(t, fixture, calls)
+	assertParallelNPMOwnership(t, ready, attempts, decisions, npmCalls, calls)
+	assertSharedNPMEventOrder(t, fixture)
+}
 
+func runParallelMakeTargets(t *testing.T, fixture makeFixture, barrierDir string) (int, int, map[int]string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := fixture.command(ctx, []string{"NPM_BARRIER_DIR=" + barrierDir}, "-j3", "lint-web", "lint-openapi", "security")
@@ -308,8 +322,11 @@ func TestParallelMakeTargetsSerializeNPMCI(t *testing.T) {
 	}
 	attempts := countBarrierFiles(barrierDir, "attempt", 3)
 	decisions := readBarrierDecisions(t, barrierDir, 3)
+	return ready, attempts, decisions
+}
 
-	calls := readStubCallRecords(t, fixture.logPath)
+func assertParallelNPMCalls(t *testing.T, fixture makeFixture, calls []stubCall) []stubCall {
+	t.Helper()
 	var npmCalls []stubCall
 	for _, call := range calls {
 		if call.tool() == "npm" && len(call.args()) > 0 && call.args()[0] == "ci" {
@@ -324,8 +341,11 @@ func TestParallelMakeTargetsSerializeNPMCI(t *testing.T) {
 			t.Fatalf("npm ci cwd = %q, want fixture checkout %q", call.cwd, fixture.dir)
 		}
 	}
-	assertParallelTargetCalls(t, fixture, calls)
+	return npmCalls
+}
 
+func assertParallelNPMOwnership(t *testing.T, ready, attempts int, decisions map[int]string, npmCalls, calls []stubCall) {
+	t.Helper()
 	owners := countDecision(decisions, "owner")
 	overlaps := countDecision(decisions, "overlap")
 	postOwner := countDecision(decisions, "post-owner")
@@ -339,7 +359,6 @@ func TestParallelMakeTargetsSerializeNPMCI(t *testing.T) {
 	if len(npmCalls) != 1 || npmCalls[0].target != "" || ready != 1 || attempts != 1 || len(decisions) != 1 || owners != 1 || postOwner != 0 {
 		t.Fatalf("shared npm prerequisite state = calls %d target %q ready %d attempts %d decisions %v, want one target-neutral call and 1/1/(one owner, zero post-owner)\ncalls:\n%s", len(npmCalls), firstCallTarget(npmCalls), ready, attempts, decisions, formatStubCalls(calls))
 	}
-	assertSharedNPMEventOrder(t, fixture)
 }
 
 func TestMakeNPMCIPrerequisiteDoesNotTrustExistingNodeModules(t *testing.T) {
@@ -354,7 +373,11 @@ func TestMakeNPMCIPrerequisiteDoesNotTrustExistingNodeModules(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(nodeModules, "stale-module"), []byte("stale\n"), 0o600); err != nil {
 		t.Fatalf("write stale node_modules marker: %v", err)
 	}
+	assertRepeatedNPMCI(t, fixture)
+}
 
+func assertRepeatedNPMCI(t *testing.T, fixture makeFixture) {
+	t.Helper()
 	for invocation := 1; invocation <= 2; invocation++ {
 		output, err := fixture.run(t, nil, "lint-web")
 		if err != nil {
@@ -384,7 +407,11 @@ func TestMakeNPMCIPrerequisiteDoesNotTrustExistingNodeModules(t *testing.T) {
 	if len(lintWebCalls) != 2 {
 		t.Fatalf("lint:web calls = %d, want one for each make invocation\ncalls:\n%s", len(lintWebCalls), formatStubCalls(calls))
 	}
+	assertRepeatedNPMEventOrder(t, fixture)
+}
 
+func assertRepeatedNPMEventOrder(t *testing.T, fixture makeFixture) {
+	t.Helper()
 	events := readStubEvents(t, fixture.eventPath)
 	var npmCompletions []int
 	var lintWebStarts []int
@@ -423,35 +450,39 @@ func TestMakeTaggedTargetsPreserveBinaryDirWithSpaces(t *testing.T) {
 		{target: "test-e2e", tag: "e2e", packages: []string{"./tests/e2e"}},
 	} {
 		t.Run(test.target, func(t *testing.T) {
-			fixture := newMakeFixture(t, makeBin, "checkout split-sentinel tail")
-			splitLog := filepath.Join(fixture.dir, "split.log")
-			output, err := fixture.run(t, []string{"SPLIT_LOG=" + splitLog}, test.target)
-			calls := readStubCallRecords(t, fixture.logPath)
-			if err != nil {
-				t.Fatalf("make %s with a checkout path containing spaces: %v\n%s\ncalls:\n%s", test.target, err, output, formatStubCalls(calls))
-			}
-
-			wantTaggedArgv := append([]string{"go", "test", "-count=1", "-tags", test.tag}, test.packages...)
-			var taggedCalls []stubCall
-			var sentinelCalls []stubCall
-			for _, call := range calls {
-				if slices.Equal(call.argv, wantTaggedArgv) {
-					taggedCalls = append(taggedCalls, call)
-				}
-				if call.tool() == "split-sentinel" {
-					sentinelCalls = append(sentinelCalls, call)
-				}
-			}
-			if len(taggedCalls) != 1 {
-				t.Fatalf("successful make %s exact tagged invocation count = %d, want 1\ncalls:\n%s", test.target, len(taggedCalls), formatStubCalls(calls))
-			}
-			if taggedCalls[0].cwd != fixture.dir || taggedCalls[0].binaryDir != fixture.dir {
-				t.Fatalf("successful make %s tagged invocation cwd/binary dir = %q/%q, want full fixture path %q", test.target, taggedCalls[0].cwd, taggedCalls[0].binaryDir, fixture.dir)
-			}
-			if len(sentinelCalls) != 0 || fileExists(splitLog) {
-				t.Fatalf("successful make %s invoked split sentinel\ncalls:\n%s", test.target, formatStubCalls(calls))
-			}
+			assertTaggedTargetBinaryDir(t, makeBin, test.target, test.tag, test.packages)
 		})
+	}
+}
+
+func assertTaggedTargetBinaryDir(t *testing.T, makeBin, target, tag string, packages []string) {
+	t.Helper()
+	fixture := newMakeFixture(t, makeBin, "checkout split-sentinel tail")
+	splitLog := filepath.Join(fixture.dir, "split.log")
+	output, err := fixture.run(t, []string{"SPLIT_LOG=" + splitLog}, target)
+	calls := readStubCallRecords(t, fixture.logPath)
+	if err != nil {
+		t.Fatalf("make %s with a checkout path containing spaces: %v\n%s\ncalls:\n%s", target, err, output, formatStubCalls(calls))
+	}
+	wantTaggedArgv := append([]string{"go", "test", "-count=1", "-tags", tag}, packages...)
+	var taggedCalls []stubCall
+	var sentinelCalls []stubCall
+	for _, call := range calls {
+		if slices.Equal(call.argv, wantTaggedArgv) {
+			taggedCalls = append(taggedCalls, call)
+		}
+		if call.tool() == "split-sentinel" {
+			sentinelCalls = append(sentinelCalls, call)
+		}
+	}
+	if len(taggedCalls) != 1 {
+		t.Fatalf("successful make %s exact tagged invocation count = %d, want 1\ncalls:\n%s", target, len(taggedCalls), formatStubCalls(calls))
+	}
+	if taggedCalls[0].cwd != fixture.dir || taggedCalls[0].binaryDir != fixture.dir {
+		t.Fatalf("successful make %s tagged invocation cwd/binary dir = %q/%q, want full fixture path %q", target, taggedCalls[0].cwd, taggedCalls[0].binaryDir, fixture.dir)
+	}
+	if len(sentinelCalls) != 0 || fileExists(splitLog) {
+		t.Fatalf("successful make %s invoked split sentinel\ncalls:\n%s", target, formatStubCalls(calls))
 	}
 }
 
@@ -516,6 +547,11 @@ func newMakeFixture(t *testing.T, makeBin, checkoutName string) makeFixture {
 	}
 }
 
+type npmTargetSpec struct {
+	characteristic string
+	seen           int
+}
+
 func instrumentParallelNPMTargets(t *testing.T, fixtureDir string) {
 	t.Helper()
 	path := filepath.Join(fixtureDir, "Makefile")
@@ -523,26 +559,31 @@ func instrumentParallelNPMTargets(t *testing.T, fixtureDir string) {
 	if err != nil {
 		t.Fatalf("read fixture Makefile for target instrumentation: %v", err)
 	}
-	type targetSpec struct {
-		characteristic string
-		seen           int
-	}
-	specs := map[string]*targetSpec{
+	specs := map[string]*npmTargetSpec{
 		"lint-web":     {characteristic: "npm run lint:web"},
 		"lint-openapi": {characteristic: "npm run lint:openapi"},
 		"security":     {characteristic: "npm audit --audit-level=high"},
 	}
 	lines := strings.Split(string(data), "\n")
+	markParallelNPMTargetCommands(lines, specs)
+	for target, spec := range specs {
+		if spec.seen != 1 {
+			t.Fatalf("fixture Makefile %s characteristic command %q count = %d, want 1", target, spec.characteristic, spec.seen)
+		}
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil { //nolint:gosec // test-owned fixture path.
+		t.Fatalf("write instrumented fixture Makefile: %v", err)
+	}
+}
+
+func markParallelNPMTargetCommands(lines []string, specs map[string]*npmTargetSpec) {
 	current := ""
 	for index, line := range lines {
-		trimmed := strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "\t") {
-			candidate, _, hasColon := strings.Cut(trimmed, ":")
-			candidate = strings.TrimSpace(candidate)
-			if _, ok := specs[candidate]; ok {
-				current = candidate
-			} else {
-				current = ""
+			candidate, _, hasColon := strings.Cut(strings.TrimSpace(line), ":")
+			current = ""
+			if _, ok := specs[strings.TrimSpace(candidate)]; ok {
+				current = strings.TrimSpace(candidate)
 			}
 			if hasColon {
 				continue
@@ -551,21 +592,17 @@ func instrumentParallelNPMTargets(t *testing.T, fixtureDir string) {
 		if current == "" || !strings.HasPrefix(line, "\t") {
 			continue
 		}
-		command := strings.TrimPrefix(line, "\t")
-		if command == "npm ci --ignore-scripts" || command == specs[current].characteristic {
-			lines[index] = "\tSTUB_TARGET=" + current + " " + command
-			if command == specs[current].characteristic {
-				specs[current].seen++
-			}
-		}
+		markParallelNPMCommand(lines, index, current, specs[current])
 	}
-	for target, spec := range specs {
-		if spec.seen != 1 {
-			t.Fatalf("fixture Makefile %s characteristic command %q count = %d, want 1", target, spec.characteristic, spec.seen)
+}
+
+func markParallelNPMCommand(lines []string, index int, target string, spec *npmTargetSpec) {
+	command := strings.TrimPrefix(lines[index], "\t")
+	if command == "npm ci --ignore-scripts" || command == spec.characteristic {
+		lines[index] = "\tSTUB_TARGET=" + target + " " + command
+		if command == spec.characteristic {
+			spec.seen++
 		}
-	}
-	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil { //nolint:gosec // test-owned fixture path.
-		t.Fatalf("write instrumented fixture Makefile: %v", err)
 	}
 }
 
@@ -755,17 +792,7 @@ func assertSharedNPMEventOrder(t *testing.T, fixture makeFixture) {
 			}
 			completions = append(completions, index)
 		}
-		if event.kind != "start" {
-			continue
-		}
-		for target, wantArgv := range characteristics {
-			if slices.Equal(event.call.argv, wantArgv) {
-				if event.call.target != target || event.call.cwd != fixture.dir {
-					t.Fatalf("%s characteristic event has target/cwd %q/%q, want %q/%q", target, event.call.target, event.call.cwd, target, fixture.dir)
-				}
-				characteristicStart[target] = append(characteristicStart[target], index)
-			}
-		}
+		collectParallelTargetStart(t, fixture, index, event, characteristics, characteristicStart)
 	}
 	if len(completions) != 1 {
 		t.Fatalf("shared npm install completion events = %v, want exactly one", completions)
@@ -774,6 +801,21 @@ func assertSharedNPMEventOrder(t *testing.T, fixture makeFixture) {
 		starts := characteristicStart[target]
 		if len(starts) != 1 || completions[0] >= starts[0] {
 			t.Fatalf("shared npm install completion index %d must precede the one %s characteristic start; starts=%v", completions[0], target, starts)
+		}
+	}
+}
+
+func collectParallelTargetStart(t *testing.T, fixture makeFixture, index int, event stubEvent, characteristics map[string][]string, characteristicStart map[string][]int) {
+	t.Helper()
+	if event.kind != "start" {
+		return
+	}
+	for target, wantArgv := range characteristics {
+		if slices.Equal(event.call.argv, wantArgv) {
+			if event.call.target != target || event.call.cwd != fixture.dir {
+				t.Fatalf("%s characteristic event has target/cwd %q/%q, want %q/%q", target, event.call.target, event.call.cwd, target, fixture.dir)
+			}
+			characteristicStart[target] = append(characteristicStart[target], index)
 		}
 	}
 }

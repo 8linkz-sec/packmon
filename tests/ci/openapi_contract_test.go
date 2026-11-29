@@ -566,16 +566,18 @@ func TestOpenAPIScanResultAllowsCanonicalCLIModesAndStatuses(t *testing.T) {
 }
 
 func TestOpenAPIScanRequestDocumentsPackageCoordinateLimits(t *testing.T) {
-	data, err := os.ReadFile("../../api/openapi/packmon-v1.yaml")
-	if err != nil {
-		t.Fatalf("read OpenAPI spec: %v", err)
-	}
-	var spec map[string]any
-	if err := yaml.Unmarshal(data, &spec); err != nil {
-		t.Fatalf("parse OpenAPI spec: %v", err)
-	}
-
+	spec := readOpenAPISpecMap(t)
 	schemas := requireMap(t, requireMap(t, spec, "components"), "schemas")
+	requestProperties := assertScanRequestPackageList(t, schemas)
+	scanProperties := assertScanPackageAndEcosystem(t, schemas)
+	assertScanPackageNameContract(t, scanProperties)
+	assertScanPackageVersionContract(t, scanProperties)
+	assertScanRequestExcludedGraphFields(t, schemas, scanProperties)
+	assertScanRequestRemoteRepo(t, schemas, requestProperties)
+}
+
+func assertScanRequestPackageList(t *testing.T, schemas map[string]any) map[string]any {
+	t.Helper()
 	scanRequest := requireMap(t, schemas, "ScanRequest")
 	if got := requireBool(t, scanRequest, "additionalProperties"); got {
 		t.Fatalf("ScanRequest.additionalProperties = %t, want false to match strict JSON decoding", got)
@@ -592,7 +594,11 @@ func TestOpenAPIScanRequestDocumentsPackageCoordinateLimits(t *testing.T) {
 	if got := packageItems["$ref"]; got != "#/components/schemas/ScanPackage" {
 		t.Fatalf("ScanRequest.packages item ref = %#v, want ScanPackage", got)
 	}
+	return requestProperties
+}
 
+func assertScanPackageAndEcosystem(t *testing.T, schemas map[string]any) map[string]any {
+	t.Helper()
 	scanPackage := requireMap(t, schemas, "ScanPackage")
 	if got := requireBool(t, scanPackage, "additionalProperties"); got {
 		t.Fatalf("ScanPackage.additionalProperties = %t, want false to match strict JSON decoding", got)
@@ -610,7 +616,11 @@ func TestOpenAPIScanRequestDocumentsPackageCoordinateLimits(t *testing.T) {
 			t.Fatalf("ScanEcosystem must not include inventory-only %q", inventoryOnly)
 		}
 	}
+	return scanProperties
+}
 
+func assertScanPackageNameContract(t *testing.T, scanProperties map[string]any) {
+	t.Helper()
 	name := requireMap(t, scanProperties, "name")
 	if got := requireInt(t, name, "minLength"); got != 1 {
 		t.Fatalf("ScanPackage.name minLength = %d, want 1", got)
@@ -627,6 +637,10 @@ func TestOpenAPIScanRequestDocumentsPackageCoordinateLimits(t *testing.T) {
 			t.Fatalf("ScanPackage.name description missing %q contract guidance: %q", want, nameDescription)
 		}
 	}
+}
+
+func assertScanPackageVersionContract(t *testing.T, scanProperties map[string]any) {
+	t.Helper()
 	version := requireMap(t, scanProperties, "version")
 	if got := requireInt(t, version, "minLength"); got != 1 {
 		t.Fatalf("ScanPackage.version minLength = %d, want 1", got)
@@ -643,7 +657,10 @@ func TestOpenAPIScanRequestDocumentsPackageCoordinateLimits(t *testing.T) {
 			t.Fatalf("ScanPackage.version description missing %q contract guidance: %q", want, versionDescription)
 		}
 	}
+}
 
+func assertScanRequestExcludedGraphFields(t *testing.T, schemas, scanProperties map[string]any) {
+	t.Helper()
 	for _, field := range []string{"dev", "direct", "indirect", "optional", "peer"} {
 		if _, ok := scanProperties[field]; ok {
 			t.Fatalf("ScanPackage must not document graph field %q for ScanRequest", field)
@@ -664,7 +681,10 @@ func TestOpenAPIScanRequestDocumentsPackageCoordinateLimits(t *testing.T) {
 	if _, ok := schemas["RepoInfo"]; ok {
 		t.Fatal("OpenAPI components must not expose RepoInfo with branch/commit metadata; use RemoteRepoInfo")
 	}
+}
 
+func assertScanRequestRemoteRepo(t *testing.T, schemas, requestProperties map[string]any) {
+	t.Helper()
 	repoProperty := requireMap(t, requestProperties, "repo")
 	if got := repoProperty["$ref"]; got != "#/components/schemas/RemoteRepoInfo" {
 		t.Fatalf("ScanRequest.repo ref = %#v, want RemoteRepoInfo so remote API metadata only exposes repository name", got)
@@ -826,16 +846,19 @@ func TestOpenAPIRefreshDocumentsOptionalEmptyObjectBody(t *testing.T) {
 }
 
 func TestOpenAPIDocumentsAPIV1ResponseHeaders(t *testing.T) {
-	data, err := os.ReadFile("../../api/openapi/packmon-v1.yaml")
-	if err != nil {
-		t.Fatalf("read OpenAPI spec: %v", err)
-	}
-	var spec map[string]any
-	if err := yaml.Unmarshal(data, &spec); err != nil {
-		t.Fatalf("parse OpenAPI spec: %v", err)
-	}
-
+	spec := readOpenAPISpecMap(t)
 	headers := requireMap(t, requireMap(t, spec, "components"), "headers")
+	assertAPIResponseHeaderSchemas(t, headers)
+	paths := requireMap(t, spec, "paths")
+	for path, rawPathItem := range paths {
+		if strings.HasPrefix(path, "/api/v1/") {
+			assertAPIPathResponseHeaders(t, path, rawPathItem)
+		}
+	}
+}
+
+func assertAPIResponseHeaderSchemas(t *testing.T, headers map[string]any) {
+	t.Helper()
 	correlationID := requireMap(t, headers, "CorrelationID")
 	correlationSchema := requireMap(t, correlationID, "schema")
 	if got := correlationSchema["type"]; got != "string" {
@@ -849,36 +872,37 @@ func TestOpenAPIDocumentsAPIV1ResponseHeaders(t *testing.T) {
 	if got := challengeSchema["example"]; got != `Bearer realm="packmon-api"` {
 		t.Fatalf("BearerChallenge example = %#v, want Packmon bearer realm", got)
 	}
+}
 
-	paths := requireMap(t, spec, "paths")
-	for path, rawPathItem := range paths {
-		if !strings.HasPrefix(path, "/api/v1/") {
+func assertAPIPathResponseHeaders(t *testing.T, path string, rawPathItem any) {
+	t.Helper()
+	pathItem, ok := rawPathItem.(map[string]any)
+	if !ok {
+		t.Fatalf("path item %s = %#v, want map", path, rawPathItem)
+	}
+	for method, rawOperation := range pathItem {
+		if method != "get" && method != "post" && method != "head" {
 			continue
 		}
-		pathItem, ok := rawPathItem.(map[string]any)
+		operation, ok := rawOperation.(map[string]any)
 		if !ok {
-			t.Fatalf("path item %s = %#v, want map", path, rawPathItem)
+			t.Fatalf("%s %s operation = %#v, want map", method, path, rawOperation)
 		}
-		for method, rawOperation := range pathItem {
-			if method != "get" && method != "post" && method != "head" {
-				continue
-			}
-			operation, ok := rawOperation.(map[string]any)
-			if !ok {
-				t.Fatalf("%s %s operation = %#v, want map", method, path, rawOperation)
-			}
-			responses := requireMap(t, operation, "responses")
-			for status, rawResponse := range responses {
-				response, ok := rawResponse.(map[string]any)
-				if !ok {
-					t.Fatalf("%s %s response %s = %#v, want map", method, path, status, rawResponse)
-				}
-				requireResponseHeaderRef(t, response, "X-Correlation-ID", "#/components/headers/CorrelationID")
-				if status == "401" {
-					requireResponseHeaderRef(t, response, "WWW-Authenticate", "#/components/headers/BearerChallenge")
-				}
-			}
+		for status, rawResponse := range requireMap(t, operation, "responses") {
+			assertAPIResponseHeaders(t, method, path, status, rawResponse)
 		}
+	}
+}
+
+func assertAPIResponseHeaders(t *testing.T, method, path, status string, rawResponse any) {
+	t.Helper()
+	response, ok := rawResponse.(map[string]any)
+	if !ok {
+		t.Fatalf("%s %s response %s = %#v, want map", method, path, status, rawResponse)
+	}
+	requireResponseHeaderRef(t, response, "X-Correlation-ID", "#/components/headers/CorrelationID")
+	if status == "401" {
+		requireResponseHeaderRef(t, response, "WWW-Authenticate", "#/components/headers/BearerChallenge")
 	}
 }
 
@@ -977,6 +1001,20 @@ func TestOpenAPIDocumentsOperationalHEADMethods(t *testing.T) {
 
 func TestOpenAPISecurityInheritanceMatrix(t *testing.T) {
 	spec := readOpenAPISpecMap(t)
+	assertOpenAPIGlobalBearerSecurity(t, spec)
+	protected := expectedOpenAPISecurityMatrix()
+	paths := requireMap(t, spec, "paths")
+	actualOperations := collectOpenAPIOperations(t, paths)
+	assertOpenAPISecurityCoverage(t, paths, protected, actualOperations)
+	webhookPost := requireMap(t, requireMap(t, requireMap(t, spec, "webhooks"), "scanCompleted"), "post")
+	webhookSecurity, ok := webhookPost["security"].([]any)
+	if !ok || len(webhookSecurity) != 0 {
+		t.Fatalf("scanCompleted webhook security = %#v, want separate explicit []", webhookPost["security"])
+	}
+}
+
+func assertOpenAPIGlobalBearerSecurity(t *testing.T, spec map[string]any) {
+	t.Helper()
 	globalSecurity, ok := spec["security"].([]any)
 	if !ok || len(globalSecurity) != 1 {
 		t.Fatalf("global security = %#v, want one bearerAuth requirement", spec["security"])
@@ -989,7 +1027,9 @@ func TestOpenAPISecurityInheritanceMatrix(t *testing.T) {
 	if !ok || len(scopes) != 0 {
 		t.Fatalf("global bearerAuth scopes = %#v, want empty array", requirement["bearerAuth"])
 	}
+}
 
+func expectedOpenAPISecurityMatrix() map[string]bool {
 	protected := map[string]bool{
 		"post /api/v1/check":                               true,
 		"get /api/v1/feeds/status":                         true,
@@ -1010,8 +1050,12 @@ func TestOpenAPISecurityInheritanceMatrix(t *testing.T) {
 	for _, feedImport := range feedImportContractCases() {
 		protected["post "+feedImport.path] = true
 	}
-	paths := requireMap(t, spec, "paths")
-	actualOperations := make(map[string]struct{}, len(protected))
+	return protected
+}
+
+func collectOpenAPIOperations(t *testing.T, paths map[string]any) map[string]struct{} {
+	t.Helper()
+	actualOperations := make(map[string]struct{})
 	for path, rawPathItem := range paths {
 		pathItem, ok := rawPathItem.(map[string]any)
 		if !ok {
@@ -1023,6 +1067,11 @@ func TestOpenAPISecurityInheritanceMatrix(t *testing.T) {
 			}
 		}
 	}
+	return actualOperations
+}
+
+func assertOpenAPISecurityCoverage(t *testing.T, paths map[string]any, protected map[string]bool, actualOperations map[string]struct{}) {
+	t.Helper()
 	if len(actualOperations) != len(protected) {
 		t.Fatalf("documented path-operation count = %d (%v), want exhaustive %d", len(actualOperations), enumKeys(actualOperations), len(protected))
 	}
@@ -1032,25 +1081,24 @@ func TestOpenAPISecurityInheritanceMatrix(t *testing.T) {
 		}
 	}
 	for operationKey, wantProtected := range protected {
-		parts := strings.SplitN(operationKey, " ", 2)
-		operation := requireMap(t, requireMap(t, paths, parts[1]), parts[0])
-		security, hasOverride := operation["security"]
-		if wantProtected {
-			if hasOverride {
-				t.Fatalf("%s security = %#v, want no override so global bearerAuth is inherited", operationKey, security)
-			}
-			continue
-		}
-		publicSecurity, ok := security.([]any)
-		if !hasOverride || !ok || len(publicSecurity) != 0 {
-			t.Fatalf("%s security = %#v, want explicit public security []", operationKey, security)
-		}
+		assertOpenAPIOperationSecurity(t, paths, operationKey, wantProtected)
 	}
+}
 
-	webhookPost := requireMap(t, requireMap(t, requireMap(t, spec, "webhooks"), "scanCompleted"), "post")
-	webhookSecurity, ok := webhookPost["security"].([]any)
-	if !ok || len(webhookSecurity) != 0 {
-		t.Fatalf("scanCompleted webhook security = %#v, want separate explicit []", webhookPost["security"])
+func assertOpenAPIOperationSecurity(t *testing.T, paths map[string]any, operationKey string, wantProtected bool) {
+	t.Helper()
+	parts := strings.SplitN(operationKey, " ", 2)
+	operation := requireMap(t, requireMap(t, paths, parts[1]), parts[0])
+	security, hasOverride := operation["security"]
+	if wantProtected {
+		if hasOverride {
+			t.Fatalf("%s security = %#v, want no override so global bearerAuth is inherited", operationKey, security)
+		}
+		return
+	}
+	publicSecurity, ok := security.([]any)
+	if !hasOverride || !ok || len(publicSecurity) != 0 {
+		t.Fatalf("%s security = %#v, want explicit public security []", operationKey, security)
 	}
 }
 
@@ -2191,91 +2239,129 @@ func TestOpenAPISyncPaginationContract(t *testing.T) {
 	compiler := newOpenAPIInstanceCompiler(t)
 	for _, method := range []string{"get", "head"} {
 		operation := requireMap(t, requireMap(t, paths, "/api/v1/sync"), method)
-		requireExactSyncParameterFamily(t, operation, "cursor", []string{
-			"vulnerabilities_cursor", "malicious_cursor", "reputation_cursor", "lifecycle_cursor",
-		})
-		requireExactSyncParameterFamily(t, operation, "done", []string{
-			"vulnerabilities_done", "malicious_done", "reputation_done", "lifecycle_done",
-		})
-		requireExactSyncParameterFamily(t, operation, "offset", []string{
-			"offset", "vulnerabilities_offset", "malicious_offset", "reputation_offset", "lifecycle_offset",
-		})
+		assertOpenAPISyncParameterFamilies(t, operation)
+		assertOpenAPISyncCursorParameters(t, compiler, operation, method)
+		assertOpenAPISyncDoneParameters(t, compiler, operation, method)
+		assertOpenAPISyncEcosystemParameter(t, compiler, operation, method)
+		assertOpenAPISyncLimitParameter(t, compiler, operation, method)
+		assertOpenAPISyncOffsetParameters(t, compiler, operation, method)
+		assertOpenAPISyncXIDParameters(t, compiler, operation, method)
+		assertOpenAPISyncTimestampParameters(t, compiler, operation, method)
+	}
+}
 
-		for _, name := range []string{"vulnerabilities_cursor", "malicious_cursor", "reputation_cursor", "lifecycle_cursor"} {
-			parameter := requireOperationParameter(t, operation, name, "query")
-			if got := requireMap(t, parameter, "schema")["type"]; got != "string" {
-				t.Fatalf("%s sync %s type = %#v, want string", method, name, got)
-			}
-			schema := compileOpenAPISyncParameterSchema(t, compiler, operation, method, name)
-			requireSchemaInstances(t, schema, method+" sync "+name,
-				[]any{"opaque-runtime-cursor"},
-				[]any{true, json.Number("1"), []any{}},
-			)
-		}
-		for _, name := range []string{"vulnerabilities_done", "malicious_done", "reputation_done", "lifecycle_done"} {
-			parameter := requireOperationParameter(t, operation, name, "query")
-			if got := requireMap(t, parameter, "schema")["type"]; got != "boolean" {
-				t.Fatalf("%s sync %s type = %#v, want boolean", method, name, got)
-			}
-			schema := compileOpenAPISyncParameterSchema(t, compiler, operation, method, name)
-			requireSchemaInstances(t, schema, method+" sync "+name,
-				[]any{true, false},
-				[]any{"true", json.Number("1"), nil},
-			)
-		}
-		ecosystem := requireOperationParameter(t, operation, "ecosystem", "query")
-		if ecosystem["style"] != "form" || ecosystem["explode"] != false {
-			t.Fatalf("%s sync ecosystem serialization = style %#v explode %#v, want form/false", method, ecosystem["style"], ecosystem["explode"])
-		}
-		ecosystemSchema := requireMap(t, ecosystem, "schema")
-		if ecosystemSchema["type"] != "array" || requireMap(t, ecosystemSchema, "items")["$ref"] != "#/components/schemas/Ecosystem" {
-			t.Fatalf("%s sync ecosystem schema = %#v, want array of Ecosystem refs", method, ecosystemSchema)
-		}
-		requireSchemaInstances(t, compileOpenAPISyncParameterSchema(t, compiler, operation, method, "ecosystem"), method+" sync ecosystem",
-			[]any{[]any{string(domain.EcosystemNPM)}, []any{string(domain.EcosystemNPM), string(domain.EcosystemGo)}},
-			[]any{"npm", []any{"not-an-ecosystem"}, []any{json.Number("1")}},
-		)
+func assertOpenAPISyncParameterFamilies(t *testing.T, operation map[string]any) {
+	t.Helper()
+	requireExactSyncParameterFamily(t, operation, "cursor", []string{
+		"vulnerabilities_cursor", "malicious_cursor", "reputation_cursor", "lifecycle_cursor",
+	})
+	requireExactSyncParameterFamily(t, operation, "done", []string{
+		"vulnerabilities_done", "malicious_done", "reputation_done", "lifecycle_done",
+	})
+	requireExactSyncParameterFamily(t, operation, "offset", []string{
+		"offset", "vulnerabilities_offset", "malicious_offset", "reputation_offset", "lifecycle_offset",
+	})
+}
 
-		limit := requireMap(t, requireOperationParameter(t, operation, "limit", "query"), "schema")
-		if requireInt(t, limit, "minimum") != 1 || requireInt(t, limit, "maximum") != synccontract.MaxLimit || requireInt(t, limit, "default") != synccontract.DefaultLimit {
-			t.Fatalf("%s sync limit schema = %#v, want min 1 max %d default %d", method, limit, synccontract.MaxLimit, synccontract.DefaultLimit)
+func assertOpenAPISyncCursorParameters(t *testing.T, compiler *jsonschema.Compiler, operation map[string]any, method string) {
+	t.Helper()
+	for _, name := range []string{"vulnerabilities_cursor", "malicious_cursor", "reputation_cursor", "lifecycle_cursor"} {
+		parameter := requireOperationParameter(t, operation, name, "query")
+		if got := requireMap(t, parameter, "schema")["type"]; got != "string" {
+			t.Fatalf("%s sync %s type = %#v, want string", method, name, got)
 		}
-		requireSchemaInstances(t, compileOpenAPISyncParameterSchema(t, compiler, operation, method, "limit"), method+" sync limit",
-			[]any{json.Number("1"), json.Number("10000")},
-			[]any{json.Number("0"), json.Number("10001"), json.Number("1.5"), "1"},
+		schema := compileOpenAPISyncParameterSchema(t, compiler, operation, method, name)
+		requireSchemaInstances(t, schema, method+" sync "+name,
+			[]any{"opaque-runtime-cursor"},
+			[]any{true, json.Number("1"), []any{}},
 		)
-		for _, name := range []string{"offset", "vulnerabilities_offset", "malicious_offset", "reputation_offset", "lifecycle_offset"} {
-			parameter := requireOperationParameter(t, operation, name, "query")
-			schema := requireMap(t, parameter, "schema")
-			if requireInt(t, schema, "minimum") != 0 || requireInt(t, schema, "maximum") != 10000 || parameter["deprecated"] != true {
-				t.Fatalf("%s sync %s contract = %#v, want deprecated integer range 0..10000", method, name, parameter)
-			}
-			requireSchemaInstances(t, compileOpenAPISyncParameterSchema(t, compiler, operation, method, name), method+" sync "+name,
-				[]any{json.Number("0"), json.Number("10000")},
-				[]any{json.Number("-1"), json.Number("10001"), json.Number("1.5"), "0"},
-			)
+	}
+}
+
+func assertOpenAPISyncDoneParameters(t *testing.T, compiler *jsonschema.Compiler, operation map[string]any, method string) {
+	t.Helper()
+	for _, name := range []string{"vulnerabilities_done", "malicious_done", "reputation_done", "lifecycle_done"} {
+		parameter := requireOperationParameter(t, operation, name, "query")
+		if got := requireMap(t, parameter, "schema")["type"]; got != "boolean" {
+			t.Fatalf("%s sync %s type = %#v, want boolean", method, name, got)
 		}
-		for _, name := range []string{"since_xid", "snapshot_xid"} {
-			schema := requireMap(t, requireOperationParameter(t, operation, name, "query"), "schema")
-			if schema["type"] != "integer" || requireInt(t, schema, "minimum") != 0 || requireInt(t, schema, "maximum") != 9223372036854775807 {
-				t.Fatalf("%s sync %s schema = %#v, want exact signed-bigint bounds", method, name, schema)
-			}
-			requireSchemaInstances(t, compileOpenAPISyncParameterSchema(t, compiler, operation, method, name), method+" sync "+name,
-				[]any{json.Number("0"), json.Number("9223372036854775807")},
-				[]any{json.Number("-1"), json.Number("9223372036854775808")},
-			)
+		schema := compileOpenAPISyncParameterSchema(t, compiler, operation, method, name)
+		requireSchemaInstances(t, schema, method+" sync "+name,
+			[]any{true, false},
+			[]any{"true", json.Number("1"), nil},
+		)
+	}
+}
+
+func assertOpenAPISyncEcosystemParameter(t *testing.T, compiler *jsonschema.Compiler, operation map[string]any, method string) {
+	t.Helper()
+	ecosystem := requireOperationParameter(t, operation, "ecosystem", "query")
+	if ecosystem["style"] != "form" || ecosystem["explode"] != false {
+		t.Fatalf("%s sync ecosystem serialization = style %#v explode %#v, want form/false", method, ecosystem["style"], ecosystem["explode"])
+	}
+	ecosystemSchema := requireMap(t, ecosystem, "schema")
+	if ecosystemSchema["type"] != "array" || requireMap(t, ecosystemSchema, "items")["$ref"] != "#/components/schemas/Ecosystem" {
+		t.Fatalf("%s sync ecosystem schema = %#v, want array of Ecosystem refs", method, ecosystemSchema)
+	}
+	requireSchemaInstances(t, compileOpenAPISyncParameterSchema(t, compiler, operation, method, "ecosystem"), method+" sync ecosystem",
+		[]any{[]any{string(domain.EcosystemNPM)}, []any{string(domain.EcosystemNPM), string(domain.EcosystemGo)}},
+		[]any{"npm", []any{"not-an-ecosystem"}, []any{json.Number("1")}},
+	)
+}
+
+func assertOpenAPISyncLimitParameter(t *testing.T, compiler *jsonschema.Compiler, operation map[string]any, method string) {
+	t.Helper()
+	limit := requireMap(t, requireOperationParameter(t, operation, "limit", "query"), "schema")
+	if requireInt(t, limit, "minimum") != 1 || requireInt(t, limit, "maximum") != synccontract.MaxLimit || requireInt(t, limit, "default") != synccontract.DefaultLimit {
+		t.Fatalf("%s sync limit schema = %#v, want min 1 max %d default %d", method, limit, synccontract.MaxLimit, synccontract.DefaultLimit)
+	}
+	requireSchemaInstances(t, compileOpenAPISyncParameterSchema(t, compiler, operation, method, "limit"), method+" sync limit",
+		[]any{json.Number("1"), json.Number("10000")},
+		[]any{json.Number("0"), json.Number("10001"), json.Number("1.5"), "1"},
+	)
+}
+
+func assertOpenAPISyncOffsetParameters(t *testing.T, compiler *jsonschema.Compiler, operation map[string]any, method string) {
+	t.Helper()
+	for _, name := range []string{"offset", "vulnerabilities_offset", "malicious_offset", "reputation_offset", "lifecycle_offset"} {
+		parameter := requireOperationParameter(t, operation, name, "query")
+		schema := requireMap(t, parameter, "schema")
+		if requireInt(t, schema, "minimum") != 0 || requireInt(t, schema, "maximum") != 10000 || parameter["deprecated"] != true {
+			t.Fatalf("%s sync %s contract = %#v, want deprecated integer range 0..10000", method, name, parameter)
 		}
-		for _, name := range []string{"since", "snapshot"} {
-			parameter := requireOperationParameter(t, operation, name, "query")
-			schemaMap := requireMap(t, parameter, "schema")
-			if schemaMap["format"] != "date-time" {
-				t.Fatalf("%s sync %s format = %#v, want date-time annotation", method, name, schemaMap["format"])
-			}
-			parameterIndex := operationParameterIndex(t, operation, name, "query")
-			fragment := fmt.Sprintf("#/paths/~1api~1v1~1sync/%s/parameters/%d/schema", method, parameterIndex)
-			if err := compileOpenAPIFragment(t, compiler, fragment).Validate("not-a-date-time"); err != nil {
-				t.Fatalf("%s sync %s format unexpectedly rejects an instance; compiler must keep OpenAPI format annotation-only: %v", method, name, err)
-			}
+		requireSchemaInstances(t, compileOpenAPISyncParameterSchema(t, compiler, operation, method, name), method+" sync "+name,
+			[]any{json.Number("0"), json.Number("10000")},
+			[]any{json.Number("-1"), json.Number("10001"), json.Number("1.5"), "0"},
+		)
+	}
+}
+
+func assertOpenAPISyncXIDParameters(t *testing.T, compiler *jsonschema.Compiler, operation map[string]any, method string) {
+	t.Helper()
+	for _, name := range []string{"since_xid", "snapshot_xid"} {
+		schema := requireMap(t, requireOperationParameter(t, operation, name, "query"), "schema")
+		if schema["type"] != "integer" || requireInt(t, schema, "minimum") != 0 || requireInt(t, schema, "maximum") != 9223372036854775807 {
+			t.Fatalf("%s sync %s schema = %#v, want exact signed-bigint bounds", method, name, schema)
+		}
+		requireSchemaInstances(t, compileOpenAPISyncParameterSchema(t, compiler, operation, method, name), method+" sync "+name,
+			[]any{json.Number("0"), json.Number("9223372036854775807")},
+			[]any{json.Number("-1"), json.Number("9223372036854775808")},
+		)
+	}
+}
+
+func assertOpenAPISyncTimestampParameters(t *testing.T, compiler *jsonschema.Compiler, operation map[string]any, method string) {
+	t.Helper()
+	for _, name := range []string{"since", "snapshot"} {
+		parameter := requireOperationParameter(t, operation, name, "query")
+		schemaMap := requireMap(t, parameter, "schema")
+		if schemaMap["format"] != "date-time" {
+			t.Fatalf("%s sync %s format = %#v, want date-time annotation", method, name, schemaMap["format"])
+		}
+		parameterIndex := operationParameterIndex(t, operation, name, "query")
+		fragment := fmt.Sprintf("#/paths/~1api~1v1~1sync/%s/parameters/%d/schema", method, parameterIndex)
+		if err := compileOpenAPIFragment(t, compiler, fragment).Validate("not-a-date-time"); err != nil {
+			t.Fatalf("%s sync %s format unexpectedly rejects an instance; compiler must keep OpenAPI format annotation-only: %v", method, name, err)
 		}
 	}
 }
@@ -2422,16 +2508,7 @@ func assertPackageDetailResponses(t *testing.T, spec, packageDetail, get map[str
 }
 
 func TestOpenAPIDocumentsPackageCatchAllPaths(t *testing.T) {
-	data, err := os.ReadFile("../../api/openapi/packmon-v1.yaml")
-	if err != nil {
-		t.Fatalf("read OpenAPI spec: %v", err)
-	}
-
-	var spec map[string]any
-	if err := yaml.Unmarshal(data, &spec); err != nil {
-		t.Fatalf("parse OpenAPI spec: %v", err)
-	}
-
+	spec := readOpenAPISpecMap(t)
 	paths := requireMap(t, spec, "paths")
 	cases := []struct {
 		path   string
@@ -2441,42 +2518,48 @@ func TestOpenAPIDocumentsPackageCatchAllPaths(t *testing.T) {
 		{path: "/api/v1/packages/{ecosystem}/{rest}/refresh", method: "post"},
 	}
 	for _, tt := range cases {
-		pathItem := requireMap(t, paths, tt.path)
-		operation := requireMap(t, pathItem, tt.method)
-		parameters, ok := operation["parameters"].([]any)
-		if !ok {
-			t.Fatalf("%s %s parameters = %#v, want array", tt.method, tt.path, operation["parameters"])
+		assertCatchAllPathParameter(t, paths, tt.path, tt.method)
+	}
+}
+
+func assertCatchAllPathParameter(t *testing.T, paths map[string]any, path, method string) {
+	t.Helper()
+	operation := requireMap(t, requireMap(t, paths, path), method)
+	parameters, ok := operation["parameters"].([]any)
+	if !ok {
+		t.Fatalf("%s %s parameters = %#v, want array", method, path, operation["parameters"])
+	}
+	var rest map[string]any
+	for _, raw := range parameters {
+		parameter, ok := raw.(map[string]any)
+		if ok && parameter["name"] == "rest" && parameter["in"] == "path" {
+			rest = parameter
+			break
 		}
-		var rest map[string]any
-		for _, raw := range parameters {
-			parameter, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			if parameter["name"] == "rest" && parameter["in"] == "path" {
-				rest = parameter
-				break
-			}
+	}
+	if rest == nil {
+		t.Fatalf("%s %s missing rest path parameter", method, path)
+	}
+	assertCatchAllParameterDetails(t, rest, method, path)
+}
+
+func assertCatchAllParameterDetails(t *testing.T, rest map[string]any, method, path string) {
+	t.Helper()
+	if rest["x-packmon-catch-all"] != true {
+		t.Fatalf("%s %s rest parameter missing x-packmon-catch-all=true: %#v", method, path, rest)
+	}
+	if rest["allowReserved"] != true {
+		t.Fatalf("%s %s rest parameter missing allowReserved=true: %#v", method, path, rest)
+	}
+	description, _ := rest["description"].(string)
+	for _, want := range []string{"remaining path segments", "@scope/pkg"} {
+		if !strings.Contains(description, want) {
+			t.Fatalf("%s %s rest description missing %q: %q", method, path, want, description)
 		}
-		if rest == nil {
-			t.Fatalf("%s %s missing rest path parameter", tt.method, tt.path)
-		}
-		if rest["x-packmon-catch-all"] != true {
-			t.Fatalf("%s %s rest parameter missing x-packmon-catch-all=true: %#v", tt.method, tt.path, rest)
-		}
-		if rest["allowReserved"] != true {
-			t.Fatalf("%s %s rest parameter missing allowReserved=true: %#v", tt.method, tt.path, rest)
-		}
-		description, _ := rest["description"].(string)
-		for _, want := range []string{"remaining path segments", "@scope/pkg"} {
-			if !strings.Contains(description, want) {
-				t.Fatalf("%s %s rest description missing %q: %q", tt.method, tt.path, want, description)
-			}
-		}
-		example, _ := rest["example"].(string)
-		if !strings.Contains(example, "@scope/pkg") {
-			t.Fatalf("%s %s rest example = %q, want scoped package", tt.method, tt.path, example)
-		}
+	}
+	example, _ := rest["example"].(string)
+	if !strings.Contains(example, "@scope/pkg") {
+		t.Fatalf("%s %s rest example = %q, want scoped package", method, path, example)
 	}
 }
 
@@ -2558,34 +2641,42 @@ func collectOpenAPIExampleLocations(value any, path string, out map[string]struc
 	switch value := value.(type) {
 	case map[string]any:
 		for key, child := range value {
-			childPath := key
-			if path != "" {
-				childPath = path + "/" + key
-			}
-			switch key {
-			case "example":
-				out[childPath] = struct{}{}
-			case "examples":
-				examples, ok := child.(map[string]any)
-				if !ok {
-					continue
-				}
-				for name, rawExample := range examples {
-					example, ok := rawExample.(map[string]any)
-					if !ok {
-						continue
-					}
-					if _, ok := example["value"]; ok {
-						out[childPath+"/"+name+"/value"] = struct{}{}
-					}
-				}
-			default:
-				collectOpenAPIExampleLocations(child, childPath, out)
-			}
+			collectOpenAPIExampleLocation(key, child, path, out)
 		}
 	case []any:
 		for index, child := range value {
 			collectOpenAPIExampleLocations(child, fmt.Sprintf("%s/%d", path, index), out)
+		}
+	}
+}
+
+func collectOpenAPIExampleLocation(key string, child any, path string, out map[string]struct{}) {
+	childPath := key
+	if path != "" {
+		childPath = path + "/" + key
+	}
+	switch key {
+	case "example":
+		out[childPath] = struct{}{}
+	case "examples":
+		collectNamedOpenAPIExamples(child, childPath, out)
+	default:
+		collectOpenAPIExampleLocations(child, childPath, out)
+	}
+}
+
+func collectNamedOpenAPIExamples(child any, path string, out map[string]struct{}) {
+	examples, ok := child.(map[string]any)
+	if !ok {
+		return
+	}
+	for name, rawExample := range examples {
+		example, ok := rawExample.(map[string]any)
+		if !ok {
+			continue
+		}
+		if _, ok := example["value"]; ok {
+			out[path+"/"+name+"/value"] = struct{}{}
 		}
 	}
 }
