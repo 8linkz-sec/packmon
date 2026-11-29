@@ -991,7 +991,11 @@ func TestDockerComposeMigrationServiceUsesOnlyDatabaseSecrets(t *testing.T) {
 	if service.Deploy.Resources.Limits.Memory == "1G" || service.Deploy.Resources.Limits.CPUs == "2.0" {
 		t.Fatalf("packmon-migrate resource limits must be smaller than packmon-server, got %#v", service.Deploy.Resources.Limits)
 	}
+	assertMigrationServiceEnvironment(t, service.Environment)
+}
 
+func assertMigrationServiceEnvironment(t *testing.T, environment map[string]string) {
+	t.Helper()
 	allowed := map[string]bool{
 		"PACKMON_DB_HOST":            true,
 		"PACKMON_DB_PORT":            true,
@@ -1003,7 +1007,7 @@ func TestDockerComposeMigrationServiceUsesOnlyDatabaseSecrets(t *testing.T) {
 		"PACKMON_LOG_LEVEL":          true,
 		"PACKMON_LOG_FORMAT":         true,
 	}
-	for key := range service.Environment {
+	for key := range environment {
 		if !allowed[key] {
 			t.Fatalf("packmon-migrate receives non-migration environment key %s", key)
 		}
@@ -1016,7 +1020,7 @@ func TestDockerComposeMigrationServiceUsesOnlyDatabaseSecrets(t *testing.T) {
 		"PACKMON_DB_PASSWORD",
 		"PACKMON_DB_SSLMODE",
 	} {
-		if _, ok := service.Environment[key]; !ok {
+		if _, ok := environment[key]; !ok {
 			t.Fatalf("packmon-migrate missing required database environment key %s", key)
 		}
 	}

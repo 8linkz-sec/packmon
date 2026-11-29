@@ -45,69 +45,55 @@ type n8nWorkflow struct {
 
 func TestN8NOnDemandScanDoesNotInterpolateWebhookPathIntoShell(t *testing.T) {
 	t.Parallel()
-
-	path := filepath.Join("..", "..", "deploy", "n8n", "on-demand-scan.json")
-	data, err := os.ReadFile(path) //nolint:gosec // static repository fixture path
-	if err != nil {
-		t.Fatalf("read on-demand-scan.json: %v", err)
+	command := n8nOnDemandCommand(t)
+	helper := n8nOnDemandScanHelper(t)
+	for _, forbidden := range []string{"$json.body.path", "{{$env.PACKMON_SCAN_PATH}}", "packmon scan $PACKMON_SCAN_PATH"} {
+		if strings.Contains(command, forbidden) {
+			t.Fatalf("executeCommand interpolates scan path into shell unsafely via %q: %s", forbidden, command)
+		}
 	}
-
-	var workflow struct {
-		Nodes []struct {
-			Type       string         `json:"type"`
-			Parameters map[string]any `json:"parameters"`
-		} `json:"nodes"`
+	if strings.TrimSpace(command) != "sh /opt/packmon/n8n/on-demand-scan.sh" {
+		t.Fatalf("executeCommand command = %q, want helper invocation", command)
 	}
-	if err := json.Unmarshal(data, &workflow); err != nil {
-		t.Fatalf("parse on-demand-scan.json: %v", err)
+	for _, want := range []string{`case "${PACKMON_SCAN_PATH:-}"`, `packmon scan "$PACKMON_SCAN_PATH"`} {
+		if !strings.Contains(helper, want) {
+			t.Fatalf("helper must validate and quote PACKMON_SCAN_PATH; missing %q in %s", want, helper)
+		}
 	}
-
-	for _, node := range workflow.Nodes {
-		if node.Type != "n8n-nodes-base.executeCommand" {
-			continue
-		}
-		command, ok := node.Parameters["command"].(string)
-		if !ok {
-			t.Fatalf("on-demand scan command has type %T, want string", node.Parameters["command"])
-		}
-		helper := n8nOnDemandScanHelper(t)
-		for _, forbidden := range []string{"$json.body.path", "{{$env.PACKMON_SCAN_PATH}}", "packmon scan $PACKMON_SCAN_PATH"} {
-			if strings.Contains(command, forbidden) {
-				t.Fatalf("executeCommand interpolates scan path into shell unsafely via %q: %s", forbidden, command)
-			}
-		}
-		if strings.TrimSpace(command) != "sh /opt/packmon/n8n/on-demand-scan.sh" {
-			t.Fatalf("executeCommand command = %q, want helper invocation", command)
-		}
-		for _, want := range []string{`case "${PACKMON_SCAN_PATH:-}"`, `packmon scan "$PACKMON_SCAN_PATH"`} {
-			if !strings.Contains(helper, want) {
-				t.Fatalf("helper must validate and quote PACKMON_SCAN_PATH; missing %q in %s", want, helper)
-			}
-		}
-		return
-	}
-	t.Fatal("on-demand workflow has no executeCommand node")
 }
 
 func TestN8NOnDemandScanForcesAuthenticatedRemoteMode(t *testing.T) {
 	t.Parallel()
-
-	path := filepath.Join("..", "..", "deploy", "n8n", "on-demand-scan.json")
-	data, err := os.ReadFile(path) //nolint:gosec // static repository fixture path
-	if err != nil {
-		t.Fatalf("read on-demand-scan.json: %v", err)
+	command := n8nOnDemandCommand(t)
+	helper := n8nOnDemandScanHelper(t)
+	if strings.TrimSpace(command) != "sh /opt/packmon/n8n/on-demand-scan.sh" {
+		t.Fatalf("executeCommand command = %q, want helper invocation", command)
 	}
-
-	var workflow struct {
-		Nodes []struct {
-			Type       string         `json:"type"`
-			Parameters map[string]any `json:"parameters"`
-		} `json:"nodes"`
+	for _, want := range []string{
+		`case "${PACKMON_API_KEY:-}"`,
+		`case "${PACKMON_SERVER:-}"`,
+		`packmon scan "$PACKMON_SCAN_PATH"`,
+		`--mode remote`,
+		`--require-remote`,
+		`--server "$PACKMON_SERVER"`,
+	} {
+		if !strings.Contains(helper, want) {
+			t.Fatalf("on-demand helper must force authenticated remote mode; missing %q in %s", want, helper)
+		}
 	}
-	if err := json.Unmarshal(data, &workflow); err != nil {
-		t.Fatalf("parse on-demand-scan.json: %v", err)
+	for _, forbidden := range []string{"--output-json", "/tmp/packmon-scan", "mktemp", "PACKMON_SCAN_OUTPUT"} {
+		if strings.Contains(command, forbidden) || strings.Contains(helper, forbidden) {
+			t.Fatalf("on-demand scan must not create runtime report artifacts via %q", forbidden)
+		}
 	}
+	if strings.Contains(command, "--api-key") || strings.Contains(helper, "--api-key") {
+		t.Fatalf("on-demand scan must not pass PACKMON_API_KEY via argv")
+	}
+}
 
+func n8nOnDemandCommand(t *testing.T) string {
+	t.Helper()
+	workflow := readN8NWorkflow(t, "on-demand-scan.json")
 	for _, node := range workflow.Nodes {
 		if node.Type != "n8n-nodes-base.executeCommand" {
 			continue
@@ -116,33 +102,10 @@ func TestN8NOnDemandScanForcesAuthenticatedRemoteMode(t *testing.T) {
 		if !ok {
 			t.Fatalf("on-demand scan command has type %T, want string", node.Parameters["command"])
 		}
-		helper := n8nOnDemandScanHelper(t)
-		if strings.TrimSpace(command) != "sh /opt/packmon/n8n/on-demand-scan.sh" {
-			t.Fatalf("executeCommand command = %q, want helper invocation", command)
-		}
-		for _, want := range []string{
-			`case "${PACKMON_API_KEY:-}"`,
-			`case "${PACKMON_SERVER:-}"`,
-			`packmon scan "$PACKMON_SCAN_PATH"`,
-			`--mode remote`,
-			`--require-remote`,
-			`--server "$PACKMON_SERVER"`,
-		} {
-			if !strings.Contains(helper, want) {
-				t.Fatalf("on-demand helper must force authenticated remote mode; missing %q in %s", want, helper)
-			}
-		}
-		for _, forbidden := range []string{"--output-json", "/tmp/packmon-scan", "mktemp", "PACKMON_SCAN_OUTPUT"} {
-			if strings.Contains(command, forbidden) || strings.Contains(helper, forbidden) {
-				t.Fatalf("on-demand scan must not create runtime report artifacts via %q", forbidden)
-			}
-		}
-		if strings.Contains(command, "--api-key") || strings.Contains(helper, "--api-key") {
-			t.Fatalf("on-demand scan must not pass PACKMON_API_KEY via argv")
-		}
-		return
+		return command
 	}
 	t.Fatal("on-demand workflow has no executeCommand node")
+	return ""
 }
 
 func n8nOnDemandScanHelper(t *testing.T) string {
@@ -480,7 +443,19 @@ func TestN8NWeeklyMaintenanceUsesConfiguredMetricsURL(t *testing.T) {
 		t.Fatalf("weekly maintenance metrics request: %v", err)
 	}
 
-	mutations := map[string]func(*n8nWorkflow){
+	for name, mutate := range n8nWeeklyMetricsMutations() {
+		t.Run(name, func(t *testing.T) {
+			mutated := cloneN8NWorkflow(t, workflow)
+			mutate(&mutated)
+			if err := validateN8NWeeklyMetricsRequest(mutated); err == nil {
+				t.Fatal("mutated workflow unexpectedly satisfied the exact metrics-request contract")
+			}
+		})
+	}
+}
+
+func n8nWeeklyMetricsMutations() map[string]func(*n8nWorkflow) {
+	return map[string]func(*n8nWorkflow){
 		"environment URL expression": func(mutated *n8nWorkflow) {
 			for i := range mutated.Nodes {
 				if mutated.Nodes[i].Name == "Fetch Metrics" {
@@ -533,15 +508,6 @@ func TestN8NWeeklyMaintenanceUsesConfiguredMetricsURL(t *testing.T) {
 				"Weekly Trigger": {"main": {{{Node: "Fetch Metrics", Type: "main", Index: 0}}}},
 			}
 		},
-	}
-	for name, mutate := range mutations {
-		t.Run(name, func(t *testing.T) {
-			mutated := cloneN8NWorkflow(t, workflow)
-			mutate(&mutated)
-			if err := validateN8NWeeklyMetricsRequest(mutated); err == nil {
-				t.Fatal("mutated workflow unexpectedly satisfied the exact metrics-request contract")
-			}
-		})
 	}
 }
 
@@ -745,6 +711,13 @@ func assertN8NNodesHaveNoCredentials(t *testing.T, nodes []n8nWorkflowNode, labe
 }
 
 func validateN8NWeeklyMetricsRequest(workflow n8nWorkflow) error {
+	if err := validateN8NWeeklyMetricsReferences(workflow); err != nil {
+		return err
+	}
+	return validateN8NWeeklyMetricsTopology(workflow)
+}
+
+func validateN8NWeeklyMetricsReferences(workflow n8nWorkflow) error {
 	serialized, err := json.Marshal(workflow)
 	if err != nil {
 		return fmt.Errorf("marshal weekly workflow: %w", err)
@@ -754,7 +727,10 @@ func validateN8NWeeklyMetricsRequest(workflow n8nWorkflow) error {
 			return fmt.Errorf("weekly workflow contains forbidden environment reference %q", forbidden)
 		}
 	}
+	return nil
+}
 
+func validateN8NWeeklyMetricsTopology(workflow n8nWorkflow) error {
 	wantConfigureParameters := map[string]any{
 		"assignments": map[string]any{
 			"assignments": []any{map[string]any{
@@ -775,23 +751,8 @@ func validateN8NWeeklyMetricsRequest(workflow n8nWorkflow) error {
 	configureNodes := 0
 	httpNodes := 0
 	for _, node := range workflow.Nodes {
-		switch node.Type {
-		case "n8n-nodes-base.set":
-			configureNodes++
-			if node.Name != "Configure Metrics URL" {
-				return fmt.Errorf("unexpected Edit Fields node %q", node.Name)
-			}
-			if !reflect.DeepEqual(node.Parameters, wantConfigureParameters) {
-				return fmt.Errorf("Configure Metrics URL parameters = %#v, want exact %#v", node.Parameters, wantConfigureParameters)
-			}
-		case "n8n-nodes-base.httpRequest":
-			httpNodes++
-			if node.Name != "Fetch Metrics" {
-				return fmt.Errorf("unexpected HTTP request node %q", node.Name)
-			}
-			if !reflect.DeepEqual(node.Parameters, wantRequestParameters) {
-				return fmt.Errorf("Fetch Metrics parameters = %#v, want exact %#v", node.Parameters, wantRequestParameters)
-			}
+		if err := validateN8NWeeklyMetricsNode(node, wantConfigureParameters, wantRequestParameters, &configureNodes, &httpNodes); err != nil {
+			return err
 		}
 	}
 	if configureNodes != 1 {
@@ -802,6 +763,28 @@ func validateN8NWeeklyMetricsRequest(workflow n8nWorkflow) error {
 	}
 	if !reflect.DeepEqual(workflow.Connections, wantConnections) {
 		return fmt.Errorf("weekly maintenance connections = %#v, want exact %#v", workflow.Connections, wantConnections)
+	}
+	return nil
+}
+
+func validateN8NWeeklyMetricsNode(node n8nWorkflowNode, wantConfigureParameters, wantRequestParameters map[string]any, configureNodes, httpNodes *int) error {
+	switch node.Type {
+	case "n8n-nodes-base.set":
+		*configureNodes++
+		if node.Name != "Configure Metrics URL" {
+			return fmt.Errorf("unexpected Edit Fields node %q", node.Name)
+		}
+		if !reflect.DeepEqual(node.Parameters, wantConfigureParameters) {
+			return fmt.Errorf("Configure Metrics URL parameters = %#v, want exact %#v", node.Parameters, wantConfigureParameters)
+		}
+	case "n8n-nodes-base.httpRequest":
+		*httpNodes++
+		if node.Name != "Fetch Metrics" {
+			return fmt.Errorf("unexpected HTTP request node %q", node.Name)
+		}
+		if !reflect.DeepEqual(node.Parameters, wantRequestParameters) {
+			return fmt.Errorf("Fetch Metrics parameters = %#v, want exact %#v", node.Parameters, wantRequestParameters)
+		}
 	}
 	return nil
 }

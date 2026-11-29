@@ -1982,7 +1982,14 @@ func TestBidiSensitiveTemplateValuesUseAutoDirection(t *testing.T) {
 
 func TestExternalLinkIndicatorsAreDirectionAware(t *testing.T) {
 	t.Parallel()
+	assertExternalLinkStyles(t)
+	assertExternalLinkTemplates(t)
+	assertExternalLinkPartial(t)
+	assertNoRawExternalLinkGlyphs(t)
+}
 
+func assertExternalLinkStyles(t *testing.T) {
+	t.Helper()
 	style := readTextFile(t, "static", "style.css")
 	for _, want := range []string{
 		`.external-link-icon`,
@@ -1993,7 +2000,10 @@ func TestExternalLinkIndicatorsAreDirectionAware(t *testing.T) {
 			t.Fatalf("style.css missing direction-aware external link marker %q:\n%s", want, style)
 		}
 	}
+}
 
+func assertExternalLinkTemplates(t *testing.T) {
+	t.Helper()
 	for _, tc := range []struct {
 		name string
 		path []string
@@ -2020,7 +2030,10 @@ func TestExternalLinkIndicatorsAreDirectionAware(t *testing.T) {
 			}
 		})
 	}
+}
 
+func assertExternalLinkPartial(t *testing.T) {
+	t.Helper()
 	partial := readTextFile(t, "templates", "partials", "external_link_icon.html")
 	for _, want := range []string{
 		`{{define "external-link-icon"}}`,
@@ -2040,7 +2053,10 @@ func TestExternalLinkIndicatorsAreDirectionAware(t *testing.T) {
 			t.Fatalf("external_link_icon.html still uses raw external link glyph %q:\n%s", blocked, partial)
 		}
 	}
+}
 
+func assertNoRawExternalLinkGlyphs(t *testing.T) {
+	t.Helper()
 	for _, path := range allWebTemplateFiles(t) {
 		body := readTextFile(t, path)
 		for _, blocked := range []string{`&#8599;`, `↗`} {

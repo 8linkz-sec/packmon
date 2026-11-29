@@ -53,7 +53,13 @@ func TestESLintFlatConfigEffectiveBehavior(t *testing.T) {
 	if err := json.Unmarshal(output, &result); err != nil {
 		t.Fatalf("decode ESLint effective-config JSON: %v\n%s", err, output)
 	}
+	assertESLintEffectiveConfigs(t, result, browserScripts)
+	assertESLintEffectiveDiagnostics(t, result)
+	assertESLintIgnoredPaths(t, result)
+}
 
+func assertESLintEffectiveConfigs(t *testing.T, result eslintContractResult, browserScripts []string) {
+	t.Helper()
 	for _, path := range browserScripts {
 		t.Run(path, func(t *testing.T) {
 			got, ok := result.Configs[path]
@@ -64,7 +70,10 @@ func TestESLintFlatConfigEffectiveBehavior(t *testing.T) {
 		})
 	}
 	assertESLintConfig(t, result.Configs["build"], 2022, "module", []string{"console", "module", "process", "URL"}, []string{"document", "Event", "localStorage", "navigator", "window"})
+}
 
+func assertESLintEffectiveDiagnostics(t *testing.T, result eslintContractResult) {
+	t.Helper()
 	for _, name := range []string{"browser-unknown", "browser-node-global", "build-unknown", "build-browser-global"} {
 		assertESLintRule(t, result.Diagnostics[name], "no-undef")
 	}
@@ -84,7 +93,10 @@ func TestESLintFlatConfigEffectiveBehavior(t *testing.T) {
 			t.Fatalf("%s diagnostics = %#v, want syntax accepted by its configured parser mode", name, result.Diagnostics[name])
 		}
 	}
+}
 
+func assertESLintIgnoredPaths(t *testing.T, result eslintContractResult) {
+	t.Helper()
 	for _, path := range []string{"internal/web/static/htmx.min.js", "internal/web/static/tailwind.css", "node_modules/example/index.js"} {
 		if !result.Ignored[path] {
 			t.Fatalf("ESLint effective config does not ignore %s", path)
