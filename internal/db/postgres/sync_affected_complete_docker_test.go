@@ -62,7 +62,13 @@ func testSyncAffectedCompleteOnDeltaPages(ctx context.Context, t *testing.T, sto
 	since := syncDeltaBoundary(ctx, t, store)
 	insertSyncPagingAdvisory(ctx, t, store, "GHSA-flag-page-a", "flag-page-a")
 	insertSyncPagingAdvisory(ctx, t, store, "GHSA-flag-page-b", "flag-page-b")
+	assertFullAndSingleDeltaAffectedComplete(ctx, t, store, since)
+	assertPaginatedDeltaAffectedComplete(ctx, t, store, since)
+	assertLegacyDeltaUnflagged(ctx, t, store, since)
+}
 
+func assertFullAndSingleDeltaAffectedComplete(ctx context.Context, t *testing.T, store *Store, since time.Time) {
+	t.Helper()
 	full, err := store.ExportSync(ctx, db.SyncExportOptions{})
 	if err != nil {
 		t.Fatalf("ExportSync(full) error = %v", err)
@@ -77,7 +83,10 @@ func testSyncAffectedCompleteOnDeltaPages(ctx context.Context, t *testing.T, sto
 	if single.Truncated || !single.VulnerabilityAffectedComplete {
 		t.Fatalf("ExportSync(single-page delta) truncated=%v complete=%v, want an untruncated complete page", single.Truncated, single.VulnerabilityAffectedComplete)
 	}
+}
 
+func assertPaginatedDeltaAffectedComplete(ctx context.Context, t *testing.T, store *Store, since time.Time) {
+	t.Helper()
 	opts := db.SyncExportOptions{Since: &since, Limit: 1}
 	for pages := 1; ; pages++ {
 		page, err := store.ExportSync(ctx, opts)
@@ -95,7 +104,10 @@ func testSyncAffectedCompleteOnDeltaPages(ctx context.Context, t *testing.T, sto
 		}
 		opts.SnapshotAt, opts.SnapshotXID, opts.Cursor = page.SyncedAt, page.SyncedXID, *page.NextCursor
 	}
+}
 
+func assertLegacyDeltaUnflagged(ctx context.Context, t *testing.T, store *Store, since time.Time) {
+	t.Helper()
 	for name, legacy := range map[string]db.SyncExportOptions{
 		"legacy row cursor": {Since: &since, Limit: 1, Cursor: db.SyncCursor{VulnerabilitiesCursor: encodeSyncCursorKey("", "", "")}},
 		"legacy offset":     {Since: &since, Limit: 1, Offset: 1},
@@ -142,7 +154,13 @@ func testDeltaPagesKeepEachAdvisoryWhole(ctx context.Context, t *testing.T, stor
 	if id, ok := db.DecodeSyncAdvisoryCursor(first.NextCursor.VulnerabilitiesCursor); !ok || id != "GHSA-whole-page-a" {
 		t.Fatalf("first page vulnerabilities_cursor decodes to %q, %v; want an advisory cursor after GHSA-whole-page-a", id, ok)
 	}
+	assertSecondWholeAdvisoryPage(ctx, t, store, since, first, want)
+	assertLegacyOffsetAdvisoryPage(ctx, t, store, since, first)
+	assertLegacyCursorAdvisoryRows(ctx, t, store, since, first, want)
+}
 
+func assertSecondWholeAdvisoryPage(ctx context.Context, t *testing.T, store *Store, since time.Time, first *db.SyncExport, want map[string][]string) {
+	t.Helper()
 	second, err := store.ExportSync(ctx, db.SyncExportOptions{
 		Since: &since, Limit: 2, SnapshotAt: first.SyncedAt, SnapshotXID: first.SyncedXID, Cursor: *first.NextCursor,
 	})
@@ -156,7 +174,10 @@ func testDeltaPagesKeepEachAdvisoryWhole(ctx context.Context, t *testing.T, stor
 	if second.Truncated || !second.VulnerabilityAffectedComplete {
 		t.Fatalf("second page truncated=%v complete=%v, want the final flagged page", second.Truncated, second.VulnerabilityAffectedComplete)
 	}
+}
 
+func assertLegacyOffsetAdvisoryPage(ctx context.Context, t *testing.T, store *Store, since time.Time, first *db.SyncExport) {
+	t.Helper()
 	// A legacy offset continues in advisory row order: offset 3 starts right
 	// after the three rows of the first advisory.
 	offsetPage, err := store.ExportSync(ctx, db.SyncExportOptions{
@@ -168,7 +189,10 @@ func testDeltaPagesKeepEachAdvisoryWhole(ctx context.Context, t *testing.T, stor
 	if got := syncExportRowsByID(offsetPage.Vulnerabilities); len(got) != 2 || offsetPage.VulnerabilityAffectedComplete {
 		t.Fatalf("legacy offset page = %v complete=%v, want GHSA-whole-page-b and GHSA-whole-page-c unflagged", got, offsetPage.VulnerabilityAffectedComplete)
 	}
+}
 
+func assertLegacyCursorAdvisoryRows(ctx context.Context, t *testing.T, store *Store, since time.Time, first *db.SyncExport, want map[string][]string) {
+	t.Helper()
 	// A sequence continuing a legacy row cursor stays on legacy row paging
 	// and still delivers every row.
 	opts := db.SyncExportOptions{
@@ -195,6 +219,11 @@ func testDeltaPagesKeepEachAdvisoryWhole(ctx context.Context, t *testing.T, stor
 		}
 		opts.Cursor = *page.NextCursor
 	}
+	assertLegacyCursorAdvisorySet(t, legacyRows, want)
+}
+
+func assertLegacyCursorAdvisorySet(t *testing.T, legacyRows []db.SyncVulnerability, want map[string][]string) {
+	t.Helper()
 	got := syncExportRowsByID(legacyRows)
 	for id, names := range want {
 		if !slices.Equal(got[id], names) {
@@ -209,6 +238,25 @@ func testDeltaPagesKeepEachAdvisoryWhole(ctx context.Context, t *testing.T, stor
 func newLoopbackSyncServer(t *testing.T, store *Store, limit int, beforePage func(page int)) *httptest.Server {
 	t.Helper()
 	var pages atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		beforePage(int(pages.Add(1)))
+		exported, err := store.ExportSync(r.Context(), loopbackSyncOptions(t, r, limit))
+		if err != nil {
+			t.Errorf("ExportSync() error = %v", err)
+			http.Error(w, "export failed", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(synccontract.ResponseFromExport(exported, "healthy", nil)); err != nil {
+			t.Errorf("encode sync page: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func loopbackSyncOptions(t *testing.T, r *http.Request, limit int) db.SyncExportOptions {
+	t.Helper()
 	parseTime := func(raw string) time.Time {
 		if raw == "" {
 			return time.Time{}
@@ -233,48 +281,34 @@ func newLoopbackSyncServer(t *testing.T, store *Store, limit int, beforePage fun
 		parsed, _ := strconv.Atoi(raw)
 		return parsed
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		beforePage(int(pages.Add(1)))
-		opts := db.SyncExportOptions{
-			SinceXID:    parseUint(q.Get("since_xid")),
-			SnapshotAt:  parseTime(q.Get("snapshot")),
-			SnapshotXID: parseUint(q.Get("snapshot_xid")),
-			Limit:       limit,
-			Cursor: db.SyncCursor{
-				Vulnerabilities:       parseInt(q.Get("vulnerabilities_offset")),
-				Malicious:             parseInt(q.Get("malicious_offset")),
-				Reputation:            parseInt(q.Get("reputation_offset")),
-				Lifecycle:             parseInt(q.Get("lifecycle_offset")),
-				VulnerabilitiesCursor: q.Get("vulnerabilities_cursor"),
-				MaliciousCursor:       q.Get("malicious_cursor"),
-				ReputationCursor:      q.Get("reputation_cursor"),
-				LifecycleCursor:       q.Get("lifecycle_cursor"),
-				VulnerabilitiesDone:   q.Get("vulnerabilities_done") == "true",
-				MaliciousDone:         q.Get("malicious_done") == "true",
-				ReputationDone:        q.Get("reputation_done") == "true",
-				LifecycleDone:         q.Get("lifecycle_done") == "true",
-			},
-		}
-		if since := parseTime(q.Get("since")); !since.IsZero() {
-			opts.Since = &since
-		}
-		if raw := q.Get("ecosystem"); raw != "" {
-			opts.Ecosystems = strings.Split(raw, ",")
-		}
-		exported, err := store.ExportSync(r.Context(), opts)
-		if err != nil {
-			t.Errorf("ExportSync() error = %v", err)
-			http.Error(w, "export failed", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(synccontract.ResponseFromExport(exported, "healthy", nil)); err != nil {
-			t.Errorf("encode sync page: %v", err)
-		}
-	}))
-	t.Cleanup(server.Close)
-	return server
+	q := r.URL.Query()
+	opts := db.SyncExportOptions{
+		SinceXID:    parseUint(q.Get("since_xid")),
+		SnapshotAt:  parseTime(q.Get("snapshot")),
+		SnapshotXID: parseUint(q.Get("snapshot_xid")),
+		Limit:       limit,
+		Cursor: db.SyncCursor{
+			Vulnerabilities:       parseInt(q.Get("vulnerabilities_offset")),
+			Malicious:             parseInt(q.Get("malicious_offset")),
+			Reputation:            parseInt(q.Get("reputation_offset")),
+			Lifecycle:             parseInt(q.Get("lifecycle_offset")),
+			VulnerabilitiesCursor: q.Get("vulnerabilities_cursor"),
+			MaliciousCursor:       q.Get("malicious_cursor"),
+			ReputationCursor:      q.Get("reputation_cursor"),
+			LifecycleCursor:       q.Get("lifecycle_cursor"),
+			VulnerabilitiesDone:   q.Get("vulnerabilities_done") == "true",
+			MaliciousDone:         q.Get("malicious_done") == "true",
+			ReputationDone:        q.Get("reputation_done") == "true",
+			LifecycleDone:         q.Get("lifecycle_done") == "true",
+		},
+	}
+	if since := parseTime(q.Get("since")); !since.IsZero() {
+		opts.Since = &since
+	}
+	if raw := q.Get("ecosystem"); raw != "" {
+		opts.Ecosystems = strings.Split(raw, ",")
+	}
+	return opts
 }
 
 // localSyncPagingRows returns the local affected packages of the given
@@ -331,15 +365,9 @@ func testMultiPageDeltaReplacesWholeAdvisoriesChangedBetweenPages(ctx context.Co
 		t.Fatalf("sqlite.New() error = %v", err)
 	}
 	t.Cleanup(func() { ioutils.CloseSilently(local) })
-	for id, names := range map[string][]string{idA: {"a1", "a2", "a3", "a-old"}, idB: {"b1", "b-old"}, idC: {"c1", "c-old"}} {
-		for _, name := range names {
-			if _, err := local.DB().ExecContext(ctx, `
-				INSERT INTO vulnerabilities_local(row_key, id, ecosystem, name, version_ranges, versions_affected, severity)
-				VALUES (?, ?, 'npm', ?, '[]', '[]', 'HIGH')`, id+"|npm|"+name, id, name); err != nil {
-				t.Fatalf("seed local row %s/%s: %v", id, name, err)
-			}
-		}
-	}
+	seedLocalSyncRows(ctx, t, local, idA, "npm", "a1", "a2", "a3", "a-old")
+	seedLocalSyncRows(ctx, t, local, idB, "npm", "b1", "b-old")
+	seedLocalSyncRows(ctx, t, local, idC, "npm", "c1", "c-old")
 	since := syncDeltaBoundary(ctx, t, store)
 	if err := local.SetSyncMeta(ctx, "last_sync_at", since.Format(time.RFC3339Nano)); err != nil {
 		t.Fatalf("seed local last sync: %v", err)
@@ -358,48 +386,53 @@ func testMultiPageDeltaReplacesWholeAdvisoriesChangedBetweenPages(ctx context.Co
 	// Three rows per page: the first page holds only A (three rows), the
 	// second B and C.
 	server := newLoopbackSyncServer(t, store, 3, func(page int) {
-		if page != 2 {
-			return
-		}
-		for _, stmt := range []string{
-			`DELETE FROM affected_packages WHERE vulnerability_id = 'GHSA-page-change-a' AND name = 'a3'`,
-			`INSERT INTO affected_packages(vulnerability_id, ecosystem, name, version_ranges, versions_affected) VALUES ('GHSA-page-change-a', 'npm', 'a4', '[]'::jsonb, '[]'::jsonb)`,
-			`UPDATE vulnerabilities SET updated_at = NOW() WHERE id = 'GHSA-page-change-a'`,
-			`INSERT INTO affected_packages(vulnerability_id, ecosystem, name, version_ranges, versions_affected) VALUES ('GHSA-page-change-b', 'npm', 'b2', '[]'::jsonb, '[]'::jsonb)`,
-			`UPDATE vulnerabilities SET updated_at = NOW() WHERE id = 'GHSA-page-change-b'`,
-			`INSERT INTO affected_packages(vulnerability_id, ecosystem, name, version_ranges, versions_affected) VALUES ('GHSA-page-change-c', 'npm', 'c2', '[]'::jsonb, '[]'::jsonb)`,
-		} {
-			if _, err := store.pool.Exec(ctx, stmt); err != nil {
-				t.Errorf("change advisories between pages: %v", err)
-			}
-		}
+		changeAdvisoriesBetweenPages(ctx, t, store, page)
 	})
 	syncConfig := sqlite.SyncConfig{ServerURL: server.URL, AllowInsecureHTTP: true}
 	if err := sqlite.Sync(ctx, local, syncConfig); err != nil {
 		t.Fatalf("sqlite.Sync(multi-page delta) error = %v", err)
 	}
-	afterFirst := localSyncPagingRows(ctx, t, local, idA, idB, idC)
-	for id, want := range map[string][]string{
+	assertMultiPageAffectedRows(ctx, t, local, []string{idA, idB, idC}, map[string][]string{
 		idA: {"a1", "a2", "a3"}, // the state page 1 delivered; a-old dropped
 		idB: {"b-old", "b1"},    // excluded whole from page 2; nothing dropped
 		idC: {"c1", "c2"},       // delivered whole on page 2; c-old dropped
-	} {
-		if !slices.Equal(afterFirst[id], want) {
-			t.Fatalf("local affected packages of %s after the multi-page delta = %q, want %q (all local rows: %v)", id, afterFirst[id], want, afterFirst)
-		}
-	}
+	}, "after the multi-page delta")
 
 	if err := sqlite.Sync(ctx, local, syncConfig); err != nil {
 		t.Fatalf("sqlite.Sync(next delta) error = %v", err)
 	}
-	afterNext := localSyncPagingRows(ctx, t, local, idA, idB, idC)
-	for id, want := range map[string][]string{
+	assertMultiPageAffectedRows(ctx, t, local, []string{idA, idB, idC}, map[string][]string{
 		idA: {"a1", "a2", "a4"},
 		idB: {"b1", "b2"},
 		idC: {"c1", "c2"},
+	}, "after the next delta")
+}
+
+func changeAdvisoriesBetweenPages(ctx context.Context, t *testing.T, store *Store, page int) {
+	t.Helper()
+	if page != 2 {
+		return
+	}
+	for _, stmt := range []string{
+		`DELETE FROM affected_packages WHERE vulnerability_id = 'GHSA-page-change-a' AND name = 'a3'`,
+		`INSERT INTO affected_packages(vulnerability_id, ecosystem, name, version_ranges, versions_affected) VALUES ('GHSA-page-change-a', 'npm', 'a4', '[]'::jsonb, '[]'::jsonb)`,
+		`UPDATE vulnerabilities SET updated_at = NOW() WHERE id = 'GHSA-page-change-a'`,
+		`INSERT INTO affected_packages(vulnerability_id, ecosystem, name, version_ranges, versions_affected) VALUES ('GHSA-page-change-b', 'npm', 'b2', '[]'::jsonb, '[]'::jsonb)`,
+		`UPDATE vulnerabilities SET updated_at = NOW() WHERE id = 'GHSA-page-change-b'`,
+		`INSERT INTO affected_packages(vulnerability_id, ecosystem, name, version_ranges, versions_affected) VALUES ('GHSA-page-change-c', 'npm', 'c2', '[]'::jsonb, '[]'::jsonb)`,
 	} {
-		if !slices.Equal(afterNext[id], want) {
-			t.Fatalf("local affected packages of %s after the next delta = %q, want %q (all local rows: %v)", id, afterNext[id], want, afterNext)
+		if _, err := store.pool.Exec(ctx, stmt); err != nil {
+			t.Errorf("change advisories between pages: %v", err)
+		}
+	}
+}
+
+func assertMultiPageAffectedRows(ctx context.Context, t *testing.T, local *sqlite.Store, ids []string, want map[string][]string, phase string) {
+	t.Helper()
+	got := localSyncPagingRows(ctx, t, local, ids...)
+	for id, names := range want {
+		if !slices.Equal(got[id], names) {
+			t.Fatalf("local affected packages of %s %s = %q, want %q (all local rows: %v)", id, phase, got[id], names, got)
 		}
 	}
 }
@@ -463,21 +496,8 @@ func testDeltaDeliversAdvisoriesWithoutAffectedPackages(ctx context.Context, t *
 	insertSyncPagingAdvisory(ctx, t, store, idMoved, "moved-a")
 	insertSyncPagingAdvisory(ctx, t, store, idKept, "kept-a")
 
-	newLocal := func(withOtherEcosystem bool) *sqlite.Store {
-		local, err := sqlite.New(filepath.Join(t.TempDir(), "packmon.db"))
-		if err != nil {
-			t.Fatalf("sqlite.New() error = %v", err)
-		}
-		t.Cleanup(func() { ioutils.CloseSilently(local) })
-		seedLocalSyncRows(ctx, t, local, idGone, "npm", "gone-a", "gone-b")
-		seedLocalSyncRows(ctx, t, local, idMoved, "npm", "moved-a")
-		seedLocalSyncRows(ctx, t, local, idKept, "npm", "kept-a")
-		if withOtherEcosystem {
-			seedLocalSyncRows(ctx, t, local, idGone, "pypi", "gone-py")
-		}
-		return local
-	}
-	unfiltered, filtered := newLocal(false), newLocal(true)
+	unfiltered := newLocalNoAffected(ctx, t, idGone, idMoved, idKept, false)
+	filtered := newLocalNoAffected(ctx, t, idGone, idMoved, idKept, true)
 	since := syncDeltaBoundary(ctx, t, store)
 	for _, local := range []*sqlite.Store{unfiltered, filtered} {
 		if err := local.SetSyncMeta(ctx, "last_sync_at", since.Format(time.RFC3339Nano)); err != nil {
@@ -496,6 +516,42 @@ func testDeltaDeliversAdvisoriesWithoutAffectedPackages(ctx context.Context, t *
 		}
 	}
 
+	assertUnfilteredNoAffectedDelta(ctx, t, store, since, idGone, idMoved)
+	assertFilteredNoAffectedPages(ctx, t, store, since, idGone, idMoved)
+
+	server := newLoopbackSyncServer(t, store, 1, func(int) {})
+	if err := sqlite.Sync(ctx, unfiltered, sqlite.SyncConfig{ServerURL: server.URL, AllowInsecureHTTP: true}); err != nil {
+		t.Fatalf("sqlite.Sync(unfiltered delta) error = %v", err)
+	}
+	if err := sqlite.Sync(ctx, filtered, sqlite.SyncConfig{ServerURL: server.URL, AllowInsecureHTTP: true, Ecosystems: []string{"npm"}}); err != nil {
+		t.Fatalf("sqlite.Sync(filtered delta) error = %v", err)
+	}
+
+	assertNoAffectedLocalAndRemote(ctx, t, store, unfiltered, []string{idGone, idMoved, idKept})
+	if got := localSyncPagingRows(ctx, t, filtered, idGone, idMoved, idKept); len(got) != 2 ||
+		!slices.Equal(got[idGone], []string{"gone-py"}) || !slices.Equal(got[idKept], []string{"kept-a"}) {
+		t.Fatalf("filtered local rows after the npm delta = %v, want only the pypi row of %s and %s/kept-a", got, idGone, idKept)
+	}
+}
+
+func newLocalNoAffected(ctx context.Context, t *testing.T, gone, moved, kept string, withOtherEcosystem bool) *sqlite.Store {
+	t.Helper()
+	local, err := sqlite.New(filepath.Join(t.TempDir(), "packmon.db"))
+	if err != nil {
+		t.Fatalf("sqlite.New() error = %v", err)
+	}
+	t.Cleanup(func() { ioutils.CloseSilently(local) })
+	seedLocalSyncRows(ctx, t, local, gone, "npm", "gone-a", "gone-b")
+	seedLocalSyncRows(ctx, t, local, moved, "npm", "moved-a")
+	seedLocalSyncRows(ctx, t, local, kept, "npm", "kept-a")
+	if withOtherEcosystem {
+		seedLocalSyncRows(ctx, t, local, gone, "pypi", "gone-py")
+	}
+	return local
+}
+
+func assertUnfilteredNoAffectedDelta(ctx context.Context, t *testing.T, store *Store, since time.Time, idGone, idMoved string) {
+	t.Helper()
 	unfilteredExport, err := store.ExportSync(ctx, db.SyncExportOptions{Since: &since})
 	if err != nil {
 		t.Fatalf("ExportSync(unfiltered delta) error = %v", err)
@@ -506,7 +562,10 @@ func testDeltaDeliversAdvisoriesWithoutAffectedPackages(ctx context.Context, t *
 	if got := syncExportRowsByID(unfilteredExport.Vulnerabilities); len(got) != 1 || !slices.Equal(got[idMoved], []string{"moved-a"}) {
 		t.Fatalf("unfiltered delta rows = %v, want only the pypi row of %s", got, idMoved)
 	}
+}
 
+func assertFilteredNoAffectedPages(ctx context.Context, t *testing.T, store *Store, since time.Time, idGone, idMoved string) {
+	t.Helper()
 	// One advisory per page: each page holds only a marker and still
 	// continues after it.
 	opts := db.SyncExportOptions{Since: &since, Ecosystems: []string{"npm"}, Limit: 1}
@@ -531,16 +590,10 @@ func testDeltaDeliversAdvisoriesWithoutAffectedPackages(ctx context.Context, t *
 	if !slices.Equal(listed, []string{idGone, idMoved}) {
 		t.Fatalf("filtered delta listed %q without affected npm packages, want %s and %s", listed, idGone, idMoved)
 	}
+}
 
-	server := newLoopbackSyncServer(t, store, 1, func(int) {})
-	if err := sqlite.Sync(ctx, unfiltered, sqlite.SyncConfig{ServerURL: server.URL, AllowInsecureHTTP: true}); err != nil {
-		t.Fatalf("sqlite.Sync(unfiltered delta) error = %v", err)
-	}
-	if err := sqlite.Sync(ctx, filtered, sqlite.SyncConfig{ServerURL: server.URL, AllowInsecureHTTP: true, Ecosystems: []string{"npm"}}); err != nil {
-		t.Fatalf("sqlite.Sync(filtered delta) error = %v", err)
-	}
-
-	ids := []string{idGone, idMoved, idKept}
+func assertNoAffectedLocalAndRemote(ctx context.Context, t *testing.T, store *Store, unfiltered *sqlite.Store, ids []string) {
+	t.Helper()
 	for _, pkg := range []struct{ ecosystem, name string }{
 		{"npm", "gone-a"}, {"npm", "gone-b"}, {"npm", "moved-a"}, {"pypi", "moved-a"}, {"npm", "kept-a"},
 	} {
@@ -548,10 +601,6 @@ func testDeltaDeliversAdvisoriesWithoutAffectedPackages(ctx context.Context, t *
 		if !slices.Equal(local, remote) {
 			t.Fatalf("%s/%s after the delta: local scan reports %q, remote check reports %q", pkg.ecosystem, pkg.name, local, remote)
 		}
-	}
-	if got := localSyncPagingRows(ctx, t, filtered, idGone, idMoved, idKept); len(got) != 2 ||
-		!slices.Equal(got[idGone], []string{"gone-py"}) || !slices.Equal(got[idKept], []string{"kept-a"}) {
-		t.Fatalf("filtered local rows after the npm delta = %v, want only the pypi row of %s and %s/kept-a", got, idGone, idKept)
 	}
 }
 
@@ -578,19 +627,7 @@ func testDeltaSplitsAnAdvisoryLargerThanThePageBudget(ctx context.Context, t *te
 	)
 	insertSyncPagingAdvisory(ctx, t, store, idBefore, "budget-a1", "budget-a-stale")
 	insertSyncPagingAdvisory(ctx, t, store, idAfter, "budget-c1", "budget-c-stale")
-	if _, err := store.pool.Exec(ctx, `
-		INSERT INTO vulnerabilities(id, summary, severity, published, modified)
-		VALUES ($1, repeat('x', 3000), 'HIGH', NOW(), NOW())`, idBig); err != nil {
-		t.Fatalf("insert oversized vulnerability: %v", err)
-	}
-	if _, err := store.pool.Exec(ctx, `
-		INSERT INTO affected_packages(vulnerability_id, ecosystem, name, version_ranges, versions_affected)
-		SELECT $1, 'npm', 'budget-big-' || lpad(g::text, 5, '0'), '[]'::jsonb, '[]'::jsonb
-		FROM generate_series(1, $2::int) g
-		UNION ALL
-		SELECT $1, 'npm', 'budget-big-stale', '[]'::jsonb, '[]'::jsonb`, idBig, bigRows); err != nil {
-		t.Fatalf("insert oversized affected packages: %v", err)
-	}
+	insertOversizedBudgetAdvisory(ctx, t, store, idBig, bigRows)
 
 	local, err := sqlite.New(filepath.Join(t.TempDir(), "packmon.db"))
 	if err != nil {
@@ -613,45 +650,52 @@ func testDeltaSplitsAnAdvisoryLargerThanThePageBudget(ctx context.Context, t *te
 		}
 	}
 
-	type pageFacts struct {
-		ids           []string
-		complete      bool
-		splitAdvisory string
-		splitStart    bool
-		splitComplete bool
+	pages := collectBudgetDeltaPages(ctx, t, store, since, idBig, bigRows)
+	assertBudgetSplitPages(t, pages, idBefore, idBig, idAfter)
+
+	server := newLoopbackSyncServer(t, store, synccontract.MaxLimit, func(int) {})
+	if err := sqlite.Sync(ctx, local, sqlite.SyncConfig{ServerURL: server.URL, AllowInsecureHTTP: true}); err != nil {
+		t.Fatalf("sqlite.Sync(delta with an oversized advisory) error = %v", err)
 	}
-	var (
-		pages   []pageFacts
-		bigSeen = make(map[string]struct{}, bigRows)
-	)
+	assertBudgetLocalRows(ctx, t, local, idBefore, idBig, idAfter, bigRows)
+}
+
+func insertOversizedBudgetAdvisory(ctx context.Context, t *testing.T, store *Store, idBig string, bigRows int) {
+	t.Helper()
+	if _, err := store.pool.Exec(ctx, `
+		INSERT INTO vulnerabilities(id, summary, severity, published, modified)
+		VALUES ($1, repeat('x', 3000), 'HIGH', NOW(), NOW())`, idBig); err != nil {
+		t.Fatalf("insert oversized vulnerability: %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+		INSERT INTO affected_packages(vulnerability_id, ecosystem, name, version_ranges, versions_affected)
+		SELECT $1, 'npm', 'budget-big-' || lpad(g::text, 5, '0'), '[]'::jsonb, '[]'::jsonb
+		FROM generate_series(1, $2::int) g
+		UNION ALL
+		SELECT $1, 'npm', 'budget-big-stale', '[]'::jsonb, '[]'::jsonb`, idBig, bigRows); err != nil {
+		t.Fatalf("insert oversized affected packages: %v", err)
+	}
+}
+
+type budgetSplitPageFacts struct {
+	ids           []string
+	complete      bool
+	splitAdvisory string
+	splitStart    bool
+	splitComplete bool
+}
+
+func collectBudgetDeltaPages(ctx context.Context, t *testing.T, store *Store, since time.Time, idBig string, bigRows int) []budgetSplitPageFacts {
+	t.Helper()
+	var pages []budgetSplitPageFacts
+	bigSeen := make(map[string]struct{}, bigRows)
 	opts := db.SyncExportOptions{Since: &since, Limit: synccontract.MaxLimit}
 	for {
 		page, err := store.ExportSync(ctx, opts)
 		if err != nil {
 			t.Fatalf("ExportSync(delta page %d) error = %v", len(pages)+1, err)
 		}
-		encoded, err := json.Marshal(synccontract.ResponseFromExport(page, "healthy", nil))
-		if err != nil {
-			t.Fatalf("encode delta page %d: %v", len(pages)+1, err)
-		}
-		if len(encoded) > synccontract.MaxResponseBytes {
-			t.Fatalf("delta page %d encodes to %d bytes, more than the %d-byte client cap", len(pages)+1, len(encoded), synccontract.MaxResponseBytes)
-		}
-		facts := pageFacts{complete: page.VulnerabilityAffectedComplete, splitAdvisory: page.VulnerabilitySplitAdvisory, splitStart: page.VulnerabilitySplitStart, splitComplete: page.VulnerabilitySplitComplete}
-		for id := range syncExportRowsByID(page.Vulnerabilities) {
-			facts.ids = append(facts.ids, id)
-		}
-		slices.Sort(facts.ids)
-		for _, row := range page.Vulnerabilities {
-			if row.ID != idBig {
-				continue
-			}
-			if _, dup := bigSeen[row.Name]; dup {
-				t.Fatalf("delta page %d repeats %s/%s", len(pages)+1, idBig, row.Name)
-			}
-			bigSeen[row.Name] = struct{}{}
-		}
-		pages = append(pages, facts)
+		pages = append(pages, budgetPageFacts(t, page, len(pages)+1, idBig, bigSeen))
 		if !page.Truncated {
 			break
 		}
@@ -663,6 +707,37 @@ func testDeltaSplitsAnAdvisoryLargerThanThePageBudget(ctx context.Context, t *te
 	if len(bigSeen) != bigRows {
 		t.Fatalf("delta delivered %d rows of %s, want %d", len(bigSeen), idBig, bigRows)
 	}
+	return pages
+}
+
+func budgetPageFacts(t *testing.T, page *db.SyncExport, pageNumber int, idBig string, bigSeen map[string]struct{}) budgetSplitPageFacts {
+	t.Helper()
+	encoded, err := json.Marshal(synccontract.ResponseFromExport(page, "healthy", nil))
+	if err != nil {
+		t.Fatalf("encode delta page %d: %v", pageNumber, err)
+	}
+	if len(encoded) > synccontract.MaxResponseBytes {
+		t.Fatalf("delta page %d encodes to %d bytes, more than the %d-byte client cap", pageNumber, len(encoded), synccontract.MaxResponseBytes)
+	}
+	facts := budgetSplitPageFacts{complete: page.VulnerabilityAffectedComplete, splitAdvisory: page.VulnerabilitySplitAdvisory, splitStart: page.VulnerabilitySplitStart, splitComplete: page.VulnerabilitySplitComplete}
+	for id := range syncExportRowsByID(page.Vulnerabilities) {
+		facts.ids = append(facts.ids, id)
+	}
+	slices.Sort(facts.ids)
+	for _, row := range page.Vulnerabilities {
+		if row.ID != idBig {
+			continue
+		}
+		if _, dup := bigSeen[row.Name]; dup {
+			t.Fatalf("delta page %d repeats %s/%s", pageNumber, idBig, row.Name)
+		}
+		bigSeen[row.Name] = struct{}{}
+	}
+	return facts
+}
+
+func assertBudgetSplitPages(t *testing.T, pages []budgetSplitPageFacts, idBefore, idBig, idAfter string) {
+	t.Helper()
 	var splitPages, firstSplitPage, lastSplitPage, startPages, completePages int
 	for i, page := range pages {
 		if page.splitComplete {
@@ -671,23 +746,12 @@ func testDeltaSplitsAnAdvisoryLargerThanThePageBudget(ctx context.Context, t *te
 		if page.splitStart {
 			startPages++
 		}
-		switch {
-		case slices.Equal(page.ids, []string{idBefore}) || slices.Equal(page.ids, []string{idAfter}):
-			if !page.complete || page.splitAdvisory != "" {
-				t.Fatalf("delta page %d with %q is unflagged or names split advisory %q, want whole advisories flagged (pages %+v)", i+1, page.ids, page.splitAdvisory, pages)
-			}
-		case slices.Equal(page.ids, []string{idBig}) || (len(page.ids) == 0 && page.splitAdvisory != ""):
-			if page.complete || page.splitAdvisory != idBig {
-				t.Fatalf("delta page %d of the split advisory is flagged or names %q (pages %+v)", i+1, page.splitAdvisory, pages)
-			}
+		if classifyBudgetSplitPage(t, pages, i, idBefore, idBig, idAfter) {
 			if splitPages == 0 {
 				firstSplitPage = i
 			}
 			splitPages++
 			lastSplitPage = i
-		case len(page.ids) == 0:
-		default:
-			t.Fatalf("delta page %d mixes advisories %q (pages %+v)", i+1, page.ids, pages)
 		}
 	}
 	if splitPages < 2 {
@@ -699,11 +763,30 @@ func testDeltaSplitsAnAdvisoryLargerThanThePageBudget(ctx context.Context, t *te
 	if completePages != 1 || !pages[lastSplitPage].splitComplete {
 		t.Fatalf("split complete on %d page(s), want only the last split page (pages %+v)", completePages, pages)
 	}
+}
 
-	server := newLoopbackSyncServer(t, store, synccontract.MaxLimit, func(int) {})
-	if err := sqlite.Sync(ctx, local, sqlite.SyncConfig{ServerURL: server.URL, AllowInsecureHTTP: true}); err != nil {
-		t.Fatalf("sqlite.Sync(delta with an oversized advisory) error = %v", err)
+func classifyBudgetSplitPage(t *testing.T, pages []budgetSplitPageFacts, i int, idBefore, idBig, idAfter string) bool {
+	t.Helper()
+	page := pages[i]
+	switch {
+	case slices.Equal(page.ids, []string{idBefore}) || slices.Equal(page.ids, []string{idAfter}):
+		if !page.complete || page.splitAdvisory != "" {
+			t.Fatalf("delta page %d with %q is unflagged or names split advisory %q, want whole advisories flagged (pages %+v)", i+1, page.ids, page.splitAdvisory, pages)
+		}
+	case slices.Equal(page.ids, []string{idBig}) || (len(page.ids) == 0 && page.splitAdvisory != ""):
+		if page.complete || page.splitAdvisory != idBig {
+			t.Fatalf("delta page %d of the split advisory is flagged or names %q (pages %+v)", i+1, page.splitAdvisory, pages)
+		}
+		return true
+	case len(page.ids) == 0:
+	default:
+		t.Fatalf("delta page %d mixes advisories %q (pages %+v)", i+1, page.ids, pages)
 	}
+	return false
+}
+
+func assertBudgetLocalRows(ctx context.Context, t *testing.T, local *sqlite.Store, idBefore, idBig, idAfter string, bigRows int) {
+	t.Helper()
 	got := localSyncPagingRows(ctx, t, local, idBefore, idBig, idAfter)
 	if !slices.Equal(got[idBefore], []string{"budget-a1"}) || !slices.Equal(got[idAfter], []string{"budget-c1"}) {
 		t.Fatalf("local rows of the whole advisories = %q / %q, want their stale rows dropped", got[idBefore], got[idAfter])
@@ -727,17 +810,7 @@ func testSplitAdvisoryChangedMidSplitStaysUpsertOnly(ctx context.Context, t *tes
 		idBig   = "GHSA-midsplit-giant"
 		bigRows = 12000
 	)
-	if _, err := store.pool.Exec(ctx, `
-		INSERT INTO vulnerabilities(id, summary, severity, published, modified)
-		VALUES ($1, repeat('x', 3000), 'HIGH', NOW(), NOW())`, idBig); err != nil {
-		t.Fatalf("insert oversized vulnerability: %v", err)
-	}
-	if _, err := store.pool.Exec(ctx, `
-		INSERT INTO affected_packages(vulnerability_id, ecosystem, name, version_ranges, versions_affected)
-		SELECT $1, 'npm', 'midsplit-big-' || lpad(g::text, 5, '0'), '[]'::jsonb, '[]'::jsonb
-		FROM generate_series(1, $2::int) g`, idBig, bigRows); err != nil {
-		t.Fatalf("insert oversized affected packages: %v", err)
-	}
+	insertMidSplitAdvisory(ctx, t, store, idBig, bigRows)
 
 	local, err := sqlite.New(filepath.Join(t.TempDir(), "packmon.db"))
 	if err != nil {
@@ -781,6 +854,21 @@ func testSplitAdvisoryChangedMidSplitStaysUpsertOnly(ctx context.Context, t *tes
 	got = localSyncPagingRows(ctx, t, local, idBig)
 	if len(got[idBig]) != bigRows || slices.Contains(got[idBig], "midsplit-big-stale") {
 		t.Fatalf("local rows after the next delta = %d (stale kept %v), want all %d rows and the stale row dropped", len(got[idBig]), slices.Contains(got[idBig], "midsplit-big-stale"), bigRows)
+	}
+}
+
+func insertMidSplitAdvisory(ctx context.Context, t *testing.T, store *Store, idBig string, bigRows int) {
+	t.Helper()
+	if _, err := store.pool.Exec(ctx, `
+		INSERT INTO vulnerabilities(id, summary, severity, published, modified)
+		VALUES ($1, repeat('x', 3000), 'HIGH', NOW(), NOW())`, idBig); err != nil {
+		t.Fatalf("insert oversized vulnerability: %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+		INSERT INTO affected_packages(vulnerability_id, ecosystem, name, version_ranges, versions_affected)
+		SELECT $1, 'npm', 'midsplit-big-' || lpad(g::text, 5, '0'), '[]'::jsonb, '[]'::jsonb
+		FROM generate_series(1, $2::int) g`, idBig, bigRows); err != nil {
+		t.Fatalf("insert oversized affected packages: %v", err)
 	}
 }
 
