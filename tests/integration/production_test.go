@@ -30,6 +30,12 @@ import (
 
 const postgresIntegrationImage = "cgr.dev/chainguard/postgres:18@sha256:f4b066118f70efeb519d2aac94507f898698f4a145ecb43dd8fd4076f21b1124"
 
+const (
+	productionExpiredAPIKey = "integration-expired-key"
+	productionRevokedAPIKey = "integration-revoked-key"
+	productionDeletedAPIKey = "integration-deleted-key"
+)
+
 func TestProductionServerWithPostgresAndAPIKey(t *testing.T) {
 	t.Parallel()
 
@@ -38,9 +44,21 @@ func TestProductionServerWithPostgresAndAPIKey(t *testing.T) {
 	}
 
 	containerName, dbPort := startIntegrationPostgres(t, "packmon-it")
-
-	serverBin := serverBinaryPath(t)
 	feedImportSecret := "integration-import-secret"
+	baseURL := startProductionIntegrationServer(t, dbPort, feedImportSecret)
+	assertProductionPublicRoute(t, baseURL)
+	apiKey := "integration-key"
+	insertProductionTestAPIKeys(t, containerName, apiKey)
+	assertProductionCheckAuth(t, baseURL, apiKey)
+	assertProductionMaliciousImport(t, baseURL, apiKey, feedImportSecret)
+	assertProductionVulnerabilityImportAndCheck(t, baseURL, apiKey, feedImportSecret)
+	assertProductionSyncPagination(t, baseURL, apiKey)
+	assertProductionRemoteAndLocalScans(t, baseURL, apiKey)
+}
+
+func startProductionIntegrationServer(t *testing.T, dbPort int, feedImportSecret string) string {
+	t.Helper()
+	serverBin := serverBinaryPath(t)
 	env := productionServerEnv(dbPort, feedImportSecret)
 
 	runMigrateWithRetry(t, serverBin, env)
@@ -63,16 +81,20 @@ func TestProductionServerWithPostgresAndAPIKey(t *testing.T) {
 	}
 	go scanServerStdout(stdoutPipe, logs, addrCh)
 	go scanServerStderr(stderrPipe, logs)
-	defer func() {
+	t.Cleanup(func() {
 		cancelServer()
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
-	}()
+	})
 
 	addrs := waitForServerBoundAddrs(t, addrCh, logs, 15*time.Second)
 	baseURL := loopbackHTTPURL(t, addrs.main)
 	waitForHTTPStatus(t, baseURL+"/healthz", http.StatusOK, logs.String())
+	return baseURL
+}
 
+func assertProductionPublicRoute(t *testing.T, baseURL string) {
+	t.Helper()
 	publicResp, err := integrationHTTPGet(baseURL + "/")
 	if err != nil {
 		t.Fatalf("GET /: %v", err)
@@ -81,22 +103,24 @@ func TestProductionServerWithPostgresAndAPIKey(t *testing.T) {
 	if publicResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET / status = %d, want 200", publicResp.StatusCode)
 	}
+}
 
-	apiKey := "integration-key"
+func insertProductionTestAPIKeys(t *testing.T, containerName, apiKey string) {
+	t.Helper()
 	if err := insertAPIKeyIntoContainer(containerName, hashSHA256(apiKey)); err != nil {
 		t.Fatalf("insert api key: %v", err)
 	}
-	expiredAPIKey := "integration-expired-key"
-	revokedAPIKey := "integration-revoked-key"
-	deletedAPIKey := "integration-deleted-key"
 	if err := insertInactiveAPIKeysIntoContainer(containerName, map[string]string{
-		"expired": hashSHA256(expiredAPIKey),
-		"revoked": hashSHA256(revokedAPIKey),
-		"deleted": hashSHA256(deletedAPIKey),
+		"expired": hashSHA256(productionExpiredAPIKey),
+		"revoked": hashSHA256(productionRevokedAPIKey),
+		"deleted": hashSHA256(productionDeletedAPIKey),
 	}); err != nil {
 		t.Fatalf("insert inactive api keys: %v", err)
 	}
+}
 
+func assertProductionCheckAuth(t *testing.T, baseURL, apiKey string) {
+	t.Helper()
 	checkReqBody, err := json.Marshal(map[string]any{
 		"packages": []map[string]string{
 			{"name": "left-pad-evil", "version": "1.2.3", "ecosystem": "npm"},
@@ -123,11 +147,14 @@ func TestProductionServerWithPostgresAndAPIKey(t *testing.T) {
 
 	assertProductionAPIStatus(t, newProductionAPIRequest(t, http.MethodPost, baseURL+"/api/v1/check", apiKey, "", checkReqBody), http.StatusForbidden, "missing User-Agent")
 	assertProductionAPIStatus(t, newProductionAPIRequest(t, http.MethodPost, baseURL+"/api/v1/check", apiKey, "unknown-client/integration", checkReqBody), http.StatusForbidden, "unknown User-Agent")
-	assertProductionAPIStatus(t, newProductionAPIRequest(t, http.MethodPost, baseURL+"/api/v1/check", expiredAPIKey, "packmon-cli/integration", checkReqBody), http.StatusUnauthorized, "expired API key")
-	assertProductionAPIStatus(t, newProductionAPIRequest(t, http.MethodPost, baseURL+"/api/v1/check", revokedAPIKey, "packmon-cli/integration", checkReqBody), http.StatusUnauthorized, "revoked API key")
-	assertProductionAPIStatus(t, newProductionAPIRequest(t, http.MethodPost, baseURL+"/api/v1/check", deletedAPIKey, "packmon-cli/integration", checkReqBody), http.StatusUnauthorized, "deleted API key")
+	assertProductionAPIStatus(t, newProductionAPIRequest(t, http.MethodPost, baseURL+"/api/v1/check", productionExpiredAPIKey, "packmon-cli/integration", checkReqBody), http.StatusUnauthorized, "expired API key")
+	assertProductionAPIStatus(t, newProductionAPIRequest(t, http.MethodPost, baseURL+"/api/v1/check", productionRevokedAPIKey, "packmon-cli/integration", checkReqBody), http.StatusUnauthorized, "revoked API key")
+	assertProductionAPIStatus(t, newProductionAPIRequest(t, http.MethodPost, baseURL+"/api/v1/check", productionDeletedAPIKey, "packmon-cli/integration", checkReqBody), http.StatusUnauthorized, "deleted API key")
 	assertProductionCheckIdempotency(t, baseURL, apiKey)
+}
 
+func assertProductionMaliciousImport(t *testing.T, baseURL, apiKey, feedImportSecret string) {
+	t.Helper()
 	importBody, err := json.Marshal(map[string]any{
 		"malicious": []map[string]any{
 			{
@@ -177,7 +204,10 @@ func TestProductionServerWithPostgresAndAPIKey(t *testing.T) {
 	if importResp.StatusCode != http.StatusOK {
 		t.Fatalf("POST malicious import status = %d, want 200", importResp.StatusCode)
 	}
+}
 
+func assertProductionVulnerabilityImportAndCheck(t *testing.T, baseURL, apiKey, feedImportSecret string) {
+	t.Helper()
 	vulnImportBody, err := json.Marshal(map[string]any{
 		"vulnerabilities": []map[string]any{
 			{
@@ -230,7 +260,11 @@ func TestProductionServerWithPostgresAndAPIKey(t *testing.T) {
 	if vulnImportResp.StatusCode != http.StatusOK {
 		t.Fatalf("POST vulnerability import status = %d, want 200", vulnImportResp.StatusCode)
 	}
+	assertProductionVulnerabilityCheck(t, baseURL, apiKey)
+}
 
+func assertProductionVulnerabilityCheck(t *testing.T, baseURL, apiKey string) {
+	t.Helper()
 	vulnCheckReqBody, err := json.Marshal(map[string]any{
 		"packages": []map[string]string{
 			{"name": "left-pad-vuln-a", "version": "2.0.0", "ecosystem": "npm"},
@@ -254,7 +288,10 @@ func TestProductionServerWithPostgresAndAPIKey(t *testing.T) {
 		t.Fatalf("decode vulnerability scan result: %v", err)
 	}
 	assertProductionVulnerabilityScanResult(t, vulnerabilityResult)
+}
 
+func assertProductionSyncPagination(t *testing.T, baseURL, apiKey string) {
+	t.Helper()
 	pagedSyncReq, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/sync?limit=1", nil)
 	if err != nil {
 		t.Fatalf("NewRequest paged sync: %v", err)
@@ -280,6 +317,11 @@ func TestProductionServerWithPostgresAndAPIKey(t *testing.T) {
 	if len(firstSyncPage.Vulnerabilities) != 1 {
 		t.Fatalf("first sync page vulnerabilities = %d, want 1: %+v", len(firstSyncPage.Vulnerabilities), firstSyncPage.Vulnerabilities)
 	}
+	assertProductionSecondSyncPage(t, baseURL, apiKey, firstSyncPage)
+}
+
+func assertProductionSecondSyncPage(t *testing.T, baseURL, apiKey string, firstSyncPage synccontract.Response) {
+	t.Helper()
 	secondSyncURL := baseURL + "/api/v1/sync?limit=1&" + syncCursorQuery(firstSyncPage.NextCursor)
 	secondPagedSyncReq, err := http.NewRequest(http.MethodGet, secondSyncURL, nil)
 	if err != nil {
@@ -306,7 +348,10 @@ func TestProductionServerWithPostgresAndAPIKey(t *testing.T) {
 	if firstSyncPage.Vulnerabilities[0].ID == secondSyncPage.Vulnerabilities[0].ID {
 		t.Fatalf("sync pagination duplicated vulnerability %q across pages", firstSyncPage.Vulnerabilities[0].ID)
 	}
+}
 
+func assertProductionRemoteAndLocalScans(t *testing.T, baseURL, apiKey string) {
+	t.Helper()
 	syncReq, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/sync", nil)
 	if err != nil {
 		t.Fatalf("NewRequest sync: %v", err)
@@ -322,7 +367,11 @@ func TestProductionServerWithPostgresAndAPIKey(t *testing.T) {
 		body, _ := io.ReadAll(syncResp.Body)
 		t.Fatalf("GET /api/v1/sync status = %d, body = %s", syncResp.StatusCode, string(body))
 	}
+	assertProductionCLIResults(t, baseURL, apiKey)
+}
 
+func assertProductionCLIResults(t *testing.T, baseURL, apiKey string) {
+	t.Helper()
 	projectDir := t.TempDir()
 	dbDir := filepath.Join(t.TempDir(), "db")
 	lockContent := `{

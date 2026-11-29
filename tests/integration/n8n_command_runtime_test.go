@@ -45,110 +45,135 @@ func TestN8NCommandRuntimeDockerContract(t *testing.T) {
 	fixtureRoot := createN8NRuntimeFixtures(t)
 
 	t.Run("default policy rejects Execute Command", func(t *testing.T) {
-		workflowID := "packmonDefault" + randomN8NSuffix(t)
-		workflow := filepath.Join(fixtureRoot, "default", "workflow.json")
-		writeN8NDailyRuntimeWorkflow(t, workflow, workflowID)
-		output, err := runN8NWorkflowScenario(t, contract, fixtureRoot, workflow, workflowID, nil)
-		if err == nil {
-			t.Fatalf("default n8n policy executed an Execute Command workflow:\n%s", n8nRuntimeDiagnostic(output, fixtureRoot))
-		}
-		if !strings.Contains(output, "Unrecognized node type: n8n-nodes-base.executeCommand") {
-			t.Fatalf("default policy failed for the wrong reason: %v\n%s", err, n8nRuntimeDiagnostic(output, fixtureRoot))
-		}
+		assertN8NDefaultCommandPolicy(t, contract, fixtureRoot)
 	})
 
 	t.Run("supported policy executes daily sync", func(t *testing.T) {
-		workflowID := "packmonSuccess" + randomN8NSuffix(t)
-		workflow := filepath.Join(fixtureRoot, "success", "workflow.json")
-		writeN8NDailyRuntimeWorkflow(t, workflow, workflowID)
-		output, err := runN8NWorkflowScenario(t, contract, fixtureRoot, workflow, workflowID, contract.Environment)
-		if err != nil {
-			t.Fatalf("supported n8n command policy failed: %v\n%s", err, n8nRuntimeDiagnostic(output, fixtureRoot))
-		}
-		compactOutput := strings.NewReplacer(" ", "", "\t", "", "\r", "", "\n", "").Replace(output)
-		for _, want := range []string{`"workflow":"daily-sync"`, `"status":"ok"`, `"finishedAt"`} {
-			if !strings.Contains(compactOutput, want) {
-				t.Fatalf("successful daily sync output is missing %s:\n%s", want, n8nRuntimeDiagnostic(output, fixtureRoot))
-			}
-		}
+		assertN8NSupportedCommandPolicy(t, contract, fixtureRoot)
 	})
 
 	t.Run("exit 23 stops before Result", func(t *testing.T) {
-		workflowID := "packmonFailure" + randomN8NSuffix(t)
-		workflow := filepath.Join(fixtureRoot, "failure", "workflow.json")
-		writeN8NDailyRuntimeWorkflow(t, workflow, workflowID)
-		environment := cloneN8NRuntimeEnvironment(contract.Environment)
-		environment["PACKMON_STUB_EXIT"] = "23"
-		output, err := runN8NWorkflowScenario(t, contract, fixtureRoot, workflow, workflowID, environment)
-		if err == nil {
-			t.Fatalf("exit-23 Packmon stub unexpectedly reached a successful result:\n%s", n8nRuntimeDiagnostic(output, fixtureRoot))
-		}
-		if !strings.Contains(output, "Command failed with exit code 23") {
-			t.Fatalf("exit-23 workflow failed for the wrong reason: %v\n%s", err, n8nRuntimeDiagnostic(output, fixtureRoot))
-		}
-		for _, forbidden := range []string{`"workflow":"daily-sync"`, `"status":"ok"`} {
-			if strings.Contains(output, forbidden) {
-				t.Fatalf("exit-23 workflow reached Result output %s:\n%s", forbidden, n8nRuntimeDiagnostic(output, fixtureRoot))
-			}
-		}
+		assertN8NCommandExitFailure(t, contract, fixtureRoot)
 	})
 
 	t.Run("supported policy keeps Local File Trigger disabled", func(t *testing.T) {
-		workflowID := "packmonLocalFile" + randomN8NSuffix(t)
-		workflow := filepath.Join(fixtureRoot, "local-file", "workflow.json")
-		writeN8NLocalFileRuntimeWorkflow(t, workflow, workflowID)
-		output, err := runN8NWorkflowScenario(t, contract, fixtureRoot, workflow, workflowID, contract.Environment)
-		if err == nil {
-			t.Fatalf("supported policy unexpectedly loaded Local File Trigger:\n%s", n8nRuntimeDiagnostic(output, fixtureRoot))
-		}
-		if !strings.Contains(output, "Unrecognized node type: n8n-nodes-base.localFileTrigger") {
-			t.Fatalf("Local File Trigger failed for the wrong reason: %v\n%s", err, n8nRuntimeDiagnostic(output, fixtureRoot))
-		}
+		assertN8NLocalFilePolicy(t, contract, fixtureRoot)
 	})
 
 	t.Run("supported deployment executes real Packmon sync into persistent SQLite", func(t *testing.T) {
-		buildN8NPackmonBinary(t, fixtureRoot)
-		network, server := startN8NSyncServer(t, contract, fixtureRoot)
-		databaseRoot := t.TempDir()
-		if err := os.Chmod(databaseRoot, 0o777); err != nil { //nolint:gosec // disposable bind mount must be writable by the image's non-root UID
-			t.Fatalf("make persistent Packmon database directory writable by its container user: %s", n8nRuntimeDiagnostic(err.Error(), databaseRoot))
-		}
-
-		workflowID := "packmonRealSync" + randomN8NSuffix(t)
-		workflow := filepath.Join(fixtureRoot, "real-sync", "workflow.json")
-		writeN8NDailyRuntimeWorkflow(t, workflow, workflowID)
-		output, err := runN8NWorkflowScenarioWithOptions(t, contract, fixtureRoot, workflow, workflowID, contract.Environment, n8nRuntimeScenarioOptions{
-			Network: network,
-			Mounts: []string{
-				"type=bind,source=" + filepath.Clean(databaseRoot) + ",target=/data/packmon",
-			},
-			Environment: map[string]string{
-				"PACKMON_API_KEY":             n8nRuntimeAPIKey,
-				"PACKMON_DB_PATH":             "/data/packmon",
-				"PACKMON_INSECURE_ALLOW_HTTP": "true",
-				"PACKMON_SERVER":              "http://" + server + ":8080",
-			},
-		})
-		if err != nil {
-			t.Fatalf("real Packmon daily sync failed under the supported deployment: %v\n%s", err, n8nRuntimeDiagnostic(output, fixtureRoot, databaseRoot))
-		}
-		compactOutput := strings.NewReplacer(" ", "", "\t", "", "\r", "", "\n", "").Replace(output)
-		for _, want := range []string{`"workflow":"daily-sync"`, `"status":"ok"`, `"finishedAt"`} {
-			if !strings.Contains(compactOutput, want) {
-				t.Fatalf("real Packmon daily sync output is missing %s:\n%s", want, n8nRuntimeDiagnostic(output, fixtureRoot, databaseRoot))
-			}
-		}
-
-		databasePath := filepath.Join(databaseRoot, "packmon.db")
-		info, statErr := os.Stat(databasePath)
-		if statErr != nil {
-			t.Fatalf("stat persistent local database after n8n container removal: %s", n8nRuntimeDiagnostic(statErr.Error(), databaseRoot))
-		}
-		if info.Size() == 0 {
-			t.Fatal("persistent local database is empty after successful daily sync")
-		}
-		assertN8NPersistentDatabase(t, contract, fixtureRoot, databaseRoot)
+		assertN8NPersistentSyncWorkflow(t, contract, fixtureRoot)
 	})
+}
+
+func assertN8NDefaultCommandPolicy(t *testing.T, contract n8nDockerRuntimeContract, fixtureRoot string) {
+	t.Helper()
+	workflowID := "packmonDefault" + randomN8NSuffix(t)
+	workflow := filepath.Join(fixtureRoot, "default", "workflow.json")
+	writeN8NDailyRuntimeWorkflow(t, workflow, workflowID)
+	output, err := runN8NWorkflowScenario(t, contract, fixtureRoot, workflow, workflowID, nil)
+	if err == nil {
+		t.Fatalf("default n8n policy executed an Execute Command workflow:\n%s", n8nRuntimeDiagnostic(output, fixtureRoot))
+	}
+	if !strings.Contains(output, "Unrecognized node type: n8n-nodes-base.executeCommand") {
+		t.Fatalf("default policy failed for the wrong reason: %v\n%s", err, n8nRuntimeDiagnostic(output, fixtureRoot))
+	}
+}
+
+func assertN8NSupportedCommandPolicy(t *testing.T, contract n8nDockerRuntimeContract, fixtureRoot string) {
+	t.Helper()
+	workflowID := "packmonSuccess" + randomN8NSuffix(t)
+	workflow := filepath.Join(fixtureRoot, "success", "workflow.json")
+	writeN8NDailyRuntimeWorkflow(t, workflow, workflowID)
+	output, err := runN8NWorkflowScenario(t, contract, fixtureRoot, workflow, workflowID, contract.Environment)
+	if err != nil {
+		t.Fatalf("supported n8n command policy failed: %v\n%s", err, n8nRuntimeDiagnostic(output, fixtureRoot))
+	}
+	compactOutput := strings.NewReplacer(" ", "", "\t", "", "\r", "", "\n", "").Replace(output)
+	for _, want := range []string{`"workflow":"daily-sync"`, `"status":"ok"`, `"finishedAt"`} {
+		if !strings.Contains(compactOutput, want) {
+			t.Fatalf("successful daily sync output is missing %s:\n%s", want, n8nRuntimeDiagnostic(output, fixtureRoot))
+		}
+	}
+}
+
+func assertN8NCommandExitFailure(t *testing.T, contract n8nDockerRuntimeContract, fixtureRoot string) {
+	t.Helper()
+	workflowID := "packmonFailure" + randomN8NSuffix(t)
+	workflow := filepath.Join(fixtureRoot, "failure", "workflow.json")
+	writeN8NDailyRuntimeWorkflow(t, workflow, workflowID)
+	environment := cloneN8NRuntimeEnvironment(contract.Environment)
+	environment["PACKMON_STUB_EXIT"] = "23"
+	output, err := runN8NWorkflowScenario(t, contract, fixtureRoot, workflow, workflowID, environment)
+	if err == nil {
+		t.Fatalf("exit-23 Packmon stub unexpectedly reached a successful result:\n%s", n8nRuntimeDiagnostic(output, fixtureRoot))
+	}
+	if !strings.Contains(output, "Command failed with exit code 23") {
+		t.Fatalf("exit-23 workflow failed for the wrong reason: %v\n%s", err, n8nRuntimeDiagnostic(output, fixtureRoot))
+	}
+	for _, forbidden := range []string{`"workflow":"daily-sync"`, `"status":"ok"`} {
+		if strings.Contains(output, forbidden) {
+			t.Fatalf("exit-23 workflow reached Result output %s:\n%s", forbidden, n8nRuntimeDiagnostic(output, fixtureRoot))
+		}
+	}
+}
+
+func assertN8NLocalFilePolicy(t *testing.T, contract n8nDockerRuntimeContract, fixtureRoot string) {
+	t.Helper()
+	workflowID := "packmonLocalFile" + randomN8NSuffix(t)
+	workflow := filepath.Join(fixtureRoot, "local-file", "workflow.json")
+	writeN8NLocalFileRuntimeWorkflow(t, workflow, workflowID)
+	output, err := runN8NWorkflowScenario(t, contract, fixtureRoot, workflow, workflowID, contract.Environment)
+	if err == nil {
+		t.Fatalf("supported policy unexpectedly loaded Local File Trigger:\n%s", n8nRuntimeDiagnostic(output, fixtureRoot))
+	}
+	if !strings.Contains(output, "Unrecognized node type: n8n-nodes-base.localFileTrigger") {
+		t.Fatalf("Local File Trigger failed for the wrong reason: %v\n%s", err, n8nRuntimeDiagnostic(output, fixtureRoot))
+	}
+}
+
+func assertN8NPersistentSyncWorkflow(t *testing.T, contract n8nDockerRuntimeContract, fixtureRoot string) {
+	t.Helper()
+	buildN8NPackmonBinary(t, fixtureRoot)
+	network, server := startN8NSyncServer(t, contract, fixtureRoot)
+	databaseRoot := t.TempDir()
+	if err := os.Chmod(databaseRoot, 0o777); err != nil { //nolint:gosec // disposable bind mount must be writable by the image's non-root UID
+		t.Fatalf("make persistent Packmon database directory writable by its container user: %s", n8nRuntimeDiagnostic(err.Error(), databaseRoot))
+	}
+
+	workflowID := "packmonRealSync" + randomN8NSuffix(t)
+	workflow := filepath.Join(fixtureRoot, "real-sync", "workflow.json")
+	writeN8NDailyRuntimeWorkflow(t, workflow, workflowID)
+	output, err := runN8NWorkflowScenarioWithOptions(t, contract, fixtureRoot, workflow, workflowID, contract.Environment, n8nRuntimeScenarioOptions{
+		Network: network,
+		Mounts: []string{
+			"type=bind,source=" + filepath.Clean(databaseRoot) + ",target=/data/packmon",
+		},
+		Environment: map[string]string{
+			"PACKMON_API_KEY":             n8nRuntimeAPIKey,
+			"PACKMON_DB_PATH":             "/data/packmon",
+			"PACKMON_INSECURE_ALLOW_HTTP": "true",
+			"PACKMON_SERVER":              "http://" + server + ":8080",
+		},
+	})
+	if err != nil {
+		t.Fatalf("real Packmon daily sync failed under the supported deployment: %v\n%s", err, n8nRuntimeDiagnostic(output, fixtureRoot, databaseRoot))
+	}
+	compactOutput := strings.NewReplacer(" ", "", "\t", "", "\r", "", "\n", "").Replace(output)
+	for _, want := range []string{`"workflow":"daily-sync"`, `"status":"ok"`, `"finishedAt"`} {
+		if !strings.Contains(compactOutput, want) {
+			t.Fatalf("real Packmon daily sync output is missing %s:\n%s", want, n8nRuntimeDiagnostic(output, fixtureRoot, databaseRoot))
+		}
+	}
+
+	databasePath := filepath.Join(databaseRoot, "packmon.db")
+	info, statErr := os.Stat(databasePath)
+	if statErr != nil {
+		t.Fatalf("stat persistent local database after n8n container removal: %s", n8nRuntimeDiagnostic(statErr.Error(), databaseRoot))
+	}
+	if info.Size() == 0 {
+		t.Fatal("persistent local database is empty after successful daily sync")
+	}
+	assertN8NPersistentDatabase(t, contract, fixtureRoot, databaseRoot)
 }
 
 const n8nRuntimeAPIKey = "packmon-n8n-runtime-test-key"

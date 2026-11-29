@@ -265,7 +265,15 @@ func TestPostgresStoreSearchSyncReputationAndAdminStats(t *testing.T) {
 	store := startPostgresStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
+	assertStoreVulnerabilitySearch(t, store, ctx, now)
+	assertStoreMaliciousSearch(t, store, ctx, now)
+	assertStoreReputationSearch(t, store, ctx, now)
+	assertStoreScanStatistics(t, store, ctx, now)
+	assertStorePackageSearchAndSyncExport(t, store, ctx)
+}
 
+func assertStoreVulnerabilitySearch(t *testing.T, store *postgres.Store, ctx context.Context, now time.Time) {
+	t.Helper()
 	vuln := &db.Vulnerability{
 		ID:        "GHSA-store-0001",
 		Summary:   "store integration vulnerability",
@@ -320,7 +328,10 @@ func TestPostgresStoreSearchSyncReputationAndAdminStats(t *testing.T) {
 	if len(vulnBatch) != 1 {
 		t.Fatalf("batch vulnerability findings = %d, want 1", len(vulnBatch))
 	}
+}
 
+func assertStoreMaliciousSearch(t *testing.T, store *postgres.Store, ctx context.Context, now time.Time) {
+	t.Helper()
 	malPublished := now.Add(-30 * time.Minute)
 	if err := store.UpsertMaliciousFinding(ctx, &db.MaliciousFinding{
 		ID:            "MAL-store-0001",
@@ -351,7 +362,10 @@ func TestPostgresStoreSearchSyncReputationAndAdminStats(t *testing.T) {
 	if len(maliciousBatch) != 1 {
 		t.Fatalf("batch malicious findings = %d, want 1", len(maliciousBatch))
 	}
+}
 
+func assertStoreReputationSearch(t *testing.T, store *postgres.Store, ctx context.Context, now time.Time) {
+	t.Helper()
 	nextCheck := now.Add(-time.Minute)
 	lastChecked := now.Add(-2 * time.Hour)
 	if err := store.UpsertPackageReputation(ctx, &db.PackageReputation{
@@ -399,7 +413,10 @@ func TestPostgresStoreSearchSyncReputationAndAdminStats(t *testing.T) {
 	if len(due) != 1 || due[0].Status != "pending" {
 		t.Fatalf("due reputations = %+v", due)
 	}
+}
 
+func assertStoreScanStatistics(t *testing.T, store *postgres.Store, ctx context.Context, now time.Time) {
+	t.Helper()
 	if err := store.InsertScanLog(ctx, &db.ScanLogEntry{
 		ScanID:         "scan-store-1",
 		RepoName:       "packmon",
@@ -434,7 +451,10 @@ func TestPostgresStoreSearchSyncReputationAndAdminStats(t *testing.T) {
 	if len(byDay) == 0 {
 		t.Fatal("CountScansByDay returned no rows")
 	}
+}
 
+func assertStorePackageSearchAndSyncExport(t *testing.T, store *postgres.Store, ctx context.Context) {
+	t.Helper()
 	search, err := store.SearchPackages(ctx, db.PackageSearchParams{Query: "left", Limit: 10})
 	if err != nil {
 		t.Fatalf("SearchPackages: %v", err)
