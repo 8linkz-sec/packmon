@@ -657,35 +657,59 @@ func (s *Store) importVulnerabilityFeed(ctx context.Context, feed string, items 
 	imported := 0
 	deleted := 0
 	err := withTx(ctx, s.pool, func(tx pgx.Tx) error {
-		for i := range items {
-			if err := upsertVulnerabilityTx(ctx, tx, &items[i]); err != nil {
-				return fmt.Errorf("import vulnerability %s: %w", items[i].ID, err)
-			}
-			imported++
-		}
-		for _, id := range deleteIDs {
-			if err := deleteVulnerabilityForSourceTx(ctx, tx, id, feed); err != nil {
-				return fmt.Errorf("delete imported vulnerability %s: %w", id, err)
-			}
-			deleted++
-		}
-		if status != nil {
-			if err := upsertFeedSyncStatusTx(ctx, tx, status); err != nil {
-				return err
-			}
-		}
-		if audit != nil {
-			entry := audit(imported, deleted)
-			if err := insertAdminAuditLogTx(ctx, tx, &entry); err != nil {
-				return fmt.Errorf("%w: %v", db.ErrAdminAuditLog, err)
-			}
-		}
-		return nil
+		var txErr error
+		imported, deleted, txErr = importVulnerabilityFeedTx(ctx, tx, feed, items, deleteIDs, status, audit)
+		return txErr
 	})
 	if err == nil {
 		s.invalidateDashboardStats()
 	}
 	return imported, deleted, classifyFeedImportDataError(err)
+}
+
+func importVulnerabilityFeedTx(ctx context.Context, tx pgx.Tx, feed string, items []db.Vulnerability, deleteIDs []string, status *db.FeedSyncStatus, audit db.FeedImportAuditBuilder) (imported, deleted int, err error) {
+	imported, err = upsertVulnerabilityFeedItemsTx(ctx, tx, items)
+	if err != nil {
+		return imported, deleted, err
+	}
+	deleted, err = deleteVulnerabilityFeedItemsTx(ctx, tx, feed, deleteIDs)
+	if err != nil {
+		return imported, deleted, err
+	}
+	if status != nil {
+		if err := upsertFeedSyncStatusTx(ctx, tx, status); err != nil {
+			return imported, deleted, err
+		}
+	}
+	if audit != nil {
+		entry := audit(imported, deleted)
+		if err := insertAdminAuditLogTx(ctx, tx, &entry); err != nil {
+			return imported, deleted, fmt.Errorf("%w: %v", db.ErrAdminAuditLog, err)
+		}
+	}
+	return imported, deleted, nil
+}
+
+func upsertVulnerabilityFeedItemsTx(ctx context.Context, tx pgx.Tx, items []db.Vulnerability) (int, error) {
+	imported := 0
+	for i := range items {
+		if err := upsertVulnerabilityTx(ctx, tx, &items[i]); err != nil {
+			return imported, fmt.Errorf("import vulnerability %s: %w", items[i].ID, err)
+		}
+		imported++
+	}
+	return imported, nil
+}
+
+func deleteVulnerabilityFeedItemsTx(ctx context.Context, tx pgx.Tx, feed string, deleteIDs []string) (int, error) {
+	deleted := 0
+	for _, id := range deleteIDs {
+		if err := deleteVulnerabilityForSourceTx(ctx, tx, id, feed); err != nil {
+			return deleted, fmt.Errorf("delete imported vulnerability %s: %w", id, err)
+		}
+		deleted++
+	}
+	return deleted, nil
 }
 
 func (s *Store) DeleteVulnerability(ctx context.Context, id string) error {

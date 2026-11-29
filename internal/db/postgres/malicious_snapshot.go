@@ -84,23 +84,7 @@ func (s *Store) replaceMaliciousFindingsSnapshot(
 	lockHeld := false
 	committed := false
 	defer func() {
-		if !committed {
-			discardMaliciousSnapshotConnection(conn)
-			return
-		}
-		cleanup := cleanupMaliciousSnapshotConnection
-		if hooks != nil && hooks.cleanup != nil {
-			cleanup = hooks.cleanup
-		}
-		cleanupErr := cleanup(conn, lockHeld)
-		if cleanupErr != nil {
-			// The data transaction is already committed. Discarding the physical
-			// connection guarantees that temporary tables and session locks cannot
-			// leak into the pool, while preserving the successful snapshot result.
-			discardMaliciousSnapshotConnection(conn)
-			return
-		}
-		conn.Release()
+		releaseMaliciousSnapshotConnection(conn, committed, lockHeld, hooks)
 	}()
 	if hooks != nil && hooks.afterAcquire != nil {
 		if err = hooks.afterAcquire(ctx, conn); err != nil {
@@ -116,27 +100,63 @@ func (s *Store) replaceMaliciousFindingsSnapshot(
 	}
 	lockHeld = true
 
-	if err = createMaliciousSnapshotTables(ctx, conn); err != nil {
+	if err = stageMaliciousSnapshot(ctx, conn, source, stream, hooks); err != nil {
 		return 0, 0, err
 	}
 
+	changed, withdrawn, err = finalizeMaliciousSnapshot(ctx, conn, source, hooks)
+	if err != nil {
+		return 0, 0, err
+	}
+	committed = true
+	s.invalidateDashboardStats()
+	return changed, withdrawn, nil
+}
+
+func releaseMaliciousSnapshotConnection(conn *pgxpool.Conn, committed, lockHeld bool, hooks *maliciousSnapshotHooks) {
+	if !committed {
+		discardMaliciousSnapshotConnection(conn)
+		return
+	}
+	cleanup := cleanupMaliciousSnapshotConnection
+	if hooks != nil && hooks.cleanup != nil {
+		cleanup = hooks.cleanup
+	}
+	cleanupErr := cleanup(conn, lockHeld)
+	if cleanupErr != nil {
+		// The data transaction is already committed. Discarding the physical
+		// connection guarantees that temporary tables and session locks cannot
+		// leak into the pool, while preserving the successful snapshot result.
+		discardMaliciousSnapshotConnection(conn)
+		return
+	}
+	conn.Release()
+}
+
+func stageMaliciousSnapshot(ctx context.Context, conn *pgxpool.Conn, source string, stream func(func([]db.MaliciousFinding, []string) error) error, hooks *maliciousSnapshotHooks) error {
+	if err := createMaliciousSnapshotTables(ctx, conn); err != nil {
+		return err
+	}
 	stagedActive := 0
-	err = stream(func(active []db.MaliciousFinding, withdrawnIDs []string) error {
+	err := stream(func(active []db.MaliciousFinding, withdrawnIDs []string) error {
 		stagedActive += len(active)
 		return stageMaliciousSnapshotBatch(ctx, conn, source, active, withdrawnIDs)
 	})
 	if err != nil {
-		return 0, 0, fmt.Errorf("postgres: stage malicious snapshot: %w", err)
+		return fmt.Errorf("postgres: stage malicious snapshot: %w", err)
 	}
 	if stagedActive == 0 {
-		return 0, 0, fmt.Errorf("postgres: malicious snapshot must contain at least one active finding")
+		return fmt.Errorf("postgres: malicious snapshot must contain at least one active finding")
 	}
 	if hooks != nil && hooks.beforeFinalize != nil {
-		if err = hooks.beforeFinalize(); err != nil {
-			return 0, 0, fmt.Errorf("postgres: finalize malicious snapshot: %w", err)
+		if err := hooks.beforeFinalize(); err != nil {
+			return fmt.Errorf("postgres: finalize malicious snapshot: %w", err)
 		}
 	}
+	return nil
+}
 
+func finalizeMaliciousSnapshot(ctx context.Context, conn *pgxpool.Conn, source string, hooks *maliciousSnapshotHooks) (changed, withdrawn int, err error) {
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return 0, 0, fmt.Errorf("postgres: begin malicious snapshot finalize: %w", err)
@@ -176,8 +196,6 @@ func (s *Store) replaceMaliciousFindingsSnapshot(
 	if err = commit(ctx, tx); err != nil {
 		return 0, 0, fmt.Errorf("postgres: commit malicious snapshot: %w", err)
 	}
-	committed = true
-	s.invalidateDashboardStats()
 	return changed, withdrawn, nil
 }
 
