@@ -275,12 +275,7 @@ func (s *Syncer) openScores(ctx context.Context, validators epssMetadata) (io.Re
 	}
 	req.Header.Set("Accept-Encoding", "gzip")
 	req.Header.Set("User-Agent", feed.FeedSyncUserAgent)
-	if validators.ETag != "" {
-		req.Header.Set("If-None-Match", validators.ETag)
-	}
-	if validators.LastModified != "" {
-		req.Header.Set("If-Modified-Since", validators.LastModified)
-	}
+	setEPSSConditionalHeaders(req, validators)
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
@@ -307,6 +302,15 @@ func (s *Syncer) openScores(ctx context.Context, validators epssMetadata) (io.Re
 		return nil, nil, epssMetadata{}, false, err
 	}
 	return bodyReader, closeBody, metadata, false, nil
+}
+
+func setEPSSConditionalHeaders(req *http.Request, validators epssMetadata) {
+	if validators.ETag != "" {
+		req.Header.Set("If-None-Match", validators.ETag)
+	}
+	if validators.LastModified != "" {
+		req.Header.Set("If-Modified-Since", validators.LastModified)
+	}
 }
 
 func openEPSSResponseBody(resp *http.Response) (io.Reader, func(), error) {
@@ -402,36 +406,51 @@ func streamCSV(r io.Reader, batchSize int, yield func([]db.EPSSEntry) error) (in
 	csvReader.LazyQuotes = true
 	csvReader.TrimLeadingSpace = true
 
-	metadata := epssMetadata{}
-	headerFound := false
-	row := 0
-	total := 0
-	batch := make([]db.EPSSEntry, 0, batchSize)
+	stream := epssCSVStream{
+		batch:     make([]db.EPSSEntry, 0, batchSize),
+		batchSize: batchSize,
+		yield:     yield,
+	}
 	for {
 		record, err := csvReader.Read()
 		if err == io.EOF {
 			break
 		}
-		row++
+		stream.row++
 		if err != nil {
-			return total, metadata, feed.NonRetryableError(fmt.Errorf("row %d: csv read: %w", row, err))
+			return stream.total, stream.metadata, feed.NonRetryableError(fmt.Errorf("row %d: csv read: %w", stream.row, err))
 		}
 
-		entry, include, err := parseStreamCSVRecord(row, record, &headerFound, &metadata)
-		if err != nil {
-			return total, metadata, err
-		}
-		if include {
-			batch = append(batch, entry)
-		}
-		if len(batch) >= batchSize {
-			if err := flushEPSSBatch(&batch, &total, yield); err != nil {
-				return total, metadata, err
-			}
+		if err := stream.appendRecord(record); err != nil {
+			return stream.total, stream.metadata, err
 		}
 	}
 
-	return finishEPSSStream(total, metadata, headerFound, batch, yield)
+	return finishEPSSStream(stream.total, stream.metadata, stream.headerFound, stream.batch, yield)
+}
+
+type epssCSVStream struct {
+	metadata    epssMetadata
+	headerFound bool
+	row         int
+	total       int
+	batch       []db.EPSSEntry
+	batchSize   int
+	yield       func([]db.EPSSEntry) error
+}
+
+func (s *epssCSVStream) appendRecord(record []string) error {
+	entry, include, err := parseStreamCSVRecord(s.row, record, &s.headerFound, &s.metadata)
+	if err != nil {
+		return err
+	}
+	if include {
+		s.batch = append(s.batch, entry)
+	}
+	if len(s.batch) >= s.batchSize {
+		return flushEPSSBatch(&s.batch, &s.total, s.yield)
+	}
+	return nil
 }
 
 func finishEPSSStream(total int, metadata epssMetadata, headerFound bool, batch []db.EPSSEntry, yield func([]db.EPSSEntry) error) (int, epssMetadata, error) {

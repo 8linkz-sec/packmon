@@ -314,6 +314,41 @@ type maliciousSnapshotBatch struct {
 	withdrawn []string
 }
 
+func (batch *maliciousSnapshotBatch) flush(yield func([]db.MaliciousFinding, []string) error) error {
+	if len(batch.active)+len(batch.withdrawn) == 0 {
+		return nil
+	}
+	if err := yield(batch.active, batch.withdrawn); err != nil {
+		return err
+	}
+	batch.active = make([]db.MaliciousFinding, 0, db.MaliciousSnapshotBatchSize)
+	batch.withdrawn = make([]string, 0, db.MaliciousSnapshotBatchSize)
+	return nil
+}
+
+func (batch *maliciousSnapshotBatch) add(findings []*db.MaliciousFinding, withdrawnIDs []string, yield func([]db.MaliciousFinding, []string) error) error {
+	for _, finding := range findings {
+		if finding == nil {
+			continue
+		}
+		batch.active = append(batch.active, *finding)
+		if len(batch.active)+len(batch.withdrawn) == db.MaliciousSnapshotBatchSize {
+			if err := batch.flush(yield); err != nil {
+				return err
+			}
+		}
+	}
+	for _, id := range withdrawnIDs {
+		batch.withdrawn = append(batch.withdrawn, id)
+		if len(batch.active)+len(batch.withdrawn) == db.MaliciousSnapshotBatchSize {
+			if err := batch.flush(yield); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Syncer) walkSnapshotRoots(
 	ctx context.Context,
 	repoDir string,
@@ -324,38 +359,8 @@ func (s *Syncer) walkSnapshotRoots(
 		active:    make([]db.MaliciousFinding, 0, db.MaliciousSnapshotBatchSize),
 		withdrawn: make([]string, 0, db.MaliciousSnapshotBatchSize),
 	}
-	flush := func() error {
-		if len(batch.active)+len(batch.withdrawn) == 0 {
-			return nil
-		}
-		if err := yield(batch.active, batch.withdrawn); err != nil {
-			return err
-		}
-		batch.active = make([]db.MaliciousFinding, 0, db.MaliciousSnapshotBatchSize)
-		batch.withdrawn = make([]string, 0, db.MaliciousSnapshotBatchSize)
-		return nil
-	}
 	add := func(findings []*db.MaliciousFinding, withdrawnIDs []string) error {
-		for _, finding := range findings {
-			if finding == nil {
-				continue
-			}
-			batch.active = append(batch.active, *finding)
-			if len(batch.active)+len(batch.withdrawn) == db.MaliciousSnapshotBatchSize {
-				if err := flush(); err != nil {
-					return err
-				}
-			}
-		}
-		for _, id := range withdrawnIDs {
-			batch.withdrawn = append(batch.withdrawn, id)
-			if len(batch.active)+len(batch.withdrawn) == db.MaliciousSnapshotBatchSize {
-				if err := flush(); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		return batch.add(findings, withdrawnIDs, yield)
 	}
 
 	for _, dir := range []string{maliciousDir, osvDir} {
@@ -378,7 +383,7 @@ func (s *Syncer) walkSnapshotRoots(
 	if err := validateMaliciousWalkStats(stats); err != nil {
 		return stats, err
 	}
-	if err := flush(); err != nil {
+	if err := batch.flush(yield); err != nil {
 		return stats, err
 	}
 	return stats, nil
@@ -656,13 +661,7 @@ func mapToMaliciousFindings(entry *malEntry, filePath string) []*db.MaliciousFin
 	entryRiskType := classifyRiskType(entry)
 
 	// Collect reference URLs (shared across all findings from this entry).
-	var refURLs []string
-	for _, ref := range entry.References {
-		if ref.URL != "" {
-			refURLs = append(refURLs, ref.URL)
-		}
-	}
-	refURLsJSON, _ := json.Marshal(refURLs)
+	refURLsJSON := maliciousReferenceURLs(entry.References)
 
 	// Use the entry ID as the base finding ID. If empty, derive from file path.
 	baseID := entry.ID
@@ -724,6 +723,17 @@ func mapToMaliciousFindings(entry *malEntry, filePath string) []*db.MaliciousFin
 	}
 
 	return findings
+}
+
+func maliciousReferenceURLs(references []malReference) json.RawMessage {
+	var refURLs []string
+	for _, ref := range references {
+		if ref.URL != "" {
+			refURLs = append(refURLs, ref.URL)
+		}
+	}
+	result, _ := json.Marshal(refURLs)
+	return result
 }
 
 func isWithdrawnEntry(entry *malEntry, filePath string) bool {

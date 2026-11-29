@@ -1222,24 +1222,7 @@ func TestRecordStatusPreservesExistingDataForNonSuccessStatuses(t *testing.T) {
 	_ = manager.recordStatus(context.Background(), "ghsa", "external", "", 0, nil)
 	metadata[0] = '['
 
-	if store.status == nil || store.status.LastSyncStatus != "external" {
-		t.Fatalf("recorded status = %+v, want external", store.status)
-	}
-	if store.status.LastSyncAt == nil || !store.status.LastSyncAt.Equal(lastSuccessfulSync) {
-		t.Fatalf("LastSyncAt = %v, want preserved successful sync time %v", store.status.LastSyncAt, lastSuccessfulSync)
-	}
-	if store.status.EntriesSynced != 7 || store.status.EntriesTotal != 9 {
-		t.Fatalf("recorded entries = %d/%d, want 7/9", store.status.EntriesSynced, store.status.EntriesTotal)
-	}
-	if store.status.LastETag != "etag-old" || store.status.LastCommitHash != "commit-old" {
-		t.Fatalf("recorded status lost sync metadata: %+v", store.status)
-	}
-	if string(store.status.Metadata) != `{"cursor":"old"}` {
-		t.Fatalf("metadata = %s, want copied old metadata", string(store.status.Metadata))
-	}
-	if store.status.UpdatedAt.IsZero() {
-		t.Fatal("UpdatedAt is zero, want configuration heartbeat")
-	}
+	assertExternalStatusPreservesSyncData(t, store.status, lastSuccessfulSync)
 
 	_ = manager.recordStatus(context.Background(), "ghsa", "error", "upstream failed", time.Second, nil)
 	if store.status.LastSyncStatus != "error" || store.status.LastError != "upstream failed" {
@@ -1253,6 +1236,28 @@ func TestRecordStatusPreservesExistingDataForNonSuccessStatuses(t *testing.T) {
 	}
 	if store.status.LastSyncDuration == nil || *store.status.LastSyncDuration != time.Second {
 		t.Fatalf("LastSyncDuration = %v, want 1s", store.status.LastSyncDuration)
+	}
+}
+
+func assertExternalStatusPreservesSyncData(t *testing.T, status *db.FeedSyncStatus, lastSuccessfulSync time.Time) {
+	t.Helper()
+	if status == nil || status.LastSyncStatus != "external" {
+		t.Fatalf("recorded status = %+v, want external", status)
+	}
+	if status.LastSyncAt == nil || !status.LastSyncAt.Equal(lastSuccessfulSync) {
+		t.Fatalf("LastSyncAt = %v, want preserved successful sync time %v", status.LastSyncAt, lastSuccessfulSync)
+	}
+	if status.EntriesSynced != 7 || status.EntriesTotal != 9 {
+		t.Fatalf("recorded entries = %d/%d, want 7/9", status.EntriesSynced, status.EntriesTotal)
+	}
+	if status.LastETag != "etag-old" || status.LastCommitHash != "commit-old" {
+		t.Fatalf("recorded status lost sync metadata: %+v", status)
+	}
+	if string(status.Metadata) != `{"cursor":"old"}` {
+		t.Fatalf("metadata = %s, want copied old metadata", string(status.Metadata))
+	}
+	if status.UpdatedAt.IsZero() {
+		t.Fatal("UpdatedAt is zero, want configuration heartbeat")
 	}
 }
 

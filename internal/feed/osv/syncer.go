@@ -119,6 +119,16 @@ func (s *Syncer) Name() string { return FeedName }
 // JSON vulnerability entry, maps it to the Packmon data model, and
 // upserts it into the store. It uses ETag-based delta updates to
 // skip re-downloading unchanged ecosystem archives.
+type osvSyncStats struct {
+	totalSynced          int
+	totalEntries         int
+	skippedByETag        int
+	unavailableArchives  int
+	failedEcosystems     int
+	nonRetryableFailures int
+	syncErrors           []error
+}
+
 func (s *Syncer) Sync(ctx context.Context, store db.Store) (*feed.SyncResult, error) {
 	start := time.Now()
 	s.logger.Info("starting OSV sync")
@@ -128,12 +138,7 @@ func (s *Syncer) Sync(ctx context.Context, store db.Store) (*feed.SyncResult, er
 	etags := ecosystemETags(status)
 
 	ecosystems := feed.OSVBucketEcosystems()
-	var totalSynced, totalEntries int
-	var skippedByETag int
-	var unavailableArchives int
-	var failedEcosystems int
-	var nonRetryableFailures int
-	var syncErrors []error
+	var stats osvSyncStats
 
 	for _, eco := range ecosystems {
 		if ctx.Err() != nil {
@@ -141,92 +146,93 @@ func (s *Syncer) Sync(ctx context.Context, store db.Store) (*feed.SyncResult, er
 			return nil, ctx.Err()
 		}
 
-		storedETag := etags[eco]
-		synced, entries, newETag, err := s.syncEcosystem(ctx, store, eco, storedETag)
-		if err != nil {
-			if errors.Is(err, errNotModified) {
-				s.logger.Debug("ecosystem unchanged (304), skipping",
-					slog.String("ecosystem", eco),
-				)
-				skippedByETag++
-				continue
-			}
-			var unavailable *errArchiveUnavailable
-			if errors.As(err, &unavailable) {
-				if unavailable.statusCode == http.StatusNotFound {
-					s.logger.Info("ecosystem archive unavailable, skipping",
-						slog.String("ecosystem", eco),
-						slog.Int("status", unavailable.statusCode),
-					)
-					unavailableArchives++
-					continue
-				}
-				failedEcosystems++
-				syncErrors = append(syncErrors, err)
-				s.logger.Warn("ecosystem archive request failed",
-					slog.String("ecosystem", eco),
-					slog.Int("status", unavailable.statusCode),
-				)
-				continue
-			}
-			failedEcosystems++
-			var malformed *errMalformedArchiveEntries
-			if errors.As(err, &malformed) {
-				nonRetryableFailures++
-			}
-			syncErrors = append(syncErrors, err)
-			totalSynced += synced
-			totalEntries += entries
-			s.logger.Error("ecosystem sync failed, continuing with next",
-				slog.String("ecosystem", eco),
-				slog.String("error", feed.SafeDiagnosticError(err)),
-			)
-			// Continue with other ecosystems rather than aborting.
-			continue
-		}
-		totalSynced += synced
-		totalEntries += entries
-
-		// Store the new ETag for this ecosystem.
-		if newETag != "" {
-			etags[eco] = newETag
-		}
-
-		s.logger.Info("ecosystem sync completed",
-			slog.String("ecosystem", eco),
-			slog.Int("synced", synced),
-			slog.Int("entries", entries),
-		)
+		s.syncOneEcosystem(ctx, store, eco, etags, &stats)
 	}
 
 	duration := time.Since(start)
 	s.logger.Info("OSV sync completed",
-		slog.Int("total_synced", totalSynced),
-		slog.Int("total_entries", totalEntries),
-		slog.Int("skipped_by_etag", skippedByETag),
-		slog.Int("unavailable_archives", unavailableArchives),
-		slog.Int("failed_ecosystems", failedEcosystems),
+		slog.Int("total_synced", stats.totalSynced),
+		slog.Int("total_entries", stats.totalEntries),
+		slog.Int("skipped_by_etag", stats.skippedByETag),
+		slog.Int("unavailable_archives", stats.unavailableArchives),
+		slog.Int("failed_ecosystems", stats.failedEcosystems),
 		slog.Duration("duration", duration),
 	)
 
-	if failedEcosystems > 0 {
-		syncErr := fmt.Errorf("OSV sync failed for %d ecosystem(s): %w", failedEcosystems, errors.Join(syncErrors...))
-		if nonRetryableFailures == failedEcosystems {
+	if stats.failedEcosystems > 0 {
+		syncErr := fmt.Errorf("OSV sync failed for %d ecosystem(s): %w", stats.failedEcosystems, errors.Join(stats.syncErrors...))
+		if stats.nonRetryableFailures == stats.failedEcosystems {
 			syncErr = feed.NonRetryableError(syncErr)
 		}
 		s.recordSyncFailure(ctx, store, start, syncErr)
 		return nil, syncErr
 	}
-	if totalEntries == 0 && totalSynced == 0 && skippedByETag > 0 {
-		totalSynced, totalEntries = statusCounts(status)
+	if stats.totalEntries == 0 && stats.totalSynced == 0 && stats.skippedByETag > 0 {
+		stats.totalSynced, stats.totalEntries = statusCounts(status)
 	}
 
-	s.recordSyncSuccess(ctx, store, duration, totalEntries, totalSynced)
+	s.recordSyncSuccess(ctx, store, duration, stats.totalEntries, stats.totalSynced)
 	s.saveEcosystemETags(ctx, store, etags)
 	return &feed.SyncResult{
-		EntriesSynced: totalSynced,
-		EntriesTotal:  totalEntries,
+		EntriesSynced: stats.totalSynced,
+		EntriesTotal:  stats.totalEntries,
 	}, nil
+}
+
+func (s *Syncer) syncOneEcosystem(ctx context.Context, store db.Store, eco string, etags map[string]string, stats *osvSyncStats) {
+	synced, entries, newETag, err := s.syncEcosystem(ctx, store, eco, etags[eco])
+	if err != nil {
+		s.recordEcosystemError(eco, err, synced, entries, stats)
+		return
+	}
+	stats.totalSynced += synced
+	stats.totalEntries += entries
+	if newETag != "" {
+		etags[eco] = newETag
+	}
+	s.logger.Info("ecosystem sync completed",
+		slog.String("ecosystem", eco),
+		slog.Int("synced", synced),
+		slog.Int("entries", entries),
+	)
+}
+
+func (s *Syncer) recordEcosystemError(eco string, err error, synced, entries int, stats *osvSyncStats) {
+	if errors.Is(err, errNotModified) {
+		s.logger.Debug("ecosystem unchanged (304), skipping", slog.String("ecosystem", eco))
+		stats.skippedByETag++
+		return
+	}
+	var unavailable *errArchiveUnavailable
+	if errors.As(err, &unavailable) {
+		if unavailable.statusCode == http.StatusNotFound {
+			s.logger.Info("ecosystem archive unavailable, skipping",
+				slog.String("ecosystem", eco),
+				slog.Int("status", unavailable.statusCode),
+			)
+			stats.unavailableArchives++
+			return
+		}
+		stats.failedEcosystems++
+		stats.syncErrors = append(stats.syncErrors, err)
+		s.logger.Warn("ecosystem archive request failed",
+			slog.String("ecosystem", eco),
+			slog.Int("status", unavailable.statusCode),
+		)
+		return
+	}
+	stats.failedEcosystems++
+	var malformed *errMalformedArchiveEntries
+	if errors.As(err, &malformed) {
+		stats.nonRetryableFailures++
+	}
+	stats.syncErrors = append(stats.syncErrors, err)
+	stats.totalSynced += synced
+	stats.totalEntries += entries
+	s.logger.Error("ecosystem sync failed, continuing with next",
+		slog.String("ecosystem", eco),
+		slog.String("error", feed.SafeDiagnosticError(err)),
+	)
 }
 
 // errNotModified is returned by download when the server responds with
@@ -417,29 +423,7 @@ func (s *Syncer) processOSVEntry(ctx context.Context, store db.Store, f *zip.Fil
 	}
 
 	if findings := mapToMaliciousFindings(&entry); len(findings) > 0 {
-		result := osvEntryProcessResult{outcome: osvEntryOutcomeMalicious}
-		if err := feed.DeleteVulnerabilityForSource(ctx, store, entry.ID, FeedName); err != nil {
-			result.errors++
-			s.logger.Warn("failed to delete vulnerability superseded by malicious OSV category",
-				slog.String("id", entry.ID),
-				slog.String("error", feed.SafeDiagnosticError(err)),
-			)
-		}
-		for _, finding := range findings {
-			if err := store.UpsertMaliciousFinding(ctx, finding); err != nil {
-				result.errors++
-				s.logger.Warn("failed to upsert malicious finding",
-					slog.String("id", finding.ID),
-					slog.String("error", feed.SafeDiagnosticError(err)),
-				)
-				continue
-			}
-			result.synced++
-		}
-		if result.errors > 0 {
-			result.outcome = osvEntryOutcomeError
-		}
-		return result
+		return s.processMaliciousOSVEntry(ctx, store, entry.ID, findings)
 	}
 
 	vuln := mapToVulnerability(&entry, data)
@@ -451,6 +435,32 @@ func (s *Syncer) processOSVEntry(ctx context.Context, store db.Store, f *zip.Fil
 		return osvEntryProcessResult{outcome: osvEntryOutcomeError, errors: 1}
 	}
 	return osvEntryProcessResult{outcome: osvEntryOutcomeVulnerability, synced: 1}
+}
+
+func (s *Syncer) processMaliciousOSVEntry(ctx context.Context, store db.Store, entryID string, findings []*db.MaliciousFinding) osvEntryProcessResult {
+	result := osvEntryProcessResult{outcome: osvEntryOutcomeMalicious}
+	if err := feed.DeleteVulnerabilityForSource(ctx, store, entryID, FeedName); err != nil {
+		result.errors++
+		s.logger.Warn("failed to delete vulnerability superseded by malicious OSV category",
+			slog.String("id", entryID),
+			slog.String("error", feed.SafeDiagnosticError(err)),
+		)
+	}
+	for _, finding := range findings {
+		if err := store.UpsertMaliciousFinding(ctx, finding); err != nil {
+			result.errors++
+			s.logger.Warn("failed to upsert malicious finding",
+				slog.String("id", finding.ID),
+				slog.String("error", feed.SafeDiagnosticError(err)),
+			)
+			continue
+		}
+		result.synced++
+	}
+	if result.errors > 0 {
+		result.outcome = osvEntryOutcomeError
+	}
+	return result
 }
 
 // download fetches a URL and streams the response body to a temporary

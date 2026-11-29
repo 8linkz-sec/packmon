@@ -229,77 +229,90 @@ func (s *Syncer) processChangedFiles(ctx context.Context, store db.Store, repoDi
 		}
 		total++
 
-		data, readErr := feed.ReadRootFileLimited(repoRoot, cleanRelPath, feed.MaxGitAdvisoryJSONSize)
-		if readErr != nil {
-			if !errors.Is(readErr, fs.ErrNotExist) {
-				s.logger.Warn("failed to read changed advisory file",
-					slog.String("file", cleanRelPath),
-					slog.String("error", feed.SafeDiagnosticError(readErr)),
-				)
-				entryErrors++
-				continue
-			}
-			advisoryID := strings.TrimSuffix(path.Base(cleanRelPath), ".json")
-			if advisoryID == "" {
-				return synced, total, fmt.Errorf("derive deleted advisory ID from %s", cleanRelPath)
-			}
-			if deleteErr := feed.DeleteVulnerabilityForSource(ctx, store, advisoryID, "ghsa"); deleteErr != nil {
-				s.logger.Warn("failed to delete removed advisory",
-					slog.String("id", advisoryID),
-					slog.String("file", cleanRelPath),
-					slog.String("error", feed.SafeDiagnosticError(deleteErr)),
-				)
-				return synced, total, fmt.Errorf("delete removed advisory %s: %w", advisoryID, deleteErr)
-			}
-			s.logger.Info("deleted removed advisory",
-				slog.String("id", advisoryID),
-				slog.String("file", cleanRelPath),
-			)
+		imported, entryError, processErr := s.processChangedAdvisory(ctx, store, repoRoot, cleanRelPath)
+		if processErr != nil {
+			return synced, total, processErr
+		}
+		if entryError {
+			entryErrors++
+		}
+		if imported {
 			synced++
-			continue
 		}
-
-		var advisory ghsaAdvisory
-		if parseErr := json.Unmarshal(data, &advisory); parseErr != nil {
-			s.logger.Warn("failed to parse advisory JSON",
-				slog.String("file", cleanRelPath),
-				slog.String("error", feed.SafeDiagnosticError(parseErr)),
-			)
-			entryErrors++
-			continue
-		}
-
-		if advisory.ID == "" {
-			s.logger.Warn("advisory has no ID, skipping", slog.String("file", cleanRelPath))
-			entryErrors++
-			continue
-		}
-
-		vuln, mapErr := mapToVulnerability(&advisory, data)
-		if mapErr != nil {
-			s.logger.Warn("failed to map advisory",
-				slog.String("id", advisory.ID),
-				slog.String("file", cleanRelPath),
-				slog.String("error", feed.SafeDiagnosticError(mapErr)),
-			)
-			entryErrors++
-			continue
-		}
-		if upsertErr := store.UpsertVulnerability(ctx, vuln); upsertErr != nil {
-			s.logger.Warn("failed to upsert advisory",
-				slog.String("id", advisory.ID),
-				slog.String("error", feed.SafeDiagnosticError(upsertErr)),
-			)
-			entryErrors++
-			continue
-		}
-		synced++
 	}
 
 	if entryErrors > 0 {
 		return synced, total, fmt.Errorf("%d GHSA advisory import errors", entryErrors)
 	}
 	return synced, total, nil
+}
+
+func (s *Syncer) processChangedAdvisory(ctx context.Context, store db.Store, repoRoot *os.Root, cleanRelPath string) (imported, entryError bool, err error) {
+	data, readErr := feed.ReadRootFileLimited(repoRoot, cleanRelPath, feed.MaxGitAdvisoryJSONSize)
+	if readErr == nil {
+		imported := s.importChangedAdvisory(ctx, store, data, cleanRelPath)
+		return imported, !imported, nil
+	}
+	if !errors.Is(readErr, fs.ErrNotExist) {
+		s.logger.Warn("failed to read changed advisory file",
+			slog.String("file", cleanRelPath),
+			slog.String("error", feed.SafeDiagnosticError(readErr)),
+		)
+		return false, true, nil
+	}
+	return s.deleteChangedAdvisory(ctx, store, cleanRelPath)
+}
+
+func (s *Syncer) deleteChangedAdvisory(ctx context.Context, store db.Store, cleanRelPath string) (bool, bool, error) {
+	advisoryID := strings.TrimSuffix(path.Base(cleanRelPath), ".json")
+	if advisoryID == "" {
+		return false, false, fmt.Errorf("derive deleted advisory ID from %s", cleanRelPath)
+	}
+	if deleteErr := feed.DeleteVulnerabilityForSource(ctx, store, advisoryID, "ghsa"); deleteErr != nil {
+		s.logger.Warn("failed to delete removed advisory",
+			slog.String("id", advisoryID),
+			slog.String("file", cleanRelPath),
+			slog.String("error", feed.SafeDiagnosticError(deleteErr)),
+		)
+		return false, false, fmt.Errorf("delete removed advisory %s: %w", advisoryID, deleteErr)
+	}
+	s.logger.Info("deleted removed advisory",
+		slog.String("id", advisoryID),
+		slog.String("file", cleanRelPath),
+	)
+	return true, false, nil
+}
+
+func (s *Syncer) importChangedAdvisory(ctx context.Context, store db.Store, data []byte, cleanRelPath string) bool {
+	var advisory ghsaAdvisory
+	if parseErr := json.Unmarshal(data, &advisory); parseErr != nil {
+		s.logger.Warn("failed to parse advisory JSON",
+			slog.String("file", cleanRelPath),
+			slog.String("error", feed.SafeDiagnosticError(parseErr)),
+		)
+		return false
+	}
+	if advisory.ID == "" {
+		s.logger.Warn("advisory has no ID, skipping", slog.String("file", cleanRelPath))
+		return false
+	}
+	vuln, mapErr := mapToVulnerability(&advisory, data)
+	if mapErr != nil {
+		s.logger.Warn("failed to map advisory",
+			slog.String("id", advisory.ID),
+			slog.String("file", cleanRelPath),
+			slog.String("error", feed.SafeDiagnosticError(mapErr)),
+		)
+		return false
+	}
+	if upsertErr := store.UpsertVulnerability(ctx, vuln); upsertErr != nil {
+		s.logger.Warn("failed to upsert advisory",
+			slog.String("id", advisory.ID),
+			slog.String("error", feed.SafeDiagnosticError(upsertErr)),
+		)
+		return false
+	}
+	return true
 }
 
 // walkAdvisories traverses the advisories directory tree and processes
@@ -651,6 +664,12 @@ func mapToVulnerability(advisory *ghsaAdvisory, rawJSON []byte) (*db.Vulnerabili
 	// Affected packages. GHSA can contain multiple affected entries for the
 	// same package; keep all ranges on one canonical package row so later
 	// entries do not overwrite earlier fixed boundaries during upsert.
+	vuln.AffectedPackages = mapGHSAAffectedPackages(advisory)
+
+	return vuln, nil
+}
+
+func mapGHSAAffectedPackages(advisory *ghsaAdvisory) []db.AffectedPackage {
 	type affectedKey struct {
 		ecosystem string
 		name      string
@@ -692,11 +711,12 @@ func mapToVulnerability(advisory *ghsaAdvisory, rawJSON []byte) (*db.Vulnerabili
 		}
 	}
 
+	var affectedPackages []db.AffectedPackage
 	for _, key := range affectedOrder {
 		merged := affectedByKey[key]
 		rangesJSON, _ := json.Marshal(merged.ranges)
 		versionsJSON, _ := json.Marshal(merged.versions)
-		vuln.AffectedPackages = append(vuln.AffectedPackages, db.AffectedPackage{
+		affectedPackages = append(affectedPackages, db.AffectedPackage{
 			Ecosystem:        merged.ecosystem,
 			Name:             merged.name,
 			VersionRanges:    rangesJSON,
@@ -704,7 +724,7 @@ func mapToVulnerability(advisory *ghsaAdvisory, rawJSON []byte) (*db.Vulnerabili
 		})
 	}
 
-	return vuln, nil
+	return affectedPackages
 }
 
 func normalizeAffectedRanges(ranges []ghsaRange, specific *ghsaAffectedDatabaseSpecific) []ghsaRange {

@@ -38,22 +38,7 @@ func TestGitRepoClonePullHeadHashAndChangedFiles(t *testing.T) {
 		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
 	}
 
-	firstHash, err := repo.EnsureCloned(ctx)
-	if err != nil {
-		t.Fatalf("EnsureCloned() error = %v", err)
-	}
-	if firstHash == "" {
-		t.Fatal("EnsureCloned() returned empty hash")
-	}
-	if !repo.isCloned() {
-		t.Fatal("repo should be cloned")
-	}
-	if got, err := repo.headHash(ctx); err != nil || got != firstHash {
-		t.Fatalf("headHash() = %q, %v; want %q", got, err, firstHash)
-	}
-	if got, err := repo.EnsureCloned(ctx); err != nil || got != firstHash {
-		t.Fatalf("EnsureCloned(existing) = %q, %v; want %q", got, err, firstHash)
-	}
+	firstHash := assertGitRepoInitialClone(t, ctx, repo)
 
 	if err := os.WriteFile(filepath.Join(remote, "advisory.txt"), []byte("two"), 0o600); err != nil {
 		t.Fatalf("update advisory: %v", err)
@@ -82,6 +67,32 @@ func TestGitRepoClonePullHeadHashAndChangedFiles(t *testing.T) {
 		t.Fatalf("changed files = %#v, want advisory.txt and new.txt", changed)
 	}
 
+	assertGitRepoStaleLockCleanup(t, ctx, repo, cloneDir, newHash, &logs)
+}
+
+func assertGitRepoInitialClone(t *testing.T, ctx context.Context, repo *GitRepo) string {
+	t.Helper()
+	firstHash, err := repo.EnsureCloned(ctx)
+	if err != nil {
+		t.Fatalf("EnsureCloned() error = %v", err)
+	}
+	if firstHash == "" {
+		t.Fatal("EnsureCloned() returned empty hash")
+	}
+	if !repo.isCloned() {
+		t.Fatal("repo should be cloned")
+	}
+	if got, err := repo.headHash(ctx); err != nil || got != firstHash {
+		t.Fatalf("headHash() = %q, %v; want %q", got, err, firstHash)
+	}
+	if got, err := repo.EnsureCloned(ctx); err != nil || got != firstHash {
+		t.Fatalf("EnsureCloned(existing) = %q, %v; want %q", got, err, firstHash)
+	}
+	return firstHash
+}
+
+func assertGitRepoStaleLockCleanup(t *testing.T, ctx context.Context, repo *GitRepo, cloneDir, newHash string, logs *bytes.Buffer) {
+	t.Helper()
 	lockFile := filepath.Join(cloneDir, ".git", "index.lock")
 	if err := os.WriteFile(lockFile, []byte("stale"), 0o600); err != nil {
 		t.Fatalf("write stale index lock: %v", err)

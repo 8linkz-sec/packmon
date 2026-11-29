@@ -176,20 +176,7 @@ func (g *GitRepo) PullWithChangedFiles(ctx context.Context, sinceCommit string) 
 	sinceCommit = strings.TrimSpace(sinceCommit)
 
 	if !g.isCloned() {
-		log.Info("cloning repository (shallow)")
-		if err := g.clone(ctx); err != nil {
-			return "", nil, fmt.Errorf("git clone: %w", err)
-		}
-		hash, err := g.headHash(ctx)
-		if err != nil {
-			return "", nil, fmt.Errorf("git rev-parse HEAD: %w", err)
-		}
-		if sinceCommit != "" && sinceCommit == hash {
-			// Everything up to the cloned commit is already imported.
-			return hash, []string{}, nil
-		}
-		// Fresh clone without a matching baseline: no delta available.
-		return hash, nil, nil
+		return g.cloneForImport(ctx, sinceCommit, log)
 	}
 
 	log.Debug("repository already cloned, fetching updates")
@@ -212,36 +199,7 @@ func (g *GitRepo) PullWithChangedFiles(ctx context.Context, sinceCommit string) 
 	if sinceCommit == "" {
 		log.Info("no import baseline commit recorded, full sync required")
 	} else {
-		var stdout bytes.Buffer
-		cmdCtx, cancel := g.commandContext(ctx)
-		defer cancel()
-		// #nosec G204 -- command is fixed to git; sinceCommit is a stored commit hash and origin/HEAD is fixed.
-		cmd := gitCommand(cmdCtx, "diff", "--name-only", sinceCommit, gitOriginHEADRef)
-		cmd.Dir = g.Dir
-		cmd.Stdout = &stdout
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		cmd.WaitDelay = 2 * time.Second
-
-		if diffErr := cmd.Run(); diffErr != nil {
-			if cmdCtx.Err() != nil {
-				diffErr = cmdCtx.Err()
-			}
-			diffErr = gitCommandError([]string{"diff", "--name-only", sinceCommit, gitOriginHEADRef}, diffErr, stdout.String(), stderr.String())
-			log.Warn("git diff against import baseline failed, delta sync not available",
-				slog.String("error", SafeDiagnosticError(diffErr)),
-			)
-			// diffFiles stays nil -> caller does full walk.
-		} else {
-			haveDelta = true
-			lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
-			for _, line := range lines {
-				line = strings.TrimSpace(line)
-				if line != "" {
-					diffFiles = append(diffFiles, line)
-				}
-			}
-		}
+		diffFiles, haveDelta = g.changedFilesSince(ctx, sinceCommit, log)
 	}
 
 	// Step 3: remove stale index.lock if a previous git process crashed.
@@ -269,6 +227,55 @@ func (g *GitRepo) PullWithChangedFiles(ctx context.Context, sinceCommit string) 
 		return hash, nil, nil
 	}
 	return hash, diffFiles, nil
+}
+
+func (g *GitRepo) cloneForImport(ctx context.Context, sinceCommit string, log *slog.Logger) (string, []string, error) {
+	log.Info("cloning repository (shallow)")
+	if err := g.clone(ctx); err != nil {
+		return "", nil, fmt.Errorf("git clone: %w", err)
+	}
+	hash, err := g.headHash(ctx)
+	if err != nil {
+		return "", nil, fmt.Errorf("git rev-parse HEAD: %w", err)
+	}
+	if sinceCommit != "" && sinceCommit == hash {
+		// Everything up to the cloned commit is already imported.
+		return hash, []string{}, nil
+	}
+	// Fresh clone without a matching baseline: no delta available.
+	return hash, nil, nil
+}
+
+func (g *GitRepo) changedFilesSince(ctx context.Context, sinceCommit string, log *slog.Logger) ([]string, bool) {
+	var stdout bytes.Buffer
+	cmdCtx, cancel := g.commandContext(ctx)
+	defer cancel()
+	// #nosec G204 -- command is fixed to git; sinceCommit is a stored commit hash and origin/HEAD is fixed.
+	cmd := gitCommand(cmdCtx, "diff", "--name-only", sinceCommit, gitOriginHEADRef)
+	cmd.Dir = g.Dir
+	cmd.Stdout = &stdout
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = 2 * time.Second
+
+	if diffErr := cmd.Run(); diffErr != nil {
+		if cmdCtx.Err() != nil {
+			diffErr = cmdCtx.Err()
+		}
+		diffErr = gitCommandError([]string{"diff", "--name-only", sinceCommit, gitOriginHEADRef}, diffErr, stdout.String(), stderr.String())
+		log.Warn("git diff against import baseline failed, delta sync not available",
+			slog.String("error", SafeDiagnosticError(diffErr)),
+		)
+		return nil, false
+	}
+	var diffFiles []string
+	for _, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			diffFiles = append(diffFiles, line)
+		}
+	}
+	return diffFiles, true
 }
 
 func (g *GitRepo) acquireSyncLock(ctx context.Context) (func(), error) {

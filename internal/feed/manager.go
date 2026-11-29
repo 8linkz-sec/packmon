@@ -207,21 +207,39 @@ func (m *Manager) Start(ctx context.Context) {
 	syncOnStartup := m.syncOnStartup
 
 	// Collect Phase 1 initial-done signals so Phase 2 can wait for them.
-	var phase1Signals []<-chan bool
-	type skippedStatus struct {
-		name   string
-		status string
-	}
-	var skippedStatuses []skippedStatus
+	phase1Signals, skippedStatuses := m.startPhase1FeedsLocked(syncOnStartup)
+	m.mu.Unlock()
 
+	for _, skipped := range skippedStatuses {
+		_ = m.recordStatus(ctx, skipped.name, skipped.status, "", 0, nil)
+	}
+
+	// phase1Done is closed once ALL Phase 1 feeds finish their initial sync.
+	m.wg.Add(1)
+	go m.waitPhase1AndPropagate(ctx, phase1Done, phase1Signals)
+
+	// Start Phase 2 post-base feeds after Phase 1 completes.
+	m.mu.Lock()
+	m.startPhase2FeedsLocked(syncOnStartup)
+	m.mu.Unlock()
+}
+
+type skippedFeedStatus struct {
+	name   string
+	status string
+}
+
+func (m *Manager) startPhase1FeedsLocked(syncOnStartup bool) ([]<-chan bool, []skippedFeedStatus) {
+	var phase1Signals []<-chan bool
+	var skippedStatuses []skippedFeedStatus
 	for name, rf := range m.feeds {
 		if !managerFeedShouldRun(rf) {
 			if !rf.config.Enabled {
 				m.logger.Info("feed disabled, skipping", slog.String("feed", name))
-				skippedStatuses = append(skippedStatuses, skippedStatus{name: name, status: db.FeedSyncStatusDisabled})
+				skippedStatuses = append(skippedStatuses, skippedFeedStatus{name: name, status: db.FeedSyncStatusDisabled})
 			} else if rf.config.Mode == FeedModeExternal {
 				m.logger.Info("feed in external mode, skipping self-sync", slog.String("feed", name))
-				skippedStatuses = append(skippedStatuses, skippedStatus{name: name, status: db.FeedSyncStatusExternal})
+				skippedStatuses = append(skippedStatuses, skippedFeedStatus{name: name, status: db.FeedSyncStatusExternal})
 			}
 			continue
 		}
@@ -238,57 +256,53 @@ func (m *Manager) Start(ctx context.Context) {
 			})
 		}
 	}
-	m.mu.Unlock()
+	return phase1Signals, skippedStatuses
+}
 
-	for _, skipped := range skippedStatuses {
-		_ = m.recordStatus(ctx, skipped.name, skipped.status, "", 0, nil)
-	}
-
-	// phase1Done is closed once ALL Phase 1 feeds finish their initial sync.
-	m.wg.Add(1)
-	go func() {
-		defer m.wg.Done()
-		defer close(phase1Done)
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				err := fmt.Errorf("alias severity propagation panic: %v", recovered)
-				m.logger.Error("alias severity propagation panic", "error", SafeDiagnosticError(err))
-				if ctx.Err() == nil {
-					_ = m.recordStatus(ctx, AliasSeverityPropagationStatusName, db.FeedSyncStatusError, SafeDiagnosticError(err), 0, nil)
-				}
-			}
-		}()
-
-		phaseOneAttemptedSync := false
-		for _, ch := range phase1Signals {
-			if <-ch {
-				phaseOneAttemptedSync = true
-			}
-		}
-
-		if !phaseOneAttemptedSync {
-			m.logger.Debug("skipping alias severity propagation; no phase 1 startup sync attempted")
-			return
-		}
-
-		// Propagate severity from known entries to UNKNOWN aliases.
-		// E.g. GO-2026-4856 (UNKNOWN) shares alias CVE-2026-33726 with
-		// GHSA-hxv8-4j4r-cqgv (MEDIUM) -- copy MEDIUM to GO-2026-4856.
-		if updated, err := m.store.PropagateSeverityViaAliases(ctx); err != nil {
-			m.logger.Warn("failed to propagate severity via aliases", "error", SafeDiagnosticError(err))
+func (m *Manager) waitPhase1AndPropagate(ctx context.Context, phase1Done chan struct{}, phase1Signals []<-chan bool) {
+	defer m.wg.Done()
+	defer close(phase1Done)
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err := fmt.Errorf("alias severity propagation panic: %v", recovered)
+			m.logger.Error("alias severity propagation panic", "error", SafeDiagnosticError(err))
 			if ctx.Err() == nil {
 				_ = m.recordStatus(ctx, AliasSeverityPropagationStatusName, db.FeedSyncStatusError, SafeDiagnosticError(err), 0, nil)
 			}
-		} else if updated > 0 {
-			_ = m.recordStatus(ctx, AliasSeverityPropagationStatusName, db.FeedSyncStatusSuccess, "", 0, &SyncResult{EntriesSynced: 1, EntriesTotal: 1})
-			m.logger.Info("propagated severity via aliases", slog.Int("updated", updated))
-		} else {
-			_ = m.recordStatus(ctx, AliasSeverityPropagationStatusName, db.FeedSyncStatusSuccess, "", 0, &SyncResult{EntriesSynced: 1, EntriesTotal: 1})
 		}
 	}()
 
-	// Start Phase 2 post-base feeds after Phase 1 completes.
-	m.mu.Lock()
+	phaseOneAttemptedSync := false
+	for _, ch := range phase1Signals {
+		if <-ch {
+			phaseOneAttemptedSync = true
+		}
+	}
+	if !phaseOneAttemptedSync {
+		m.logger.Debug("skipping alias severity propagation; no phase 1 startup sync attempted")
+		return
+	}
+	m.propagateAliasSeverity(ctx)
+}
+
+func (m *Manager) propagateAliasSeverity(ctx context.Context) {
+	// Propagate severity from known entries to UNKNOWN aliases.
+	// E.g. GO-2026-4856 (UNKNOWN) shares alias CVE-2026-33726 with
+	// GHSA-hxv8-4j4r-cqgv (MEDIUM) -- copy MEDIUM to GO-2026-4856.
+	if updated, err := m.store.PropagateSeverityViaAliases(ctx); err != nil {
+		m.logger.Warn("failed to propagate severity via aliases", "error", SafeDiagnosticError(err))
+		if ctx.Err() == nil {
+			_ = m.recordStatus(ctx, AliasSeverityPropagationStatusName, db.FeedSyncStatusError, SafeDiagnosticError(err), 0, nil)
+		}
+	} else if updated > 0 {
+		_ = m.recordStatus(ctx, AliasSeverityPropagationStatusName, db.FeedSyncStatusSuccess, "", 0, &SyncResult{EntriesSynced: 1, EntriesTotal: 1})
+		m.logger.Info("propagated severity via aliases", slog.Int("updated", updated))
+	} else {
+		_ = m.recordStatus(ctx, AliasSeverityPropagationStatusName, db.FeedSyncStatusSuccess, "", 0, &SyncResult{EntriesSynced: 1, EntriesTotal: 1})
+	}
+}
+
+func (m *Manager) startPhase2FeedsLocked(syncOnStartup bool) {
 	for name, rf := range m.feeds {
 		if !managerFeedShouldRun(rf) {
 			continue
@@ -303,7 +317,6 @@ func (m *Manager) Start(ctx context.Context) {
 		})
 		m.logger.Debug("enrichment feed queued behind phase 1", slog.String("feed", name))
 	}
-	m.mu.Unlock()
 }
 
 // ApplyConfig replaces one registered feed's runtime configuration. If the
@@ -594,79 +607,30 @@ func (m *Manager) syncWithRetry(ctx context.Context, rf *registeredFeed, waitFor
 		return nil, fmt.Errorf("feed %s: record running status: %w", name, err)
 	}
 	started := time.Now()
+	return m.retryFeedSync(ctx, rf, name, log, started)
+}
 
+func (m *Manager) retryFeedSync(ctx context.Context, rf *registeredFeed, name string, log *slog.Logger, started time.Time) (*SyncResult, error) {
 	maxAttempts := len(backoffSchedule) + 1
 	var lastErr error
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if ctx.Err() != nil {
-			err := ctx.Err()
-			if statusErr := m.recordStatusForFeed(ctx, rf, db.FeedSyncStatusError, SafeDiagnosticError(err), time.Since(started), nil); statusErr != nil {
-				return nil, errors.Join(err, statusErr)
-			}
-			return nil, err
+			return nil, m.recordFeedCancellation(ctx, rf, started)
 		}
 
 		// Wait before retry (skip for the first attempt).
 		if attempt > 0 {
-			delay := backoffSchedule[attempt-1]
-			log.Warn("retrying feed sync",
-				slog.Int("attempt", attempt+1),
-				slog.Duration("delay", delay),
-				slog.String("last_error", SafeDiagnosticError(lastErr)),
-			)
-			select {
-			case <-ctx.Done():
-				err := ctx.Err()
-				if statusErr := m.recordStatusForFeed(ctx, rf, db.FeedSyncStatusError, SafeDiagnosticError(err), time.Since(started), nil); statusErr != nil {
-					return nil, errors.Join(err, statusErr)
-				}
+			if err := m.waitBeforeFeedRetry(ctx, rf, log, started, attempt, lastErr); err != nil {
 				return nil, err
-			case <-time.After(delay):
 			}
 		}
 
-		start := time.Now()
-		result, err := m.syncFeed(ctx, rf.config.Syncer)
-		duration := time.Since(start)
-
-		if err == nil {
-			// Success -- record in DB and return.
-			if statusErr := m.recordStatusForFeed(ctx, rf, db.FeedSyncStatusSuccess, "", duration, result); statusErr != nil {
-				return nil, fmt.Errorf("feed %s: record success status: %w", name, statusErr)
-			}
-			return result, nil
+		result, terminal, err := m.runFeedAttempt(ctx, rf, name, log, started, attempt)
+		if terminal {
+			return result, err
 		}
-
-		if ctx.Err() != nil {
-			err = ctx.Err()
-			if statusErr := m.recordStatusForFeed(ctx, rf, db.FeedSyncStatusError, SafeDiagnosticError(err), time.Since(started), nil); statusErr != nil {
-				return nil, errors.Join(err, statusErr)
-			}
-			return nil, err
-		}
-
 		lastErr = err
-		if IsPermanentError(err) {
-			if statusErr := m.recordStatusForFeed(ctx, rf, db.FeedSyncStatusSkipped, SafeDiagnosticError(err), duration, nil); statusErr != nil {
-				return nil, errors.Join(err, statusErr)
-			}
-			return nil, err
-		}
-		if IsNonRetryableError(err) {
-			if statusErr := m.recordStatusForFeed(ctx, rf, db.FeedSyncStatusError, SafeDiagnosticError(err), duration, nil); statusErr != nil {
-				return nil, errors.Join(err, statusErr)
-			}
-			return nil, err
-		}
-		if isTimeoutError(err) {
-			m.metrics.IncFeedSyncTimeout(name)
-		}
-		log.Warn("feed sync attempt failed",
-			slog.Int("attempt", attempt+1),
-			slog.Duration("duration", duration),
-			slog.String("error", SafeDiagnosticError(err)),
-		)
 	}
 
 	// All retries exhausted. Record failure.
@@ -675,6 +639,66 @@ func (m *Manager) syncWithRetry(ctx context.Context, rf *registeredFeed, waitFor
 		return nil, errors.Join(err, statusErr)
 	}
 	return nil, err
+}
+
+func (m *Manager) recordFeedCancellation(ctx context.Context, rf *registeredFeed, started time.Time) error {
+	err := ctx.Err()
+	if statusErr := m.recordStatusForFeed(ctx, rf, db.FeedSyncStatusError, SafeDiagnosticError(err), time.Since(started), nil); statusErr != nil {
+		return errors.Join(err, statusErr)
+	}
+	return err
+}
+
+func (m *Manager) waitBeforeFeedRetry(ctx context.Context, rf *registeredFeed, log *slog.Logger, started time.Time, attempt int, lastErr error) error {
+	delay := backoffSchedule[attempt-1]
+	log.Warn("retrying feed sync",
+		slog.Int("attempt", attempt+1),
+		slog.Duration("delay", delay),
+		slog.String("last_error", SafeDiagnosticError(lastErr)),
+	)
+	select {
+	case <-ctx.Done():
+		return m.recordFeedCancellation(ctx, rf, started)
+	case <-time.After(delay):
+		return nil
+	}
+}
+
+func (m *Manager) runFeedAttempt(ctx context.Context, rf *registeredFeed, name string, log *slog.Logger, started time.Time, attempt int) (*SyncResult, bool, error) {
+	start := time.Now()
+	result, err := m.syncFeed(ctx, rf.config.Syncer)
+	duration := time.Since(start)
+	if err == nil {
+		// Success -- record in DB and return.
+		if statusErr := m.recordStatusForFeed(ctx, rf, db.FeedSyncStatusSuccess, "", duration, result); statusErr != nil {
+			return nil, true, fmt.Errorf("feed %s: record success status: %w", name, statusErr)
+		}
+		return result, true, nil
+	}
+	if ctx.Err() != nil {
+		return nil, true, m.recordFeedCancellation(ctx, rf, started)
+	}
+	if IsPermanentError(err) {
+		if statusErr := m.recordStatusForFeed(ctx, rf, db.FeedSyncStatusSkipped, SafeDiagnosticError(err), duration, nil); statusErr != nil {
+			return nil, true, errors.Join(err, statusErr)
+		}
+		return nil, true, err
+	}
+	if IsNonRetryableError(err) {
+		if statusErr := m.recordStatusForFeed(ctx, rf, db.FeedSyncStatusError, SafeDiagnosticError(err), duration, nil); statusErr != nil {
+			return nil, true, errors.Join(err, statusErr)
+		}
+		return nil, true, err
+	}
+	if isTimeoutError(err) {
+		m.metrics.IncFeedSyncTimeout(name)
+	}
+	log.Warn("feed sync attempt failed",
+		slog.Int("attempt", attempt+1),
+		slog.Duration("duration", duration),
+		slog.String("error", SafeDiagnosticError(err)),
+	)
+	return nil, false, err
 }
 
 func (m *Manager) syncFeed(ctx context.Context, syncer FeedSyncer) (result *SyncResult, err error) {
