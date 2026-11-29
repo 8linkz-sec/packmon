@@ -642,24 +642,29 @@ func assertProductionMaliciousScanResult(t *testing.T, result domain.ScanResult,
 		if finding.AdvisoryID != "MAL-PROD-1" {
 			continue
 		}
-		if finding.Type != domain.FindingTypeMalicious {
-			t.Fatalf("MAL-PROD-1 Type = %q, want malicious", finding.Type)
-		}
-		if finding.RiskType != "malware" {
-			t.Fatalf("MAL-PROD-1 RiskType = %q, want malware", finding.RiskType)
-		}
-		if finding.Severity != domain.SeverityCritical {
-			t.Fatalf("MAL-PROD-1 Severity = %q, want CRITICAL", finding.Severity)
-		}
-		if finding.Ecosystem != domain.EcosystemNPM || finding.Name != "left-pad-evil" || finding.Version != "1.2.3" {
-			t.Fatalf("MAL-PROD-1 package = %s/%s@%s, want npm/left-pad-evil@1.2.3", finding.Ecosystem, finding.Name, finding.Version)
-		}
-		if finding.Source != "openssf" {
-			t.Fatalf("MAL-PROD-1 Source = %q, want openssf", finding.Source)
-		}
+		assertProductionMaliciousFinding(t, finding)
 		return
 	}
 	t.Fatalf("scan result missing MAL-PROD-1 finding: %+v", result.Findings)
+}
+
+func assertProductionMaliciousFinding(t *testing.T, finding domain.Finding) {
+	t.Helper()
+	if finding.Type != domain.FindingTypeMalicious {
+		t.Fatalf("MAL-PROD-1 Type = %q, want malicious", finding.Type)
+	}
+	if finding.RiskType != "malware" {
+		t.Fatalf("MAL-PROD-1 RiskType = %q, want malware", finding.RiskType)
+	}
+	if finding.Severity != domain.SeverityCritical {
+		t.Fatalf("MAL-PROD-1 Severity = %q, want CRITICAL", finding.Severity)
+	}
+	if finding.Ecosystem != domain.EcosystemNPM || finding.Name != "left-pad-evil" || finding.Version != "1.2.3" {
+		t.Fatalf("MAL-PROD-1 package = %s/%s@%s, want npm/left-pad-evil@1.2.3", finding.Ecosystem, finding.Name, finding.Version)
+	}
+	if finding.Source != "openssf" {
+		t.Fatalf("MAL-PROD-1 Source = %q, want openssf", finding.Source)
+	}
 }
 
 func assertProductionVulnerabilityScanResult(t *testing.T, result domain.ScanResult) {

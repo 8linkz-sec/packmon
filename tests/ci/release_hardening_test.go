@@ -104,34 +104,43 @@ func TestHTMLReportTemplatesAreParsedLazily(t *testing.T) {
 	} {
 		t.Run(rel, func(t *testing.T) {
 			t.Parallel()
-
-			path := filepath.Join("..", "..", filepath.FromSlash(rel))
-			file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
-			if err != nil {
-				t.Fatalf("parse %s: %v", rel, err)
-			}
-			for _, decl := range file.Decls {
-				gen, ok := decl.(*ast.GenDecl)
-				if !ok || gen.Tok != token.VAR {
-					continue
-				}
-				for _, spec := range gen.Specs {
-					valueSpec, ok := spec.(*ast.ValueSpec)
-					if !ok {
-						continue
-					}
-					for i, value := range valueSpec.Values {
-						if isTemplateMustCall(value) {
-							name := "<unnamed>"
-							if i < len(valueSpec.Names) {
-								name = valueSpec.Names[i].Name
-							}
-							t.Fatalf("%s initializes %s with template.Must at package load; parse report templates lazily", rel, name)
-						}
-					}
-				}
-			}
+			assertHTMLReportTemplateParsedLazily(t, rel)
 		})
+	}
+}
+
+func assertHTMLReportTemplateParsedLazily(t *testing.T, rel string) {
+	t.Helper()
+	path := filepath.Join("..", "..", filepath.FromSlash(rel))
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", rel, err)
+	}
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			valueSpec, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			assertNoEagerReportTemplate(t, rel, valueSpec)
+		}
+	}
+}
+
+func assertNoEagerReportTemplate(t *testing.T, rel string, valueSpec *ast.ValueSpec) {
+	t.Helper()
+	for i, value := range valueSpec.Values {
+		if isTemplateMustCall(value) {
+			name := "<unnamed>"
+			if i < len(valueSpec.Names) {
+				name = valueSpec.Names[i].Name
+			}
+			t.Fatalf("%s initializes %s with template.Must at package load; parse report templates lazily", rel, name)
+		}
 	}
 }
 

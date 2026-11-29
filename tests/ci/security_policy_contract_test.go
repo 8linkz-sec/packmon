@@ -173,8 +173,27 @@ func parseSecurityPolicySections(markdown string, requiredHeadings []string) (ma
 	for _, heading := range requiredHeadings {
 		required[heading] = struct{}{}
 	}
+	rawSections, err := collectSecurityPolicySections(markdown, required)
+	if err != nil {
+		return nil, err
+	}
+	sections := make(map[string]policySection, len(requiredHeadings))
+	for _, heading := range requiredHeadings {
+		matches := rawSections[heading]
+		switch len(matches) {
+		case 0:
+			return nil, fmt.Errorf("missing required H2 %q", heading)
+		case 1:
+			sections[heading] = policySection{blocks: parsePolicyBlocks(matches[0])}
+		default:
+			return nil, fmt.Errorf("required H2 %q occurs %d times", heading, len(matches))
+		}
+	}
+	return sections, nil
+}
 
-	rawSections := make(map[string][][]string, len(requiredHeadings))
+func collectSecurityPolicySections(markdown string, required map[string]struct{}) (map[string][][]string, error) {
+	rawSections := make(map[string][][]string, len(required))
 	var currentHeading string
 	var currentLines []string
 	inFence := false
@@ -193,13 +212,7 @@ func parseSecurityPolicySections(markdown string, requiredHeadings []string) (ma
 		line := scanner.Text()
 		trimmed := strings.TrimSpace(line)
 		if marker := markdownFenceMarker(trimmed); marker != "" {
-			if !inFence {
-				inFence = true
-				fenceMarker = marker
-			} else if marker == fenceMarker {
-				inFence = false
-				fenceMarker = ""
-			}
+			updatePolicyFence(marker, &inFence, &fenceMarker)
 			continue
 		}
 		if inFence {
@@ -218,20 +231,17 @@ func parseSecurityPolicySections(markdown string, requiredHeadings []string) (ma
 		return nil, fmt.Errorf("scan policy: %w", err)
 	}
 	flushSection()
+	return rawSections, nil
+}
 
-	sections := make(map[string]policySection, len(requiredHeadings))
-	for _, heading := range requiredHeadings {
-		matches := rawSections[heading]
-		switch len(matches) {
-		case 0:
-			return nil, fmt.Errorf("missing required H2 %q", heading)
-		case 1:
-			sections[heading] = policySection{blocks: parsePolicyBlocks(matches[0])}
-		default:
-			return nil, fmt.Errorf("required H2 %q occurs %d times", heading, len(matches))
-		}
+func updatePolicyFence(marker string, inFence *bool, fenceMarker *string) {
+	if !*inFence {
+		*inFence = true
+		*fenceMarker = marker
+	} else if marker == *fenceMarker {
+		*inFence = false
+		*fenceMarker = ""
 	}
-	return sections, nil
 }
 
 func markdownFenceMarker(line string) string {
@@ -258,34 +268,15 @@ func parsePolicyBlocks(lines []string) []policyBlock {
 	var parts []string
 	listItem := false
 	activeListLabel := ""
-	flush := func() {
-		if len(parts) == 0 {
-			return
-		}
-		text := normalizePolicyText(strings.Join(parts, " "))
-		block := policyBlock{text: text}
-		if listItem {
-			block.listLabel = activeListLabel
-		}
-		blocks = append(blocks, block)
-		if !listItem {
-			if strings.HasSuffix(text, ":") {
-				activeListLabel = strings.TrimSuffix(text, ":")
-			} else {
-				activeListLabel = ""
-			}
-		}
-		parts = nil
-	}
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
-			flush()
+			flushPolicyBlock(&blocks, &parts, listItem, &activeListLabel)
 			continue
 		}
 		if strings.HasPrefix(trimmed, "- ") {
-			flush()
+			flushPolicyBlock(&blocks, &parts, listItem, &activeListLabel)
 			listItem = true
 			parts = []string{strings.TrimPrefix(trimmed, "- ")}
 			continue
@@ -295,13 +286,33 @@ func parsePolicyBlocks(lines []string) []policyBlock {
 			continue
 		}
 		if listItem && len(parts) > 0 {
-			flush()
+			flushPolicyBlock(&blocks, &parts, listItem, &activeListLabel)
 		}
 		listItem = false
 		parts = append(parts, trimmed)
 	}
-	flush()
+	flushPolicyBlock(&blocks, &parts, listItem, &activeListLabel)
 	return blocks
+}
+
+func flushPolicyBlock(blocks *[]policyBlock, parts *[]string, listItem bool, activeListLabel *string) {
+	if len(*parts) == 0 {
+		return
+	}
+	text := normalizePolicyText(strings.Join(*parts, " "))
+	block := policyBlock{text: text}
+	if listItem {
+		block.listLabel = *activeListLabel
+	}
+	*blocks = append(*blocks, block)
+	if !listItem {
+		if strings.HasSuffix(text, ":") {
+			*activeListLabel = strings.TrimSuffix(text, ":")
+		} else {
+			*activeListLabel = ""
+		}
+	}
+	*parts = nil
 }
 
 func normalizePolicyText(text string) string {

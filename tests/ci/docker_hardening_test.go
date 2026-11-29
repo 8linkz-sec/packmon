@@ -449,18 +449,18 @@ func TestDockerComposePublishesPackmonServerPortFromEnvironment(t *testing.T) {
 	}
 }
 
+type relaxedComposeDoc struct {
+	Services map[string]struct {
+		Command     any               `yaml:"command"`
+		Environment map[string]string `yaml:"environment"`
+		Volumes     []string          `yaml:"volumes"`
+		DependsOn   any               `yaml:"depends_on"`
+		Profiles    []string          `yaml:"profiles"`
+	} `yaml:"services"`
+}
+
 func TestDockerComposeLocalIsRelaxedAndServerFileIsStrict(t *testing.T) {
 	t.Parallel()
-
-	type composeDoc struct {
-		Services map[string]struct {
-			Command     any               `yaml:"command"`
-			Environment map[string]string `yaml:"environment"`
-			Volumes     []string          `yaml:"volumes"`
-			DependsOn   any               `yaml:"depends_on"`
-			Profiles    []string          `yaml:"profiles"`
-		} `yaml:"services"`
-	}
 
 	basePath := filepath.Join("..", "..", "docker-compose.yml")
 	baseData, err := os.ReadFile(basePath) //nolint:gosec // static repository fixture path
@@ -468,10 +468,17 @@ func TestDockerComposeLocalIsRelaxedAndServerFileIsStrict(t *testing.T) {
 		t.Fatalf("read docker-compose.yml: %v", err)
 	}
 
-	var base composeDoc
+	var base relaxedComposeDoc
 	if err := yaml.Unmarshal(baseData, &base); err != nil {
 		t.Fatalf("parse docker-compose.yml: %v", err)
 	}
+	assertRelaxedComposeBase(t, baseData, base)
+	assertRelaxedComposeOverride(t)
+	assertStrictServerComposeSecret(t)
+}
+
+func assertRelaxedComposeBase(t *testing.T, baseData []byte, base relaxedComposeDoc) {
+	t.Helper()
 	baseServer, ok := base.Services["packmon-server"]
 	if !ok {
 		t.Fatal("docker-compose.yml has no packmon-server service")
@@ -497,14 +504,17 @@ func TestDockerComposeLocalIsRelaxedAndServerFileIsStrict(t *testing.T) {
 	if !stringSliceContains(baseMigrate.Profiles, "manual") {
 		t.Fatalf("docker-compose.yml packmon-migrate profiles = %#v, want manual", baseMigrate.Profiles)
 	}
+}
 
+func assertRelaxedComposeOverride(t *testing.T) {
+	t.Helper()
 	overridePath := filepath.Join("..", "..", "docker-compose.override.yml")
 	overrideData, err := os.ReadFile(overridePath) //nolint:gosec // static repository fixture path
 	if err != nil {
 		t.Fatalf("read docker-compose.override.yml: %v", err)
 	}
 
-	var override composeDoc
+	var override relaxedComposeDoc
 	if err := yaml.Unmarshal(overrideData, &override); err != nil {
 		t.Fatalf("parse docker-compose.override.yml: %v", err)
 	}
@@ -535,7 +545,10 @@ func TestDockerComposeLocalIsRelaxedAndServerFileIsStrict(t *testing.T) {
 	if len(overrideMigrate.Profiles) != 0 {
 		t.Fatalf("docker-compose.override.yml packmon-migrate profiles = %#v, want cleared for the local auto-chain", overrideMigrate.Profiles)
 	}
+}
 
+func assertStrictServerComposeSecret(t *testing.T) {
+	t.Helper()
 	// The strict, fail-closed secret guards live in the self-contained
 	// docker-compose.server.yml (fully covered by
 	// TestServerComposeIsSelfContainedAndHardened in bootstrap_flow_test.go);

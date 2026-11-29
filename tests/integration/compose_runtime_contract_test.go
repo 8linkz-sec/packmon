@@ -313,6 +313,11 @@ func (h *composeRuntimeHarness) testBootstrapOwnerAndExplicitRun(t *testing.T) {
 }
 
 func (h *composeRuntimeHarness) testMigrationOrdersServerStartup(t *testing.T) {
+	h.assertFailedMigrationBlocksServer(t)
+	h.assertCompletedMigrationPrecedesServer(t)
+}
+
+func (h *composeRuntimeHarness) assertFailedMigrationBlocksServer(t *testing.T) {
 	failureOverlay := `services:
   packmon-migrate:
     entrypoint: !override ["/bin/sh", "-ec"]
@@ -353,7 +358,10 @@ func (h *composeRuntimeHarness) testMigrationOrdersServerStartup(t *testing.T) {
 	}
 
 	s.down()
-	s = h.newScenario(t, []string{"docker-compose.yml", "docker-compose.override.yml"}, h.commonOverlay(true, "127.0.0.1::8080"))
+}
+
+func (h *composeRuntimeHarness) assertCompletedMigrationPrecedesServer(t *testing.T) {
+	s := h.newScenario(t, []string{"docker-compose.yml", "docker-compose.override.yml"}, h.commonOverlay(true, "127.0.0.1::8080"))
 	s.down()
 	s.run(3*time.Minute, "up", "-d", "--wait", "packmon-server")
 	migrateID := strings.TrimSpace(s.run(30*time.Second, "ps", "-a", "-q", "packmon-migrate"))
@@ -388,79 +396,86 @@ func (h *composeRuntimeHarness) testMigrationOrdersServerStartup(t *testing.T) {
 
 func (h *composeRuntimeHarness) testProductionLifecycleProxyAndPersistence(t *testing.T) {
 	t.Run("proxy_and_crash_recovery", func(t *testing.T) {
-		s := h.newScenario(t, []string{"docker-compose.server.yml"}, h.commonOverlay(false, "127.0.0.1::8080"))
-		s.down()
-		s.startMigratedServer()
-		port := s.publishedPort("packmon-server", "8080")
-		readyURL := "http://127.0.0.1:" + port + "/readyz"
-		s.waitHTTP(readyURL, 2*time.Minute)
-
-		target, _ := url.Parse("http://127.0.0.1:" + port)
-		proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(target))
-		defer proxy.Close()
-		proxyClient := proxy.Client()
-		proxyClient.Timeout = 5 * time.Second
-		response, err := proxyClient.Get(proxy.URL + "/version")
-		if err != nil {
-			t.Fatalf("HTTPS request through test-owned TLS reverse proxy: %v", err)
-		}
-		_, _ = io.Copy(io.Discard, response.Body)
-		_ = response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			t.Fatalf("TLS reverse proxy /version status = %d, want 200", response.StatusCode)
-		}
-
-		containerID := s.serviceContainerID("packmon-server")
-		// Kill PID 1 from inside the container so Docker observes a crash. A
-		// `docker stop`/`docker kill` API call is an operator stop and can suppress
-		// an unless-stopped restart instead of exercising the restart policy.
-		_, _, _ = s.command(30*time.Second, "exec", "-T", "packmon-server", "/bin/busybox", "kill", "-9", "1")
-		s.waitHTTP(readyURL, 2*time.Minute)
-		restarts := strings.TrimSpace(string(h.mustDockerOutput(t, 30*time.Second, "inspect", "--format", "{{.RestartCount}}", containerID)))
-		if restarts == "0" || restarts == "" {
-			t.Fatalf("unless-stopped policy did not record a restart: %q", restarts)
-		}
-		s.assertNoProviderActivity()
+		h.assertProxyCrashRecovery(t)
 	})
-
 	t.Run("persistence_across_container_replacement", func(t *testing.T) {
-		s := h.newScenario(t, []string{"docker-compose.server.yml"}, h.commonOverlay(false, "127.0.0.1::8080"))
-		s.down()
-		s.startMigratedServer()
-		port := s.publishedPort("packmon-server", "8080")
-		s.waitHTTP("http://127.0.0.1:"+port+"/readyz", 2*time.Minute)
-
-		oldPostgresID := s.serviceContainerID("postgres")
-		oldServerID := s.serviceContainerID("packmon-server")
-		postgresVolume := s.namedVolumeAt("postgres", "/var/lib/postgresql/data")
-		feedVolume := s.namedVolumeAt("packmon-server", "/data/feeds")
-
-		s.run(30*time.Second, "exec", "-T", "postgres", "psql", "-U", "packmon", "-d", "packmon", "-v", "ON_ERROR_STOP=1", "-c", "CREATE TABLE compose_contract_sentinel(value text PRIMARY KEY); INSERT INTO compose_contract_sentinel VALUES ('persisted');")
-		s.run(30*time.Second, "exec", "-T", "packmon-server", "/bin/sh", "-ec", "printf persisted > /data/feeds/compose-contract-marker")
-		s.downKeepVolumes()
-		s.assertContainerRemoved(oldPostgresID)
-		s.assertContainerRemoved(oldServerID)
-
-		s.startMigratedServer()
-		newPostgresID := s.serviceContainerID("postgres")
-		newServerID := s.serviceContainerID("packmon-server")
-		if newPostgresID == oldPostgresID || newServerID == oldServerID {
-			t.Fatalf("Compose did not replace both service containers: postgres replaced=%t server replaced=%t", newPostgresID != oldPostgresID, newServerID != oldServerID)
-		}
-		if got := s.namedVolumeAt("postgres", "/var/lib/postgresql/data"); got != postgresVolume {
-			t.Fatalf("PostgreSQL named volume changed across container replacement: %q != %q", got, postgresVolume)
-		}
-		if got := s.namedVolumeAt("packmon-server", "/data/feeds"); got != feedVolume {
-			t.Fatalf("feed named volume changed across container replacement: %q != %q", got, feedVolume)
-		}
-		if output := s.run(30*time.Second, "exec", "-T", "postgres", "psql", "-At", "-U", "packmon", "-d", "packmon", "-c", "SELECT value FROM compose_contract_sentinel"); strings.TrimSpace(output) != "persisted" {
-			t.Fatalf("database sentinel after container replacement = %q", output)
-		}
-		if output := s.run(30*time.Second, "exec", "-T", "packmon-server", "/bin/sh", "-ec", "cat /data/feeds/compose-contract-marker"); strings.TrimSpace(output) != "persisted" {
-			t.Fatalf("feed marker after container replacement = %q", output)
-		}
-		s.assertNoProviderActivity()
+		h.assertPersistenceAcrossReplacement(t)
 	})
+}
+
+func (h *composeRuntimeHarness) assertProxyCrashRecovery(t *testing.T) {
+	s := h.newScenario(t, []string{"docker-compose.server.yml"}, h.commonOverlay(false, "127.0.0.1::8080"))
+	s.down()
+	s.startMigratedServer()
+	port := s.publishedPort("packmon-server", "8080")
+	readyURL := "http://127.0.0.1:" + port + "/readyz"
+	s.waitHTTP(readyURL, 2*time.Minute)
+
+	target, _ := url.Parse("http://127.0.0.1:" + port)
+	proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(target))
+	defer proxy.Close()
+	proxyClient := proxy.Client()
+	proxyClient.Timeout = 5 * time.Second
+	response, err := proxyClient.Get(proxy.URL + "/version")
+	if err != nil {
+		t.Fatalf("HTTPS request through test-owned TLS reverse proxy: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, response.Body)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("TLS reverse proxy /version status = %d, want 200", response.StatusCode)
+	}
+
+	containerID := s.serviceContainerID("packmon-server")
+	// Kill PID 1 from inside the container so Docker observes a crash. A
+	// `docker stop`/`docker kill` API call is an operator stop and can suppress
+	// an unless-stopped restart instead of exercising the restart policy.
+	_, _, _ = s.command(30*time.Second, "exec", "-T", "packmon-server", "/bin/busybox", "kill", "-9", "1")
+	s.waitHTTP(readyURL, 2*time.Minute)
+	restarts := strings.TrimSpace(string(h.mustDockerOutput(t, 30*time.Second, "inspect", "--format", "{{.RestartCount}}", containerID)))
+	if restarts == "0" || restarts == "" {
+		t.Fatalf("unless-stopped policy did not record a restart: %q", restarts)
+	}
+	s.assertNoProviderActivity()
+}
+
+func (h *composeRuntimeHarness) assertPersistenceAcrossReplacement(t *testing.T) {
+	s := h.newScenario(t, []string{"docker-compose.server.yml"}, h.commonOverlay(false, "127.0.0.1::8080"))
+	s.down()
+	s.startMigratedServer()
+	port := s.publishedPort("packmon-server", "8080")
+	s.waitHTTP("http://127.0.0.1:"+port+"/readyz", 2*time.Minute)
+
+	oldPostgresID := s.serviceContainerID("postgres")
+	oldServerID := s.serviceContainerID("packmon-server")
+	postgresVolume := s.namedVolumeAt("postgres", "/var/lib/postgresql/data")
+	feedVolume := s.namedVolumeAt("packmon-server", "/data/feeds")
+
+	s.run(30*time.Second, "exec", "-T", "postgres", "psql", "-U", "packmon", "-d", "packmon", "-v", "ON_ERROR_STOP=1", "-c", "CREATE TABLE compose_contract_sentinel(value text PRIMARY KEY); INSERT INTO compose_contract_sentinel VALUES ('persisted');")
+	s.run(30*time.Second, "exec", "-T", "packmon-server", "/bin/sh", "-ec", "printf persisted > /data/feeds/compose-contract-marker")
+	s.downKeepVolumes()
+	s.assertContainerRemoved(oldPostgresID)
+	s.assertContainerRemoved(oldServerID)
+
+	s.startMigratedServer()
+	newPostgresID := s.serviceContainerID("postgres")
+	newServerID := s.serviceContainerID("packmon-server")
+	if newPostgresID == oldPostgresID || newServerID == oldServerID {
+		t.Fatalf("Compose did not replace both service containers: postgres replaced=%t server replaced=%t", newPostgresID != oldPostgresID, newServerID != oldServerID)
+	}
+	if got := s.namedVolumeAt("postgres", "/var/lib/postgresql/data"); got != postgresVolume {
+		t.Fatalf("PostgreSQL named volume changed across container replacement: %q != %q", got, postgresVolume)
+	}
+	if got := s.namedVolumeAt("packmon-server", "/data/feeds"); got != feedVolume {
+		t.Fatalf("feed named volume changed across container replacement: %q != %q", got, feedVolume)
+	}
+	if output := s.run(30*time.Second, "exec", "-T", "postgres", "psql", "-At", "-U", "packmon", "-d", "packmon", "-c", "SELECT value FROM compose_contract_sentinel"); strings.TrimSpace(output) != "persisted" {
+		t.Fatalf("database sentinel after container replacement = %q", output)
+	}
+	if output := s.run(30*time.Second, "exec", "-T", "packmon-server", "/bin/sh", "-ec", "cat /data/feeds/compose-contract-marker"); strings.TrimSpace(output) != "persisted" {
+		t.Fatalf("feed marker after container replacement = %q", output)
+	}
+	s.assertNoProviderActivity()
 }
 
 func (h *composeRuntimeHarness) testTrustedForwardingDiscrimination(t *testing.T) {
@@ -621,52 +636,59 @@ func (h *composeRuntimeHarness) testServerShutdownGraceContract(t *testing.T) {
 `
 
 	t.Run("safe_30s_35s_starts", func(t *testing.T) {
-		s := h.newScenario(t, []string{"docker-compose.server.yml"}, h.commonOverlay(false, ""), developmentOverlay)
-		s.env("PACKMON_SERVER_SHUTDOWN_TIMEOUT", "30s")
-		s.env("PACKMON_SERVER_STOP_GRACE_PERIOD", "35s")
-		s.down()
-		s.run(2*time.Minute, "up", "-d", "--no-deps", "packmon-server")
-
-		containerID := strings.TrimSpace(s.run(30*time.Second, "ps", "-q", "packmon-server"))
-		if containerID == "" {
-			t.Fatal("safe shutdown/grace pair did not create a running server container")
-		}
-		running := strings.TrimSpace(string(h.mustDockerOutput(t, 30*time.Second, "inspect", "--format", "{{.State.Running}}", containerID)))
-		if running != "true" {
-			t.Fatalf("safe shutdown/grace pair left server running = %q, want true", running)
-		}
-		stopTimeout := strings.TrimSpace(string(h.mustDockerOutput(t, 30*time.Second, "inspect", "--format", "{{.Config.StopTimeout}}", containerID)))
-		if stopTimeout != "35" {
-			t.Fatalf("container stop timeout = %q, want 35 seconds", stopTimeout)
-		}
-		containerEnv := string(h.mustDockerOutput(t, 30*time.Second, "inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", containerID))
-		for _, want := range []string{"PACKMON_SERVER_SHUTDOWN_TIMEOUT=30s", "PACKMON_SERVER_STOP_GRACE_PERIOD=35s"} {
-			if !strings.Contains(containerEnv, want+"\n") {
-				t.Fatalf("running server environment is missing %q", want)
-			}
-		}
+		h.assertSafeShutdownGrace(t, developmentOverlay)
 	})
-
 	t.Run("unsafe_30s_25s_rejected_without_values", func(t *testing.T) {
-		s := h.newScenario(t, []string{"docker-compose.server.yml"}, h.commonOverlay(false, ""), developmentOverlay)
-		s.env("PACKMON_SERVER_SHUTDOWN_TIMEOUT", "30s")
-		s.env("PACKMON_SERVER_STOP_GRACE_PERIOD", "25s")
-		s.down()
-
-		_, output, err := s.command(time.Minute, "run", "--rm", "--no-deps", "packmon-server")
-		if err == nil {
-			t.Fatal("unsafe shutdown/grace pair unexpectedly started the server")
-		}
-		const want = "PACKMON_SERVER_STOP_GRACE_PERIOD must be at least PACKMON_SERVER_SHUTDOWN_TIMEOUT plus 5s"
-		if !strings.Contains(output, want) {
-			t.Fatalf("unsafe shutdown/grace pair failed for the wrong reason: %v: %s", err, s.diagnostic(output))
-		}
-		for _, forbidden := range []string{"30s", "25s"} {
-			if strings.Contains(output, forbidden) {
-				t.Fatalf("unsafe shutdown/grace rejection exposed configured value %q: %s", forbidden, s.diagnostic(output))
-			}
-		}
+		h.assertUnsafeShutdownGraceRejected(t, developmentOverlay)
 	})
+}
+
+func (h *composeRuntimeHarness) assertSafeShutdownGrace(t *testing.T, developmentOverlay string) {
+	s := h.newScenario(t, []string{"docker-compose.server.yml"}, h.commonOverlay(false, ""), developmentOverlay)
+	s.env("PACKMON_SERVER_SHUTDOWN_TIMEOUT", "30s")
+	s.env("PACKMON_SERVER_STOP_GRACE_PERIOD", "35s")
+	s.down()
+	s.run(2*time.Minute, "up", "-d", "--no-deps", "packmon-server")
+
+	containerID := strings.TrimSpace(s.run(30*time.Second, "ps", "-q", "packmon-server"))
+	if containerID == "" {
+		t.Fatal("safe shutdown/grace pair did not create a running server container")
+	}
+	running := strings.TrimSpace(string(h.mustDockerOutput(t, 30*time.Second, "inspect", "--format", "{{.State.Running}}", containerID)))
+	if running != "true" {
+		t.Fatalf("safe shutdown/grace pair left server running = %q, want true", running)
+	}
+	stopTimeout := strings.TrimSpace(string(h.mustDockerOutput(t, 30*time.Second, "inspect", "--format", "{{.Config.StopTimeout}}", containerID)))
+	if stopTimeout != "35" {
+		t.Fatalf("container stop timeout = %q, want 35 seconds", stopTimeout)
+	}
+	containerEnv := string(h.mustDockerOutput(t, 30*time.Second, "inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", containerID))
+	for _, want := range []string{"PACKMON_SERVER_SHUTDOWN_TIMEOUT=30s", "PACKMON_SERVER_STOP_GRACE_PERIOD=35s"} {
+		if !strings.Contains(containerEnv, want+"\n") {
+			t.Fatalf("running server environment is missing %q", want)
+		}
+	}
+}
+
+func (h *composeRuntimeHarness) assertUnsafeShutdownGraceRejected(t *testing.T, developmentOverlay string) {
+	s := h.newScenario(t, []string{"docker-compose.server.yml"}, h.commonOverlay(false, ""), developmentOverlay)
+	s.env("PACKMON_SERVER_SHUTDOWN_TIMEOUT", "30s")
+	s.env("PACKMON_SERVER_STOP_GRACE_PERIOD", "25s")
+	s.down()
+
+	_, output, err := s.command(time.Minute, "run", "--rm", "--no-deps", "packmon-server")
+	if err == nil {
+		t.Fatal("unsafe shutdown/grace pair unexpectedly started the server")
+	}
+	const want = "PACKMON_SERVER_STOP_GRACE_PERIOD must be at least PACKMON_SERVER_SHUTDOWN_TIMEOUT plus 5s"
+	if !strings.Contains(output, want) {
+		t.Fatalf("unsafe shutdown/grace pair failed for the wrong reason: %v: %s", err, s.diagnostic(output))
+	}
+	for _, forbidden := range []string{"30s", "25s"} {
+		if strings.Contains(output, forbidden) {
+			t.Fatalf("unsafe shutdown/grace rejection exposed configured value %q: %s", forbidden, s.diagnostic(output))
+		}
+	}
 }
 
 func (h *composeRuntimeHarness) testConfiguredBackupEntrypointProbe(t *testing.T) {

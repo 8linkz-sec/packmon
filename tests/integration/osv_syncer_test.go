@@ -37,15 +37,7 @@ func TestOSVSyncerWritesVulnerabilitiesToPostgres(t *testing.T) {
 	}`)
 	archive := createOSVSyncerArchive(t, "GHSA-packmon-osv-syncer-test.json", entry)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/npm/all.zip" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		w.Header().Set("ETag", `"packmon-osv-syncer-test"`)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(archive)
-	}))
+	srv := httptest.NewServer(osvSyncerArchiveHandler(archive))
 	defer srv.Close()
 
 	var logs bytes.Buffer
@@ -96,6 +88,18 @@ func TestOSVSyncerWritesVulnerabilitiesToPostgres(t *testing.T) {
 	}
 	if status.EntriesSynced != 1 || status.EntriesTotal != 1 {
 		t.Fatalf("feed sync status counts = synced %d total %d, want 1/1", status.EntriesSynced, status.EntriesTotal)
+	}
+}
+
+func osvSyncerArchiveHandler(archive []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/npm/all.zip" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("ETag", `"packmon-osv-syncer-test"`)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(archive)
 	}
 }
 
