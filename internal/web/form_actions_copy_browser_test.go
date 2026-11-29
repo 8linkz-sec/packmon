@@ -39,7 +39,7 @@ func findCopyTestBrowser(t *testing.T) string {
 	t.Helper()
 	for _, env := range []string{"PACKMON_BROWSER_BIN", "CHROME_BIN", "EDGE_BIN"} {
 		if path := strings.TrimSpace(os.Getenv(env)); path != "" {
-			if _, err := os.Stat(path); err == nil {
+			if _, err := os.Stat(path); err == nil { // #nosec G703 -- browser test checks an explicitly configured local executable path.
 				return path
 			}
 			if found, err := exec.LookPath(path); err == nil {
@@ -56,7 +56,7 @@ func findCopyTestBrowser(t *testing.T) string {
 		}, candidates...)
 	}
 	for _, candidate := range candidates {
-		if _, err := os.Stat(candidate); err == nil {
+		if _, err := os.Stat(candidate); err == nil { // #nosec G703 -- browser test checks only local browser executable candidates.
 			return candidate
 		}
 		if found, err := exec.LookPath(candidate); err == nil {

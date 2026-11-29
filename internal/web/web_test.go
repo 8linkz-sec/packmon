@@ -128,17 +128,7 @@ func (m *mockStore) SearchPackages(_ context.Context, params PackageSearchParams
 		return nil, m.searchErr
 	}
 	if m.searchResults != nil {
-		results := append([]PackageSearchResult(nil), m.searchResults...)
-		if params.Offset > 0 {
-			if params.Offset >= len(results) {
-				return []PackageSearchResult{}, nil
-			}
-			results = results[params.Offset:]
-		}
-		if params.Limit > 0 && len(results) > params.Limit {
-			results = results[:params.Limit]
-		}
-		return results, nil
+		return limitedSearchResults(m.searchResults, params), nil
 	}
 	if params.Query == "" && params.Severity == "" && params.FindingType == "" {
 		return nil, nil
@@ -208,6 +198,20 @@ func (m *mockStore) SearchPackages(_ context.Context, params PackageSearchParams
 			Sources:            "osv,ghsa",
 		},
 	}, nil
+}
+
+func limitedSearchResults(source []PackageSearchResult, params PackageSearchParams) []PackageSearchResult {
+	results := append([]PackageSearchResult(nil), source...)
+	if params.Offset > 0 {
+		if params.Offset >= len(results) {
+			return []PackageSearchResult{}
+		}
+		results = results[params.Offset:]
+	}
+	if params.Limit > 0 && len(results) > params.Limit {
+		results = results[:params.Limit]
+	}
+	return results
 }
 
 func (m *mockStore) FindVulnerabilities(_ context.Context, _, _, _ string) ([]domain.Finding, error) {
@@ -1370,37 +1374,38 @@ func TestHandleSearchFindingOnlyCallsStoreAndRendersResults(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.finding, func(t *testing.T) {
-			store := &mockStore{}
-			handler := HandleSearch(store, testRenderer(), discardLogger())
-
-			req := httptest.NewRequest(http.MethodGet, "/search?finding="+tt.finding, nil)
-			rec := httptest.NewRecorder()
-
-			handler(rec, req)
-
-			if rec.Code != http.StatusOK {
-				t.Fatalf("Search (%s only) status = %d, want %d", tt.finding, rec.Code, http.StatusOK)
-			}
-			if store.searchCalls != 1 {
-				t.Fatalf("SearchPackages calls = %d, want 1 for finding-only search", store.searchCalls)
-			}
-			if store.lastSearch.Query != "" || store.lastSearch.Severity != "" || store.lastSearch.FindingType != tt.finding {
-				t.Fatalf("SearchPackages params = %+v, want empty query with finding %q", store.lastSearch, tt.finding)
-			}
-
-			body := rec.Body.String()
-			for _, want := range []string{`id="search-status"`, `aria-live="off"`, `1 package search result`, tt.wantResult, tt.wantSummary, tt.wantDetails} {
-				if !strings.Contains(body, want) {
-					t.Fatalf("Search response missing finding-only result marker %q:\n%s", want, body)
-				}
-			}
-			if strings.Contains(body, `role="status" aria-live="polite"`) {
-				t.Fatalf("Search response should not announce finding-only result counts during live search:\n%s", body)
-			}
-			if strings.Contains(body, "Enter at least 2 characters") {
-				t.Fatalf("Search response rendered finding-only admission block:\n%s", body)
-			}
+			assertFindingOnlySearch(t, tt.finding, tt.wantResult, tt.wantSummary, tt.wantDetails)
 		})
+	}
+}
+
+func assertFindingOnlySearch(t *testing.T, finding, wantResult, wantSummary, wantDetails string) {
+	t.Helper()
+	store := &mockStore{}
+	handler := HandleSearch(store, testRenderer(), discardLogger())
+	req := httptest.NewRequest(http.MethodGet, "/search?finding="+finding, nil)
+	rec := httptest.NewRecorder()
+	handler(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Search (%s only) status = %d, want %d", finding, rec.Code, http.StatusOK)
+	}
+	if store.searchCalls != 1 {
+		t.Fatalf("SearchPackages calls = %d, want 1 for finding-only search", store.searchCalls)
+	}
+	if store.lastSearch.Query != "" || store.lastSearch.Severity != "" || store.lastSearch.FindingType != finding {
+		t.Fatalf("SearchPackages params = %+v, want empty query with finding %q", store.lastSearch, finding)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{`id="search-status"`, `aria-live="off"`, `1 package search result`, wantResult, wantSummary, wantDetails} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("Search response missing finding-only result marker %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, `role="status" aria-live="polite"`) {
+		t.Fatalf("Search response should not announce finding-only result counts during live search:\n%s", body)
+	}
+	if strings.Contains(body, "Enter at least 2 characters") {
+		t.Fatalf("Search response rendered finding-only admission block:\n%s", body)
 	}
 }
 
@@ -2898,16 +2903,12 @@ func TestHandleScansPaginatesRecentScans(t *testing.T) {
 	if store.lastScansLimit != recentScansPageSize+1 || store.lastScansOffset != 0 {
 		t.Fatalf("first scans page requested limit/offset = %d/%d, want %d/0", store.lastScansLimit, store.lastScansOffset, recentScansPageSize+1)
 	}
-	for _, want := range []string{
+	assertScansPageContains(t, body, "first", []string{
 		`aria-label="Recent scans pages"`,
 		`href="/scans?offset=50"`,
 		"Older scans",
 		"scan-49",
-	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("first scans page missing %q:\n%s", want, body)
-		}
-	}
+	})
 	if strings.Contains(body, "scan-50") || strings.Contains(body, "Newer scans") {
 		t.Fatalf("first scans page rendered outside-page row or unexpected previous link:\n%s", body)
 	}
@@ -2923,17 +2924,22 @@ func TestHandleScansPaginatesRecentScans(t *testing.T) {
 	if store.lastScansLimit != recentScansPageSize+1 || store.lastScansOffset != recentScansPageSize {
 		t.Fatalf("second scans page requested limit/offset = %d/%d, want %d/%d", store.lastScansLimit, store.lastScansOffset, recentScansPageSize+1, recentScansPageSize)
 	}
-	for _, want := range []string{
+	assertScansPageContains(t, body, "second", []string{
 		`href="/scans"`,
 		"Newer scans",
 		"scan-50",
-	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("second scans page missing %q:\n%s", want, body)
-		}
-	}
+	})
 	if strings.Contains(body, "Older scans") || strings.Contains(body, "scan-49") {
 		t.Fatalf("second scans page rendered unexpected older link or previous-page row:\n%s", body)
+	}
+}
+
+func assertScansPageContains(t *testing.T, body, page string, markers []string) {
+	t.Helper()
+	for _, want := range markers {
+		if !strings.Contains(body, want) {
+			t.Fatalf("%s scans page missing %q:\n%s", page, want, body)
+		}
 	}
 }
 
