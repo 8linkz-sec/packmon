@@ -3999,6 +3999,13 @@ func TestListAllHTMLSurfacesUpdatesWithoutSecurityFindings(t *testing.T) {
 }
 
 func TestListAllHelperBranches(t *testing.T) {
+	assertListAllDockerHelperBranches(t)
+	assertListAllFindingHelperBranches(t)
+	assertListAllHTMLWriteFailure(t)
+}
+
+func assertListAllDockerHelperBranches(t *testing.T) {
+	t.Helper()
 	if !listAllAllowsDocker(nil) {
 		t.Fatal("empty ecosystem filter should allow docker")
 	}
@@ -4036,7 +4043,10 @@ func TestListAllHelperBranches(t *testing.T) {
 	if got := shortDigest("not-a-digest"); got != "not-a-digest" {
 		t.Fatalf("shortDigest(non digest) = %q", got)
 	}
+}
 
+func assertListAllFindingHelperBranches(t *testing.T) {
+	t.Helper()
 	summary := listAllScopeSummaries(listAllPackageReport{Rows: []listAllRow{
 		{Scope: "custom"},
 		{Scope: "runtime"},
@@ -4073,7 +4083,10 @@ func TestListAllHelperBranches(t *testing.T) {
 	if domain.FindingBlocks(domain.Finding{Type: domain.FindingTypeVulnerability, Severity: domain.SeverityCritical}, domain.SeverityNone) {
 		t.Fatal("vulnerability should not block when fail-on NONE")
 	}
+}
 
+func assertListAllHTMLWriteFailure(t *testing.T) {
+	t.Helper()
 	parentFile := filepath.Join(t.TempDir(), "not-a-dir")
 	if err := os.WriteFile(parentFile, []byte("x"), 0o600); err != nil {
 		t.Fatalf("write parent file: %v", err)
@@ -4086,7 +4099,13 @@ func TestListAllHelperBranches(t *testing.T) {
 
 func TestListAllFindingLabelsAndWarnings(t *testing.T) {
 	t.Parallel()
+	assertListAllRiskTypeLabels(t)
+	assertListAllFindingLabels(t)
+	assertListAllWarningLabels(t)
+}
 
+func assertListAllRiskTypeLabels(t *testing.T) {
+	t.Helper()
 	for _, tt := range []struct {
 		name string
 		raw  string
@@ -4103,7 +4122,10 @@ func TestListAllFindingLabelsAndWarnings(t *testing.T) {
 			}
 		})
 	}
+}
 
+func assertListAllFindingLabels(t *testing.T) {
+	t.Helper()
 	for _, tt := range []struct {
 		f    domain.Finding
 		want string
@@ -4139,7 +4161,10 @@ func TestListAllFindingLabelsAndWarnings(t *testing.T) {
 	if got := listAllFindingTitle(domain.Finding{Title: "original"}); got != "original" {
 		t.Fatalf("listAllFindingTitle(default) = %q", got)
 	}
+}
 
+func assertListAllWarningLabels(t *testing.T) {
+	t.Helper()
 	staleDays := 9
 	warnings := listAllHTMLWarnings(&domain.ScanResult{
 		Mode:        "local",

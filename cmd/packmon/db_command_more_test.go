@@ -993,7 +993,11 @@ func TestResolveDBSyncSettingsAppliesFlagEnvConfigPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveDBSyncSettings() error = %v", err)
 	}
+	assertFlagDBSyncSettings(t, settings)
+}
 
+func assertFlagDBSyncSettings(t *testing.T, settings dbSyncSettings) {
+	t.Helper()
 	if settings.serverURL != "https://flag.example" {
 		t.Fatalf("serverURL = %q, want flag value", settings.serverURL)
 	}

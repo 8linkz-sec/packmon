@@ -93,21 +93,7 @@ func (w *localDBRecordingWriter) Write(data []byte) (int, error) {
 }
 
 func TestExportLocalDBPropagatesInitialAndFinalFailures(t *testing.T) {
-	t.Run("load failure before stream", func(t *testing.T) {
-		store, _ := newTestSQLiteStore(t, t.TempDir())
-		if err := store.Close(); err != nil {
-			t.Fatalf("close store: %v", err)
-		}
-		writer := &localDBRecordingWriter{}
-
-		err := exportLocalDB(context.Background(), store, writer)
-		if err == nil || !strings.Contains(err.Error(), "read local database counts") {
-			t.Fatalf("exportLocalDB() error = %v, want pre-stream counts failure", err)
-		}
-		if writer.calls != 0 || writer.buffer.Len() != 0 {
-			t.Fatalf("writer received %d calls and %q, want no stream output", writer.calls, writer.buffer.String())
-		}
-	})
+	t.Run("load failure before stream", assertLocalDBExportLoadFailure)
 
 	for _, tt := range []struct {
 		name     string
@@ -136,17 +122,39 @@ func TestExportLocalDBPropagatesInitialAndFinalFailures(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			store, _ := newTestSQLiteStore(t, t.TempDir())
-			writeErr := errors.New("sentinel export write failure")
-			writer := &localDBFragmentFailWriter{fragment: []byte(tt.fragment), err: writeErr}
-
-			err := exportLocalDB(context.Background(), store, writer)
-			if !errors.Is(err, writeErr) || !strings.Contains(err.Error(), "encode local database export") {
-				t.Fatalf("exportLocalDB() error = %v, want wrapped sentinel write failure", err)
-			}
-			tt.assert(t, writer)
+			assertLocalDBExportFragmentFailure(t, tt.fragment, tt.assert)
 		})
 	}
+}
+
+func assertLocalDBExportLoadFailure(t *testing.T) {
+	t.Helper()
+	store, _ := newTestSQLiteStore(t, t.TempDir())
+	if err := store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	writer := &localDBRecordingWriter{}
+
+	err := exportLocalDB(context.Background(), store, writer)
+	if err == nil || !strings.Contains(err.Error(), "read local database counts") {
+		t.Fatalf("exportLocalDB() error = %v, want pre-stream counts failure", err)
+	}
+	if writer.calls != 0 || writer.buffer.Len() != 0 {
+		t.Fatalf("writer received %d calls and %q, want no stream output", writer.calls, writer.buffer.String())
+	}
+}
+
+func assertLocalDBExportFragmentFailure(t *testing.T, fragment string, assert func(*testing.T, *localDBFragmentFailWriter)) {
+	t.Helper()
+	store, _ := newTestSQLiteStore(t, t.TempDir())
+	writeErr := errors.New("sentinel export write failure")
+	writer := &localDBFragmentFailWriter{fragment: []byte(fragment), err: writeErr}
+
+	err := exportLocalDB(context.Background(), store, writer)
+	if !errors.Is(err, writeErr) || !strings.Contains(err.Error(), "encode local database export") {
+		t.Fatalf("exportLocalDB() error = %v, want wrapped sentinel write failure", err)
+	}
+	assert(t, writer)
 }
 
 type localDBWriteRecorder struct {

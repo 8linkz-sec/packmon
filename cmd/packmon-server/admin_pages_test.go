@@ -1475,65 +1475,68 @@ func TestAdminQueueActiveFilterExposesCurrentState(t *testing.T) {
 }
 
 func TestAdminAuditAndQueuePaginationUseNavigationLandmarks(t *testing.T) {
-	t.Run("audit", func(t *testing.T) {
-		store := newNoopStore()
-		for i := 1; i <= 105; i++ {
-			action := fmt.Sprintf("audit_%03d", i)
-			if err := store.InsertAdminAuditLog(context.Background(), &db.AdminAuditEntry{Action: action}); err != nil {
-				t.Fatalf("InsertAdminAuditLog(%s) error = %v", action, err)
-			}
-		}
-		handler, sm := newAdminTestHandler(t, store, testAdminConfig())
-		req := newAuthenticatedAdminRequest(t, sm, http.MethodGet, "/admin/audit")
-		rec := httptest.NewRecorder()
+	t.Run("audit", assertAdminAuditPaginationNavigation)
+	t.Run("queue", assertAdminQueuePaginationNavigation)
+}
 
-		handler.HandleAdminAudit(rec, req)
+func assertAdminAuditPaginationNavigation(t *testing.T) {
+	store := newNoopStore()
+	for i := 1; i <= 105; i++ {
+		action := fmt.Sprintf("audit_%03d", i)
+		if err := store.InsertAdminAuditLog(context.Background(), &db.AdminAuditEntry{Action: action}); err != nil {
+			t.Fatalf("InsertAdminAuditLog(%s) error = %v", action, err)
+		}
+	}
+	handler, sm := newAdminTestHandler(t, store, testAdminConfig())
+	req := newAuthenticatedAdminRequest(t, sm, http.MethodGet, "/admin/audit")
+	rec := httptest.NewRecorder()
 
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET /admin/audit status = %d, want 200; body=%s", rec.Code, rec.Body.String())
-		}
-		body := rec.Body.String()
-		wantNav := `<nav class="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-xs text-muted border-b border-border" aria-label="Audit log pages">`
-		if !strings.Contains(body, wantNav) {
-			t.Fatalf("GET /admin/audit body missing pagination landmark fragment %q\nbody=%s", wantNav, body)
-		}
-		auditOlderLink := regexp.MustCompile(`(?s)<a\b[^>]*href="/admin/audit\?offset=100"[^>]*class="[^"]*\binline-flex min-h-8\b`)
-		if !auditOlderLink.MatchString(body) {
-			t.Fatalf("GET /admin/audit body missing older-page link\nbody=%s", body)
-		}
-	})
+	handler.HandleAdminAudit(rec, req)
 
-	t.Run("queue", func(t *testing.T) {
-		store := newNoopStore()
-		for i := 1; i <= 55; i++ {
-			if _, _, err := store.EnqueueRefresh(context.Background(), &db.RefreshJob{
-				Ecosystem: "npm",
-				Name:      fmt.Sprintf("pkg-%03d", i),
-				Source:    "socket",
-				Status:    db.RefreshStatusPending,
-			}); err != nil {
-				t.Fatalf("EnqueueRefresh(%d) error = %v", i, err)
-			}
-		}
-		handler, sm := newAdminTestHandler(t, store, testAdminConfig())
-		req := newAuthenticatedAdminRequest(t, sm, http.MethodGet, "/admin/queue?status=pending")
-		rec := httptest.NewRecorder()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/audit status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	wantNav := `<nav class="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-xs text-muted border-b border-border" aria-label="Audit log pages">`
+	if !strings.Contains(body, wantNav) {
+		t.Fatalf("GET /admin/audit body missing pagination landmark fragment %q\nbody=%s", wantNav, body)
+	}
+	auditOlderLink := regexp.MustCompile(`(?s)<a\b[^>]*href="/admin/audit\?offset=100"[^>]*class="[^"]*\binline-flex min-h-8\b`)
+	if !auditOlderLink.MatchString(body) {
+		t.Fatalf("GET /admin/audit body missing older-page link\nbody=%s", body)
+	}
+}
 
-		handler.HandleAdminQueue(rec, req)
+func assertAdminQueuePaginationNavigation(t *testing.T) {
+	store := newNoopStore()
+	for i := 1; i <= 55; i++ {
+		if _, _, err := store.EnqueueRefresh(context.Background(), &db.RefreshJob{
+			Ecosystem: "npm",
+			Name:      fmt.Sprintf("pkg-%03d", i),
+			Source:    "socket",
+			Status:    db.RefreshStatusPending,
+		}); err != nil {
+			t.Fatalf("EnqueueRefresh(%d) error = %v", i, err)
+		}
+	}
+	handler, sm := newAdminTestHandler(t, store, testAdminConfig())
+	req := newAuthenticatedAdminRequest(t, sm, http.MethodGet, "/admin/queue?status=pending")
+	rec := httptest.NewRecorder()
 
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET /admin/queue?status=pending status = %d, want 200; body=%s", rec.Code, rec.Body.String())
-		}
-		body := rec.Body.String()
-		wantNav := `<nav class="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-xs text-muted border-b border-border" aria-label="Queue job pages">`
-		if !strings.Contains(body, wantNav) {
-			t.Fatalf("GET /admin/queue?status=pending body missing pagination landmark fragment %q\nbody=%s", wantNav, body)
-		}
-		queueOlderLink := regexp.MustCompile(`(?s)<a\b[^>]*href="/admin/queue\?status=pending&amp;offset=50"[^>]*class="[^"]*\binline-flex min-h-8\b`)
-		if !queueOlderLink.MatchString(body) {
-			t.Fatalf("GET /admin/queue?status=pending body missing older-page link\nbody=%s", body)
-		}
-	})
+	handler.HandleAdminQueue(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/queue?status=pending status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	wantNav := `<nav class="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-xs text-muted border-b border-border" aria-label="Queue job pages">`
+	if !strings.Contains(body, wantNav) {
+		t.Fatalf("GET /admin/queue?status=pending body missing pagination landmark fragment %q\nbody=%s", wantNav, body)
+	}
+	queueOlderLink := regexp.MustCompile(`(?s)<a\b[^>]*href="/admin/queue\?status=pending&amp;offset=50"[^>]*class="[^"]*\binline-flex min-h-8\b`)
+	if !queueOlderLink.MatchString(body) {
+		t.Fatalf("GET /admin/queue?status=pending body missing older-page link\nbody=%s", body)
+	}
 }
 
 func TestAdminOperationalDiagnosticsExposeFullTextWithoutTitleOnly(t *testing.T) {
@@ -1593,23 +1596,27 @@ func TestAdminOperationalDiagnosticsExposeFullTextWithoutTitleOnly(t *testing.T)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("GET %s status = %d, want 200; body=%s", tc.target, rec.Code, rec.Body.String())
 			}
-			body := rec.Body.String()
-			for _, want := range []string{
-				`<details`,
-				`<summary`,
-				`<pre`,
-				`inline-flex min-h-11 cursor-pointer items-center rounded px-2 py-1`,
-				tc.disclosure,
-				tc.fullText,
-			} {
-				if !strings.Contains(body, want) {
-					t.Fatalf("GET %s missing accessible diagnostic fragment %q\nbody=%s", tc.target, want, body)
-				}
-			}
-			if strings.Contains(body, tc.forbiddenTip) {
-				t.Fatalf("GET %s exposes diagnostic through title-only tooltip\nbody=%s", tc.target, body)
-			}
+			assertAdminDiagnosticPage(t, rec.Body.String(), tc.target, tc.fullText, tc.disclosure, tc.forbiddenTip)
 		})
+	}
+}
+
+func assertAdminDiagnosticPage(t *testing.T, body, target, fullText, disclosure, forbiddenTip string) {
+	t.Helper()
+	for _, want := range []string{
+		`<details`,
+		`<summary`,
+		`<pre`,
+		`inline-flex min-h-11 cursor-pointer items-center rounded px-2 py-1`,
+		disclosure,
+		fullText,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("GET %s missing accessible diagnostic fragment %q\nbody=%s", target, want, body)
+		}
+	}
+	if strings.Contains(body, forbiddenTip) {
+		t.Fatalf("GET %s exposes diagnostic through title-only tooltip\nbody=%s", target, body)
 	}
 }
 
@@ -1790,61 +1797,64 @@ func TestAdminQueueStatsCardsLinkToStatusFiltersAndUseEvenGrid(t *testing.T) {
 }
 
 func TestAdminQueueEmptyStatesExplainFilterAndOffsetRecovery(t *testing.T) {
-	t.Run("status filter empty", func(t *testing.T) {
-		store := newNoopStore()
-		handler, sm := newAdminTestHandler(t, store, testAdminConfig())
-		req := newAuthenticatedAdminRequest(t, sm, http.MethodGet, "/admin/queue?status=paused")
-		rec := httptest.NewRecorder()
+	t.Run("status filter empty", assertAdminQueueEmptyFilterState)
+	t.Run("out of range offset", assertAdminQueueEmptyOffsetState)
+}
 
-		handler.HandleAdminQueue(rec, req)
+func assertAdminQueueEmptyFilterState(t *testing.T) {
+	store := newNoopStore()
+	handler, sm := newAdminTestHandler(t, store, testAdminConfig())
+	req := newAuthenticatedAdminRequest(t, sm, http.MethodGet, "/admin/queue?status=paused")
+	rec := httptest.NewRecorder()
 
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET /admin/queue?status=paused status = %d, want 200; body=%s", rec.Code, rec.Body.String())
-		}
-		body := rec.Body.String()
-		for _, want := range []string{
-			`No Paused queue jobs match this filter.`,
-			`href="/admin/queue"`,
-			`View all queue jobs`,
-		} {
-			if !strings.Contains(body, want) {
-				t.Fatalf("filtered empty queue body missing %q\nbody=%s", want, body)
-			}
-		}
-	})
+	handler.HandleAdminQueue(rec, req)
 
-	t.Run("out of range offset", func(t *testing.T) {
-		store := newNoopStore()
-		if _, _, err := store.EnqueueRefresh(context.Background(), &db.RefreshJob{
-			Ecosystem: "npm",
-			Name:      "left-pad",
-			Source:    "socket",
-			Status:    db.RefreshStatusPending,
-		}); err != nil {
-			t.Fatalf("EnqueueRefresh() error = %v", err)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/queue?status=paused status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`No Paused queue jobs match this filter.`,
+		`href="/admin/queue"`,
+		`View all queue jobs`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("filtered empty queue body missing %q\nbody=%s", want, body)
 		}
-		handler, sm := newAdminTestHandler(t, store, testAdminConfig())
-		req := newAuthenticatedAdminRequest(t, sm, http.MethodGet, "/admin/queue?status=pending&offset=50")
-		rec := httptest.NewRecorder()
+	}
+}
 
-		handler.HandleAdminQueue(rec, req)
+func assertAdminQueueEmptyOffsetState(t *testing.T) {
+	store := newNoopStore()
+	if _, _, err := store.EnqueueRefresh(context.Background(), &db.RefreshJob{
+		Ecosystem: "npm",
+		Name:      "left-pad",
+		Source:    "socket",
+		Status:    db.RefreshStatusPending,
+	}); err != nil {
+		t.Fatalf("EnqueueRefresh() error = %v", err)
+	}
+	handler, sm := newAdminTestHandler(t, store, testAdminConfig())
+	req := newAuthenticatedAdminRequest(t, sm, http.MethodGet, "/admin/queue?status=pending&offset=50")
+	rec := httptest.NewRecorder()
 
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET /admin/queue?status=pending&offset=50 status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	handler.HandleAdminQueue(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/queue?status=pending&offset=50 status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`No queue jobs on this page.`,
+		`href="/admin/queue?status=pending"`,
+		`Back to first page`,
+		`href="/admin/queue"`,
+		`View all queue jobs`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("offset empty queue body missing %q\nbody=%s", want, body)
 		}
-		body := rec.Body.String()
-		for _, want := range []string{
-			`No queue jobs on this page.`,
-			`href="/admin/queue?status=pending"`,
-			`Back to first page`,
-			`href="/admin/queue"`,
-			`View all queue jobs`,
-		} {
-			if !strings.Contains(body, want) {
-				t.Fatalf("offset empty queue body missing %q\nbody=%s", want, body)
-			}
-		}
-	})
+	}
 }
 
 func TestAdminQueueDestructiveSummariesExposePersistentStateStyling(t *testing.T) {
@@ -1873,22 +1883,27 @@ func TestAdminQueueDestructiveSummariesExposePersistentStateStyling(t *testing.T
 		"Clear pending queue jobs",
 		"Clear paused queue jobs",
 	} {
-		for _, summary := range summariesWithAriaLabel(body, label) {
-			for _, want := range []string{
-				`data-admin-expand-affordance`,
-				`shadow-sm`,
-				`active:bg-danger`,
-				`pm-focus-ring`,
-				`pm-focus-ring-danger`,
-			} {
-				if !strings.Contains(summary, want) {
-					t.Fatalf("summary %q missing %q\nsummary=%s\nbody=%s", label, want, summary, body)
-				}
+		assertQueueDestructiveSummaryStyles(t, body, label)
+	}
+}
+
+func assertQueueDestructiveSummaryStyles(t *testing.T, body, label string) {
+	t.Helper()
+	for _, summary := range summariesWithAriaLabel(body, label) {
+		for _, want := range []string{
+			`data-admin-expand-affordance`,
+			`shadow-sm`,
+			`active:bg-danger`,
+			`pm-focus-ring`,
+			`pm-focus-ring-danger`,
+		} {
+			if !strings.Contains(summary, want) {
+				t.Fatalf("summary %q missing %q\nsummary=%s\nbody=%s", label, want, summary, body)
 			}
 		}
-		if len(summariesWithAriaLabel(body, label)) == 0 {
-			t.Fatalf("body missing summary with aria-label %q\nbody=%s", label, body)
-		}
+	}
+	if len(summariesWithAriaLabel(body, label)) == 0 {
+		t.Fatalf("body missing summary with aria-label %q\nbody=%s", label, body)
 	}
 }
 
@@ -2749,29 +2764,34 @@ func TestAdminAdvisoriesDeleteUsesConfirmationAndSubmitLock(t *testing.T) {
 		t.Fatalf("GET /admin/advisories rendered %d delete forms, want mobile and desktop forms\nbody=%s", len(forms), body)
 	}
 	for _, form := range forms {
-		for _, want := range []string{
-			`data-submit-lock`,
-			`data-submit-lock-label="Deleting advisory"`,
-			`<input type="hidden" name="id" value="manual:vuln">`,
-			`required`,
-			`autocomplete="off"`,
-			`data-submit-lock-button`,
-			`Confirm delete`,
-		} {
-			if !strings.Contains(form, want) {
-				t.Fatalf("GET /admin/advisories delete form missing %q\nform=%s", want, form)
-			}
+		assertAdminAdvisoryDeleteForm(t, form)
+	}
+}
+
+func assertAdminAdvisoryDeleteForm(t *testing.T, form string) {
+	t.Helper()
+	for _, want := range []string{
+		`data-submit-lock`,
+		`data-submit-lock-label="Deleting advisory"`,
+		`<input type="hidden" name="id" value="manual:vuln">`,
+		`required`,
+		`autocomplete="off"`,
+		`data-submit-lock-button`,
+		`Confirm delete`,
+	} {
+		if !strings.Contains(form, want) {
+			t.Fatalf("GET /admin/advisories delete form missing %q\nform=%s", want, form)
 		}
-		if !regexp.MustCompile(`(?s)<input\b[^>]*type="text"[^>]*name="confirm_id"`).MatchString(form) {
-			t.Fatalf("GET /admin/advisories delete form missing text confirmation input\nform=%s", form)
-		}
-		for _, notWant := range []string{
-			`<input type="hidden" name="confirm_id"`,
-			`name="confirm_id" value="manual:vuln"`,
-		} {
-			if strings.Contains(form, notWant) {
-				t.Fatalf("GET /admin/advisories delete form still auto-fills confirmation %q\nform=%s", notWant, form)
-			}
+	}
+	if !regexp.MustCompile(`(?s)<input\b[^>]*type="text"[^>]*name="confirm_id"`).MatchString(form) {
+		t.Fatalf("GET /admin/advisories delete form missing text confirmation input\nform=%s", form)
+	}
+	for _, notWant := range []string{
+		`<input type="hidden" name="confirm_id"`,
+		`name="confirm_id" value="manual:vuln"`,
+	} {
+		if strings.Contains(form, notWant) {
+			t.Fatalf("GET /admin/advisories delete form still auto-fills confirmation %q\nform=%s", notWant, form)
 		}
 	}
 }

@@ -87,6 +87,12 @@ func TestBuildListAllReportRendersUnpinnedChocolateyRows(t *testing.T) {
 	for _, row := range report.Rows {
 		rows[row.Name] = row
 	}
+	assertChocolateyListAllReportRows(t, rows, report)
+	assertChocolateyListAllReportHTML(t, rows, report)
+}
+
+func assertChocolateyListAllReportRows(t *testing.T, rows map[string]listAllRow, report listAllPackageReport) {
+	t.Helper()
 	if row := rows["7zip.vm"]; row.Installed != "-" || row.Latest != "2.0.0" || row.Update != "unpinned" || row.Flags != "unpinned" {
 		t.Fatalf("unpinned row = %+v, want installed '-', latest 2.0.0, update 'unpinned'", row)
 	}
@@ -105,6 +111,10 @@ func TestBuildListAllReportRendersUnpinnedChocolateyRows(t *testing.T) {
 	if report.Unknown != 1 {
 		t.Fatalf("Unknown = %d, want 1 (only the row whose feed lookup failed)", report.Unknown)
 	}
+}
+
+func assertChocolateyListAllReportHTML(t *testing.T, rows map[string]listAllRow, report listAllPackageReport) {
+	t.Helper()
 	if got := listAllHTMLPackageStatus(rows["7zip.vm"], nil); got != "Unpinned" {
 		t.Fatalf("HTML status for unpinned row with known latest = %q, want Unpinned", got)
 	}

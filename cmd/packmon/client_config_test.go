@@ -334,6 +334,13 @@ repos:
 	if err != nil {
 		t.Fatalf("load config: %v", err)
 	}
+	assertTrustedAutoProjectTopLevel(t, cfg, trustedDB)
+	assertTrustedAutoProjectRegistries(t, cfg)
+	assertTrustedAutoProjectRepo(t, cfg)
+}
+
+func assertTrustedAutoProjectTopLevel(t *testing.T, cfg *cliConfig, trustedDB string) {
+	t.Helper()
 	if cfg.Server != "https://trusted.example" || cfg.APIKeyEnv != "PACKMON_TRUSTED_KEY" || cfg.APIKey != "trusted-inline" {
 		t.Fatalf("trusted credential routing was overwritten: %+v", cfg)
 	}
@@ -349,6 +356,10 @@ repos:
 	if cfg.Output.Format != "json" || cfg.Output.File != "trusted-result.json" {
 		t.Fatalf("trusted output config was overwritten: %+v", cfg.Output)
 	}
+}
+
+func assertTrustedAutoProjectRegistries(t *testing.T, cfg *cliConfig) {
+	t.Helper()
 	if cfg.Registries.NPMRegistryBaseURL != "https://npm-trusted.example/registry" ||
 		cfg.Registries.PyPIAPIBaseURL != "https://pypi-trusted.example/pypi" ||
 		cfg.Registries.RubyGemsAPIBaseURL != "https://rubygems-trusted.example/api/v1/gems" ||
@@ -366,6 +377,10 @@ repos:
 		cfg.Registries.NuGetV3BaseURL != "https://nuget-trusted.example/v3-flatcontainer" {
 		t.Fatalf("trusted registry mirror config was overwritten: %+v", cfg.Registries)
 	}
+}
+
+func assertTrustedAutoProjectRepo(t *testing.T, cfg *cliConfig) {
+	t.Helper()
 	if cfg.SendRepoMetadata == nil || *cfg.SendRepoMetadata {
 		t.Fatalf("trusted repo-metadata privacy opt-out was overwritten: %+v", cfg.SendRepoMetadata)
 	}
@@ -444,6 +459,13 @@ repos:
 	if err != nil {
 		t.Fatalf("load config: %v", err)
 	}
+	assertUntrustedAutoProjectTopLevel(t, cfg)
+	assertUntrustedAutoProjectRegistries(t, cfg)
+	assertUntrustedAutoProjectRepo(t, cfg)
+}
+
+func assertUntrustedAutoProjectTopLevel(t *testing.T, cfg *cliConfig) {
+	t.Helper()
 	if cfg.Server != "" || cfg.APIKeyEnv != "" || cfg.APIKey != "" || cfg.CACert != "" || cfg.InsecureAllowHTTP != nil {
 		t.Fatalf("auto project sensitive top-level fields were trusted: %+v", cfg)
 	}
@@ -456,6 +478,10 @@ repos:
 	if cfg.Output.Format != "" || cfg.Output.File != "" {
 		t.Fatalf("auto project output config was trusted: %+v", cfg.Output)
 	}
+}
+
+func assertUntrustedAutoProjectRegistries(t *testing.T, cfg *cliConfig) {
+	t.Helper()
 	if cfg.Registries.NPMRegistryBaseURL != "" || cfg.Registries.PyPIAPIBaseURL != "" ||
 		cfg.Registries.RubyGemsAPIBaseURL != "" || cfg.Registries.CargoRegistryAPIBaseURL != "" ||
 		cfg.Registries.CocoaPodsTrunkAPIBaseURL != "" || cfg.Registries.ComposerRepositoryBaseURL != "" ||
@@ -467,6 +493,10 @@ repos:
 		cfg.Registries.NuGetV3BaseURL != "" {
 		t.Fatalf("auto project registry mirror config was trusted: %+v", cfg.Registries)
 	}
+}
+
+func assertUntrustedAutoProjectRepo(t *testing.T, cfg *cliConfig) {
+	t.Helper()
 	if cfg.SendRepoMetadata == nil || *cfg.SendRepoMetadata {
 		t.Fatalf("auto project send_repo_metadata=false should be preserved: %+v", cfg.SendRepoMetadata)
 	}
