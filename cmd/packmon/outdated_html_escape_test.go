@@ -56,13 +56,24 @@ func TestOutdatedHTMLEscapesHostilePackageMetadata(t *testing.T) {
 		t.Fatalf("read outdated HTML: %v", err)
 	}
 	doc := parseF040HTMLDocument(t, data)
+	assertOutdatedEscapedValues(t, doc, values)
+	assertOutdatedAllowedElements(t, doc)
+	assertOutdatedSafeAttributes(t, doc)
+	assertNoPrivateOutdatedPaths(t, data, privateParent, target, lockAbsolute)
+}
+
+func assertOutdatedEscapedValues(t *testing.T, doc *htmlnode.Node, values map[string]string) {
+	t.Helper()
 	visible := f040NodeText(doc)
 	for field, value := range values {
 		if !strings.Contains(visible, value) {
 			t.Errorf("decoded visible HTML missing hostile %s value %q", field, value)
 		}
 	}
+}
 
+func assertOutdatedAllowedElements(t *testing.T, doc *htmlnode.Node) {
+	t.Helper()
 	wantElementCounts := map[string]int{"script": 1, "details": 1, "summary": 1}
 	for name, want := range wantElementCounts {
 		if got := len(f040ElementsByName(doc, name)); got != want {
@@ -83,6 +94,10 @@ func TestOutdatedHTMLEscapesHostilePackageMetadata(t *testing.T) {
 			t.Errorf("generated HTML contains %d attacker-created <%s> element(s)", got, forbidden)
 		}
 	}
+}
+
+func assertOutdatedSafeAttributes(t *testing.T, doc *htmlnode.Node) {
+	t.Helper()
 	for _, node := range f040AllElements(doc) {
 		for _, attr := range node.Attr {
 			name := strings.ToLower(attr.Key)
@@ -94,7 +109,10 @@ func TestOutdatedHTMLEscapesHostilePackageMetadata(t *testing.T) {
 			}
 		}
 	}
+}
 
+func assertNoPrivateOutdatedPaths(t *testing.T, data []byte, privateParent, target, lockAbsolute string) {
+	t.Helper()
 	out := string(data)
 	for _, private := range []string{
 		privateParent,

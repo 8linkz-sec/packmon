@@ -319,65 +319,80 @@ func TestResolveScanSettingsAppliesLatestRegistryMirrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve scan settings: %v", err)
 	}
-	if got := settings.LatestRegistry.NPMRegistryBaseURL; got != "https://npm-env.example/registry" {
+	assertLatestRegistryMirrorURLs(t, settings.LatestRegistry)
+	assertLatestRegistryMirrorOtherURLs(t, settings.LatestRegistry)
+	assertLatestRegistryMirrorConfigured(t, settings.LatestRegistry)
+}
+
+func assertLatestRegistryMirrorURLs(t *testing.T, registry latestRegistryConfig) {
+	t.Helper()
+	if got := registry.NPMRegistryBaseURL; got != "https://npm-env.example/registry" {
 		t.Fatalf("NPMRegistryBaseURL = %q, want env mirror", got)
 	}
-	if got := settings.LatestRegistry.PyPIAPIBaseURL; got != "https://pypi-env.example/pypi" {
+	if got := registry.PyPIAPIBaseURL; got != "https://pypi-env.example/pypi" {
 		t.Fatalf("PyPIAPIBaseURL = %q, want env mirror", got)
 	}
-	if got := settings.LatestRegistry.RubyGemsAPIBaseURL; got != "https://rubygems-env.example/api/v1/gems" {
+	if got := registry.RubyGemsAPIBaseURL; got != "https://rubygems-env.example/api/v1/gems" {
 		t.Fatalf("RubyGemsAPIBaseURL = %q, want env mirror", got)
 	}
-	if got := settings.LatestRegistry.CargoRegistryAPIBaseURL; got != "https://cargo-env.example/api/v1/crates" {
+	if got := registry.CargoRegistryAPIBaseURL; got != "https://cargo-env.example/api/v1/crates" {
 		t.Fatalf("CargoRegistryAPIBaseURL = %q, want env mirror", got)
 	}
-	if got := settings.LatestRegistry.CocoaPodsTrunkAPIBaseURL; got != "https://cocoapods-env.example/api/v1/pods" {
+	if got := registry.CocoaPodsTrunkAPIBaseURL; got != "https://cocoapods-env.example/api/v1/pods" {
 		t.Fatalf("CocoaPodsTrunkAPIBaseURL = %q, want env mirror", got)
 	}
-	if got := settings.LatestRegistry.ComposerRepositoryBaseURL; got != "https://composer-env.example/p2" {
+	if got := registry.ComposerRepositoryBaseURL; got != "https://composer-env.example/p2" {
 		t.Fatalf("ComposerRepositoryBaseURL = %q, want env mirror", got)
 	}
-	if got := settings.LatestRegistry.GoModuleProxyURL; got != "https://go-env.example" {
+	if got := registry.GoModuleProxyURL; got != "https://go-env.example" {
 		t.Fatalf("GoModuleProxyURL = %q, want env mirror", got)
 	}
-	if got := settings.LatestRegistry.MavenRepositoryBaseURL; got != "https://maven-env.example/repository/maven-public" {
+	if got := registry.MavenRepositoryBaseURL; got != "https://maven-env.example/repository/maven-public" {
 		t.Fatalf("MavenRepositoryBaseURL = %q, want env mirror", got)
 	}
-	if got := settings.LatestRegistry.DockerRegistryMirrors["registry-1.docker.io"]; got != "https://docker-env.example/dockerhub" {
+}
+
+func assertLatestRegistryMirrorOtherURLs(t *testing.T, registry latestRegistryConfig) {
+	t.Helper()
+	if got := registry.DockerRegistryMirrors["registry-1.docker.io"]; got != "https://docker-env.example/dockerhub" {
 		t.Fatalf("DockerRegistryMirrors[docker] = %q, want env mirror", got)
 	}
-	if got := settings.LatestRegistry.DockerRegistryMirrors["ghcr.io"]; got != "https://ghcr-env.example" {
+	if got := registry.DockerRegistryMirrors["ghcr.io"]; got != "https://ghcr-env.example" {
 		t.Fatalf("DockerRegistryMirrors[ghcr] = %q, want env mirror", got)
 	}
-	if got := strings.Join(settings.LatestRegistry.SwiftPMGitAllowedHosts, ","); got != "git-env.example,gitlab-env.example" {
+	if got := strings.Join(registry.SwiftPMGitAllowedHosts, ","); got != "git-env.example,gitlab-env.example" {
 		t.Fatalf("SwiftPMGitAllowedHosts = %q, want env hosts", got)
 	}
-	if got := settings.LatestRegistry.CRANMirrorURL; got != "https://cran-env.example" {
+	if got := registry.CRANMirrorURL; got != "https://cran-env.example" {
 		t.Fatalf("CRANMirrorURL = %q, want env mirror", got)
 	}
-	if got := settings.LatestRegistry.PubHostedURL; got != "https://pub-env.example" {
+	if got := registry.PubHostedURL; got != "https://pub-env.example" {
 		t.Fatalf("PubHostedURL = %q, want env mirror", got)
 	}
-	if got := settings.LatestRegistry.HexAPIBaseURL; got != "https://hex-env.example/api" {
+	if got := registry.HexAPIBaseURL; got != "https://hex-env.example/api" {
 		t.Fatalf("HexAPIBaseURL = %q, want env mirror", got)
 	}
-	if got := settings.LatestRegistry.NuGetV3BaseURL; got != "https://nuget-env.example/v3-flatcontainer" {
+	if got := registry.NuGetV3BaseURL; got != "https://nuget-env.example/v3-flatcontainer" {
 		t.Fatalf("NuGetV3BaseURL = %q, want env mirror", got)
 	}
-	if !settings.LatestRegistry.NPMRegistryBaseURLConfigured ||
-		!settings.LatestRegistry.PyPIAPIBaseURLConfigured ||
-		!settings.LatestRegistry.RubyGemsAPIBaseURLConfigured ||
-		!settings.LatestRegistry.CargoRegistryAPIBaseURLConfigured ||
-		!settings.LatestRegistry.CocoaPodsTrunkAPIBaseURLConfigured ||
-		!settings.LatestRegistry.ComposerRepositoryBaseURLConfigured ||
-		!settings.LatestRegistry.GoModuleProxyURLConfigured ||
-		!settings.LatestRegistry.MavenRepositoryBaseURLConfigured ||
-		!settings.LatestRegistry.CRANMirrorURLConfigured ||
-		!settings.LatestRegistry.SwiftPMGitAllowedHostsConfigured ||
-		!settings.LatestRegistry.PubHostedURLConfigured ||
-		!settings.LatestRegistry.HexAPIBaseURLConfigured ||
-		!settings.LatestRegistry.NuGetV3BaseURLConfigured {
-		t.Fatalf("LatestRegistry configured flags = %+v, want all mirrors true", settings.LatestRegistry)
+}
+
+func assertLatestRegistryMirrorConfigured(t *testing.T, registry latestRegistryConfig) {
+	t.Helper()
+	if !registry.NPMRegistryBaseURLConfigured ||
+		!registry.PyPIAPIBaseURLConfigured ||
+		!registry.RubyGemsAPIBaseURLConfigured ||
+		!registry.CargoRegistryAPIBaseURLConfigured ||
+		!registry.CocoaPodsTrunkAPIBaseURLConfigured ||
+		!registry.ComposerRepositoryBaseURLConfigured ||
+		!registry.GoModuleProxyURLConfigured ||
+		!registry.MavenRepositoryBaseURLConfigured ||
+		!registry.CRANMirrorURLConfigured ||
+		!registry.SwiftPMGitAllowedHostsConfigured ||
+		!registry.PubHostedURLConfigured ||
+		!registry.HexAPIBaseURLConfigured ||
+		!registry.NuGetV3BaseURLConfigured {
+		t.Fatalf("LatestRegistry configured flags = %+v, want all mirrors true", registry)
 	}
 }
 
@@ -435,34 +450,39 @@ func TestResolveScanSettingsRejectsUnknownEcosystemFilters(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cmd := newScanCmd()
-			if tt.flag != "" {
-				mustSetFlag(t, cmd, "ecosystems", tt.flag)
-			}
-			if tt.env != "" {
-				t.Setenv("PACKMON_ECOSYSTEMS", tt.env)
-			}
-			target := scanTarget{Name: "app", Path: "."}
-			if tt.name == "repo config" {
-				target.Repo = &tt.cfg.Repos[0]
-			}
-			_, err := resolveScanSettings(cmd, tt.cfg, target, scanFlagValues{
-				Mode:       "local",
-				FailOn:     "CRITICAL",
-				Ecosystems: tt.flag,
-				Timeout:    1,
-				ListAll:    tt.listAll,
-			})
-			if err == nil {
-				t.Fatal("resolveScanSettings() error = nil, want unknown ecosystem rejection")
-			}
-			if !strings.Contains(err.Error(), `unknown ecosystem filter "nmp"`) {
-				t.Fatalf("resolveScanSettings() error = %v, want unknown ecosystem", err)
-			}
-			if !strings.Contains(err.Error(), "valid values") {
-				t.Fatalf("resolveScanSettings() error = %v, want valid values list", err)
-			}
+			assertUnknownEcosystemFilter(t, tt.name, tt.cfg, tt.env, tt.flag, tt.listAll)
 		})
+	}
+}
+
+func assertUnknownEcosystemFilter(t *testing.T, name string, cfg *cliConfig, env, flag string, listAll bool) {
+	t.Helper()
+	cmd := newScanCmd()
+	if flag != "" {
+		mustSetFlag(t, cmd, "ecosystems", flag)
+	}
+	if env != "" {
+		t.Setenv("PACKMON_ECOSYSTEMS", env)
+	}
+	target := scanTarget{Name: "app", Path: "."}
+	if name == "repo config" {
+		target.Repo = &cfg.Repos[0]
+	}
+	_, err := resolveScanSettings(cmd, cfg, target, scanFlagValues{
+		Mode:       "local",
+		FailOn:     "CRITICAL",
+		Ecosystems: flag,
+		Timeout:    1,
+		ListAll:    listAll,
+	})
+	if err == nil {
+		t.Fatal("resolveScanSettings() error = nil, want unknown ecosystem rejection")
+	}
+	if !strings.Contains(err.Error(), `unknown ecosystem filter "nmp"`) {
+		t.Fatalf("resolveScanSettings() error = %v, want unknown ecosystem", err)
+	}
+	if !strings.Contains(err.Error(), "valid values") {
+		t.Fatalf("resolveScanSettings() error = %v, want valid values list", err)
 	}
 }
 
@@ -743,51 +763,56 @@ func TestRunSingleScanHistoryEnvErrorsBeforeRecording(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			isolateCLIConfigDiscovery(t)
-			dbDir := t.TempDir()
-			t.Setenv("PACKMON_DB_PATH", dbDir)
-			t.Setenv(tt.key, tt.value)
-
-			store, _ := newTestSQLiteStore(t, dbDir)
-			if err := store.SetSyncMeta(context.Background(), "last_sync_at", time.Now().UTC().Format(time.RFC3339)); err != nil {
-				t.Fatalf("set sync meta: %v", err)
-			}
-			if err := store.Close(); err != nil {
-				t.Fatalf("close seed store: %v", err)
-			}
-
-			scanDir := filepath.Join(t.TempDir(), "empty-project")
-			if err := os.MkdirAll(scanDir, 0o750); err != nil {
-				t.Fatalf("mkdir scan dir: %v", err)
-			}
-
-			exitCode, err := runSingleScan(context.Background(), scanSettings{
-				Path:     scanDir,
-				Mode:     "local",
-				FailOn:   "CRITICAL",
-				MaxDepth: 2,
-				Timeout:  1,
-				Quiet:    true,
-			})
-			if err == nil {
-				t.Fatal("runSingleScan() error = nil, want history env parse error")
-			}
-			if exitCode != ExitOperational {
-				t.Fatalf("exitCode = %d, want %d", exitCode, ExitOperational)
-			}
-			if !strings.Contains(err.Error(), tt.key) {
-				t.Fatalf("runSingleScan() error = %v, want %s", err, tt.key)
-			}
-
-			verifyStore, _ := newTestSQLiteStore(t, dbDir)
-			var count int
-			if err := verifyStore.DB().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM scan_history`).Scan(&count); err != nil {
-				t.Fatalf("count scan history: %v", err)
-			}
-			if count != 0 {
-				t.Fatalf("scan history rows = %d, want 0", count)
-			}
+			assertHistoryEnvErrorBeforeRecording(t, tt.key, tt.value)
 		})
+	}
+}
+
+func assertHistoryEnvErrorBeforeRecording(t *testing.T, key, value string) {
+	t.Helper()
+	isolateCLIConfigDiscovery(t)
+	dbDir := t.TempDir()
+	t.Setenv("PACKMON_DB_PATH", dbDir)
+	t.Setenv(key, value)
+
+	store, _ := newTestSQLiteStore(t, dbDir)
+	if err := store.SetSyncMeta(context.Background(), "last_sync_at", time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatalf("set sync meta: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close seed store: %v", err)
+	}
+
+	scanDir := filepath.Join(t.TempDir(), "empty-project")
+	if err := os.MkdirAll(scanDir, 0o750); err != nil {
+		t.Fatalf("mkdir scan dir: %v", err)
+	}
+
+	exitCode, err := runSingleScan(context.Background(), scanSettings{
+		Path:     scanDir,
+		Mode:     "local",
+		FailOn:   "CRITICAL",
+		MaxDepth: 2,
+		Timeout:  1,
+		Quiet:    true,
+	})
+	if err == nil {
+		t.Fatal("runSingleScan() error = nil, want history env parse error")
+	}
+	if exitCode != ExitOperational {
+		t.Fatalf("exitCode = %d, want %d", exitCode, ExitOperational)
+	}
+	if !strings.Contains(err.Error(), key) {
+		t.Fatalf("runSingleScan() error = %v, want %s", err, key)
+	}
+
+	verifyStore, _ := newTestSQLiteStore(t, dbDir)
+	var count int
+	if err := verifyStore.DB().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM scan_history`).Scan(&count); err != nil {
+		t.Fatalf("count scan history: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("scan history rows = %d, want 0", count)
 	}
 }
 
