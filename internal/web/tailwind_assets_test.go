@@ -2675,8 +2675,8 @@ func TestAdminAPIKeyCopyHasAccessibleStatusFeedback(t *testing.T) {
 		`API key copied to clipboard.`,
 		`Copy failed. API key selected for manual copying.`,
 		`Clipboard unavailable. API key selected for manual copying.`,
-		`resolve(navigator.clipboard.writeText(target.value || ""));`,
-		`void new Promise(function (resolve) {`,
+		`await navigator.clipboard.writeText(target.value || "");`,
+		`void writeClipboardText(target).then(function () {`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("form-actions.js copy behavior missing status feedback %q:\n%s", want, script)
@@ -3074,7 +3074,7 @@ func TestAdminAPIKeyCopyHandlesClipboardWriteRejections(t *testing.T) {
 	t.Parallel()
 
 	script := readTextFile(t, "static", "form-actions.js")
-	writeCall := `resolve(navigator.clipboard.writeText(target.value || ""));`
+	writeCall := `void writeClipboardText(target).then(function () {`
 	writeAt := strings.Index(script, writeCall)
 	if writeAt < 0 {
 		t.Fatalf("form-actions.js copy behavior missing clipboard Promise handling %q:\n%s", writeCall, script)
@@ -3121,9 +3121,9 @@ func TestAdminAPIKeyCopyHandlesSynchronousClipboardErrors(t *testing.T) {
 	script := readTextFile(t, "static", "form-actions.js")
 	for _, want := range []string{
 		`function handleCopyFailure(status, target)`,
-		`void new Promise(function (resolve) {`,
-		`resolve(navigator.clipboard.writeText(target.value || ""));`,
-		`}).then(function () {`,
+		`async function writeClipboardText(target) {`,
+		`await navigator.clipboard.writeText(target.value || "");`,
+		`void writeClipboardText(target).then(function () {`,
 		`}).catch(function () {`,
 		`handleCopyFailure(status, target);`,
 	} {

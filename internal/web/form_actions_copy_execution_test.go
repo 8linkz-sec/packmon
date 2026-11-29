@@ -46,24 +46,24 @@ func TestAdminAPIKeyCopyExecutesClipboardOutcomes(t *testing.T) {
 
 // TestAdminAPIKeyCopyKeepsClipboardPromiseOutOfTryBlocks pins SonarQube
 // javascript:S4822: a try/catch around the clipboard Promise suggests the catch
-// clause handles its rejection, which it never does. The copy handler turns a
-// synchronous writeText error into a rejection instead, so one .catch handles
-// both failure forms and setupCopyButton needs no try statement.
+// clause handles its rejection, which it never does. The async helper turns a
+// synchronous writeText error into a rejection, so one .catch handles both
+// failure forms and neither helper nor setupCopyButton needs a try statement.
 func TestAdminAPIKeyCopyKeepsClipboardPromiseOutOfTryBlocks(t *testing.T) {
 	t.Parallel()
 
 	script := readTextFile(t, "static", "form-actions.js")
-	start := strings.Index(script, "function setupCopyButton(button) {")
+	start := strings.Index(script, "async function writeClipboardText(target) {")
 	end := strings.Index(script, "function copyStatusElement(button) {")
 	if start < 0 || end <= start {
-		t.Fatalf("form-actions.js is missing setupCopyButton followed by copyStatusElement:\n%s", script)
+		t.Fatalf("form-actions.js is missing the clipboard helper and copy handler:\n%s", script)
 	}
 	block := script[start:end]
-	if !strings.Contains(block, "navigator.clipboard.writeText(") {
-		t.Fatalf("setupCopyButton no longer calls navigator.clipboard.writeText:\n%s", block)
+	if !strings.Contains(block, "await navigator.clipboard.writeText(") {
+		t.Fatalf("clipboard helper no longer awaits navigator.clipboard.writeText:\n%s", block)
 	}
 	if strings.Contains(block, "try {") {
-		t.Fatalf("setupCopyButton wraps the clipboard Promise in a try statement (SonarQube S4822):\n%s", block)
+		t.Fatalf("clipboard helper or handler wraps the Promise in a try statement (SonarQube S4822):\n%s", block)
 	}
 }
 
