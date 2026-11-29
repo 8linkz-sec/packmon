@@ -476,91 +476,103 @@ func loadSyncCursorState(ctx context.Context, store *Store, full bool) (syncCurs
 // syncPaginatedResponses runs one paginated request sequence and reports
 // whether any page said the server does not serve reputation rows.
 func syncPaginatedResponses(ctx context.Context, store *Store, client *http.Client, cfg SyncConfig, pass syncPass, now time.Time) (SyncStats, bool, error) {
-	cursor := pass.initialCursor
-	snapshot := syncPageSnapshot{}
-	feedState := &syncResponse{}
+	state := syncPaginationState{cursor: pass.initialCursor, feedState: &syncResponse{}, firstPage: true}
 	correlationID := newSyncCorrelationID()
-	firstPage := true
-	reputationDisabled := false
-	var (
-		stats SyncStats
-		split *syncSplitAdvisory
-	)
-
 	// Loop to handle paginated responses.
 	for {
-		resp, err := fetchSyncPageWithCorrelationID(ctx, client, cfg, pass.cursorState, cursor, snapshot, correlationID)
+		resp, err := fetchSyncPageWithCorrelationID(ctx, client, cfg, pass.cursorState, state.cursor, state.snapshot, correlationID)
 		if err != nil {
 			return SyncStats{}, false, err
 		}
-
-		if resp.SyncedAt != "" && snapshot.SyncedAt == "" {
-			snapshot.SyncedAt = resp.SyncedAt
-		}
-		if resp.SyncedXID > 0 && snapshot.SyncedXID == "" {
-			snapshot.SyncedXID = strconv.FormatUint(resp.SyncedXID, 10)
-		}
-
-		if resp.Truncated && snapshot.SyncedAt == "" {
-			return SyncStats{}, false, fmt.Errorf("sync: truncated response missing synced_at")
-		}
-
-		mergeSyncFeedState(feedState, resp)
-
-		if err := validateSyncResponseBeforeApply(firstPage && pass.full, resp); err != nil {
+		if err := state.recordResponse(resp, pass); err != nil {
 			return SyncStats{}, false, err
 		}
-		reputationDisabled = reputationDisabled || resp.ReputationDisabled
-
-		metadata := syncApplyMetadata{}
-		if !resp.Truncated {
-			if pass.storeFreshness {
-				metadata, err = freshSyncApplyMetadata(snapshot, feedState, now)
-				if err != nil {
-					return SyncStats{}, false, err
-				}
-			}
-			metadata.ClearReputationResync = pass.completesReputation && !reputationDisabled
-		}
-
-		split = nextSyncSplitAdvisory(split, pass, cursor, resp)
-		page := syncPageApply{
-			metadata: metadata,
-			replaceAffected: mergeSyncAffectedReplacements(
-				newSyncAffectedReplacement(pass, resp, cfg.Ecosystems),
-				split.replacement(resp, cfg.Ecosystems),
-			),
-		}
-		if firstPage {
-			page.full = pass.full
-			if pass.clearReputation {
-				page.clearReputation = true
-				page.clearReputationEcosystems = cfg.Ecosystems
-			}
-		}
-		pageStats, err := applySyncPage(ctx, store, resp, page)
-		if err != nil {
+		if err := state.applyPage(ctx, store, cfg, pass, now, resp); err != nil {
 			return SyncStats{}, false, err
 		}
-		addSyncStats(&stats, pageStats)
-		firstPage = false
-
 		if !resp.Truncated {
 			break
 		}
-
-		if resp.NextCursor != nil {
-			nextCursor := *resp.NextCursor
-			if nextCursor == cursor {
-				return SyncStats{}, false, fmt.Errorf("sync: truncated response did not advance next_cursor")
-			}
-			cursor = nextCursor
-		} else {
-			return SyncStats{}, false, fmt.Errorf("sync: truncated response missing next_cursor")
+		if err := state.advanceCursor(resp.NextCursor); err != nil {
+			return SyncStats{}, false, err
 		}
 	}
+	return state.stats, state.reputationDisabled, nil
+}
 
-	return stats, reputationDisabled, nil
+type syncPaginationState struct {
+	cursor             syncCursor
+	snapshot           syncPageSnapshot
+	feedState          *syncResponse
+	firstPage          bool
+	reputationDisabled bool
+	stats              SyncStats
+	split              *syncSplitAdvisory
+}
+
+func (s *syncPaginationState) recordResponse(resp *syncResponse, pass syncPass) error {
+	if resp.SyncedAt != "" && s.snapshot.SyncedAt == "" {
+		s.snapshot.SyncedAt = resp.SyncedAt
+	}
+	if resp.SyncedXID > 0 && s.snapshot.SyncedXID == "" {
+		s.snapshot.SyncedXID = strconv.FormatUint(resp.SyncedXID, 10)
+	}
+	if resp.Truncated && s.snapshot.SyncedAt == "" {
+		return fmt.Errorf("sync: truncated response missing synced_at")
+	}
+	mergeSyncFeedState(s.feedState, resp)
+	if err := validateSyncResponseBeforeApply(s.firstPage && pass.full, resp); err != nil {
+		return err
+	}
+	s.reputationDisabled = s.reputationDisabled || resp.ReputationDisabled
+	return nil
+}
+
+func (s *syncPaginationState) applyPage(ctx context.Context, store *Store, cfg SyncConfig, pass syncPass, now time.Time, resp *syncResponse) error {
+	metadata := syncApplyMetadata{}
+	if !resp.Truncated {
+		if pass.storeFreshness {
+			var err error
+			metadata, err = freshSyncApplyMetadata(s.snapshot, s.feedState, now)
+			if err != nil {
+				return err
+			}
+		}
+		metadata.ClearReputationResync = pass.completesReputation && !s.reputationDisabled
+	}
+	s.split = nextSyncSplitAdvisory(s.split, pass, s.cursor, resp)
+	page := syncPageApply{
+		metadata: metadata,
+		replaceAffected: mergeSyncAffectedReplacements(
+			newSyncAffectedReplacement(pass, resp, cfg.Ecosystems),
+			s.split.replacement(resp, cfg.Ecosystems),
+		),
+	}
+	if s.firstPage {
+		page.full = pass.full
+		if pass.clearReputation {
+			page.clearReputation = true
+			page.clearReputationEcosystems = cfg.Ecosystems
+		}
+	}
+	pageStats, err := applySyncPage(ctx, store, resp, page)
+	if err != nil {
+		return err
+	}
+	addSyncStats(&s.stats, pageStats)
+	s.firstPage = false
+	return nil
+}
+
+func (s *syncPaginationState) advanceCursor(next *syncCursor) error {
+	if next == nil {
+		return fmt.Errorf("sync: truncated response missing next_cursor")
+	}
+	if *next == s.cursor {
+		return fmt.Errorf("sync: truncated response did not advance next_cursor")
+	}
+	s.cursor = *next
+	return nil
 }
 
 func freshSyncApplyMetadata(snapshot syncPageSnapshot, feedState *syncResponse, now time.Time) (syncApplyMetadata, error) {
