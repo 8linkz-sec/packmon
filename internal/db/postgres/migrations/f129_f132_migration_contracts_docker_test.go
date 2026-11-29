@@ -43,201 +43,236 @@ func TestMigration011SyncKeysetAndLifecycleTombstoneContractsAgainstPostgres(t *
 	leafNumber := 0
 
 	t.Run("populated_partial_failure_records_dirty_state", func(t *testing.T) {
-		leafNumber++
-		leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_011_%02d", leafNumber))
-		f129F132ApplyThrough(t, leaf, 10)
-		f129F132Seed011Sources(t, leaf)
-		before := f129F132SourceSnapshot(t, leaf)
-		f129F132Exec(t, leaf, `CREATE TABLE idx_lifecycle_products_updated_at(id integer)`)
-
-		up := f129F132Embedded(t, 11, MigrationDirectionUp)
-		err := applyMigration(leaf.ctx, leaf.conn, up)
-		if err == nil || !strings.Contains(err.Error(), "idx_lifecycle_products_updated_at") {
-			t.Fatalf("011 partial-up error = %v, want fourth-index relation collision", err)
-		}
-		for _, name := range []string{"idx_vulnerabilities_updated_at", "idx_malicious_findings_updated_at", "idx_package_reputation_cache_updated_at"} {
-			f129F132AssertIndex(t, leaf, name, f129F132IndexTables()[name], "updated_at")
-		}
-		for _, name := range []string{"idx_lifecycle_releases_updated_at", "idx_lifecycle_package_map_updated_at", "idx_lifecycle_sync_tombstones_updated_at", "lifecycle_sync_tombstones"} {
-			f129F132AssertRelationAbsent(t, leaf, name)
-		}
-		f129F132AssertRelationKind(t, leaf, "idx_lifecycle_products_updated_at", "r")
-		f129F132AssertDirtyMetadata(t, leaf, up, 1)
-		f129F132AssertRunRefusesDirty(t, leaf, 11)
-		if got := f129F132SourceSnapshot(t, leaf); got != before {
-			t.Fatalf("011 partial up changed source rows\ngot:  %s\nwant: %s", got, before)
-		}
+		f129F132Migration011PopulatedPartialFailureRecordsDirtyState(t, db, instance, &leafNumber)
 	})
 
 	t.Run("isolated_fixture_cleanup_and_clean_rerun", func(t *testing.T) {
-		leafNumber++
-		leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_011_%02d", leafNumber))
-		f129F132ApplyThrough(t, leaf, 10)
-		f129F132Seed011Sources(t, leaf)
-		before := f129F132SourceSnapshot(t, leaf)
-		f129F132Exec(t, leaf, `CREATE TABLE idx_lifecycle_products_updated_at(id integer)`)
-		up := f129F132Embedded(t, 11, MigrationDirectionUp)
-		if err := applyMigration(leaf.ctx, leaf.conn, up); err == nil {
-			t.Fatal("011 fixture collision error = nil")
-		}
-		f129F132FixtureOnlyResetFailed011Up(t, leaf)
-		if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
-			t.Fatalf("apply clean 011 after isolated fixture reset: %v", err)
-		}
-		f129F132AssertCleanMetadata(t, leaf, up)
-		f129F132AssertAll011Objects(t, leaf, true)
-		if got := f129F132SourceSnapshot(t, leaf); got != before {
-			t.Fatalf("011 cleanup/rerun changed source rows\ngot:  %s\nwant: %s", got, before)
-		}
-		f129F132AssertEvents(t, leaf, 11, []f129F132MigrationEvent{
-			{name: up.name, checksum: migrationChecksum(up.sql), success: false, dirty: true},
-			{name: up.name, checksum: migrationChecksum(up.sql), success: true, dirty: false},
-		})
+		f129F132Migration011IsolatedFixtureCleanupAndCleanRerun(t, db, instance, &leafNumber)
 	})
 
 	t.Run("catalog_tombstone_keyset_xid_and_fk_semantics", func(t *testing.T) {
-		leafNumber++
-		leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_011_%02d", leafNumber))
-		f129F132ApplyThrough(t, leaf, 10)
-		f129F132Seed011Sources(t, leaf)
-		before := f129F132SourceSnapshot(t, leaf)
-		beforeXIDs := f129F132SourceXIDs(t, leaf)
-		beforeFKs := f129F132LifecycleFKs(t, leaf)
-		up := f129F132Apply(t, leaf, 11, MigrationDirectionUp)
-		f129F132AssertCleanMetadata(t, leaf, up)
-		f129F132AssertAll011Objects(t, leaf, true)
-		f129F132AssertTombstoneCatalog(t, leaf)
-		if got := f129F132SourceSnapshot(t, leaf); got != before {
-			t.Fatalf("011 up changed source rows\ngot:  %s\nwant: %s", got, before)
-		}
-		if got := f129F132SourceXIDs(t, leaf); !reflect.DeepEqual(got, beforeXIDs) {
-			t.Fatalf("011 up changed source xmin values\ngot:  %v\nwant: %v", got, beforeXIDs)
-		}
-		if got := f129F132LifecycleFKs(t, leaf); !reflect.DeepEqual(got, beforeFKs) {
-			t.Fatalf("011 up replaced lifecycle foreign keys\ngot:  %v\nwant: %v", got, beforeFKs)
-		}
-
-		f129F132AssertTombstoneKeyset(t, leaf)
-		f129F132AssertLifecycleCascade(t, leaf)
+		f129F132Migration011CatalogTombstoneKeysetXidAndFkSemantics(t, db, instance, &leafNumber)
 	})
 
 	t.Run("all_seven_indexes_are_plan_eligible", func(t *testing.T) {
-		leafNumber++
-		leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_011_%02d", leafNumber))
-		f129F132ApplyThrough(t, leaf, 10)
-		f129F132Seed011Sources(t, leaf)
-		f129F132Apply(t, leaf, 11, MigrationDirectionUp)
-		f129F132Exec(t, leaf, `INSERT INTO lifecycle_sync_tombstones(id,ecosystem,name,product_slug,cycle,updated_at) VALUES('plan','npm','plan-package','plan-product','1','2026-07-01Z')`)
-		f129F132Exec(t, leaf, `SET enable_seqscan = off`)
-		for name, table := range f129F132IndexTables() {
-			f129F132AssertJSONPlanUsesIndex(t, leaf, table, name)
-		}
+		f129F132Migration011AllSevenIndexesArePlanEligible(t, db, instance, &leafNumber)
 	})
 
 	t.Run("guarded_reapplication_preserves_objects_and_rows", func(t *testing.T) {
-		leafNumber++
-		leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_011_%02d", leafNumber))
-		f129F132ApplyThrough(t, leaf, 10)
-		f129F132Seed011Sources(t, leaf)
-		up := f129F132Apply(t, leaf, 11, MigrationDirectionUp)
-		f129F132Exec(t, leaf, `INSERT INTO lifecycle_sync_tombstones(id,ecosystem,name,product_slug,cycle,updated_at) VALUES('reapply','npm','kept','product','1','2026-08-01Z')`)
-		before := f129F132SourceAndTombstoneSnapshot(t, leaf)
-		beforeOIDs := f129F132011ObjectOIDs(t, leaf)
-		if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
-			t.Fatalf("guarded 011 reapplication: %v", err)
-		}
-		if got := f129F132SourceAndTombstoneSnapshot(t, leaf); got != before {
-			t.Fatalf("011 reapplication changed rows\ngot:  %s\nwant: %s", got, before)
-		}
-		if got := f129F132011ObjectOIDs(t, leaf); !reflect.DeepEqual(got, beforeOIDs) {
-			t.Fatalf("011 reapplication replaced guarded objects\ngot:  %v\nwant: %v", got, beforeOIDs)
-		}
-		f129F132AssertEvents(t, leaf, 11, []f129F132MigrationEvent{
-			{name: up.name, checksum: migrationChecksum(up.sql), success: true, dirty: false},
-			{name: up.name, checksum: migrationChecksum(up.sql), success: true, dirty: false},
-		})
+		f129F132Migration011GuardedReapplicationPreservesObjectsAndRows(t, db, instance, &leafNumber)
 	})
 
 	t.Run("partial_down_then_repeated_down_preserves_sources", func(t *testing.T) {
-		leafNumber++
-		leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_011_%02d", leafNumber))
-		f129F132ApplyThrough(t, leaf, 11)
-		f129F132Seed011Sources(t, leaf)
-		f129F132Exec(t, leaf, `INSERT INTO lifecycle_sync_tombstones(id,ecosystem,name,product_slug,cycle) VALUES('partial-down','npm','temporary','product','1')`)
-		before := f129F132SourceSnapshot(t, leaf)
-		f129F132Exec(t, leaf, `DROP INDEX CONCURRENTLY idx_lifecycle_releases_updated_at`)
-		f129F132Exec(t, leaf, `CREATE TABLE idx_lifecycle_releases_updated_at(id integer)`)
-		down := f129F132Embedded(t, 11, MigrationDirectionDown)
-		if err := applyMigration(leaf.ctx, leaf.conn, down); err == nil || !strings.Contains(err.Error(), "idx_lifecycle_releases_updated_at") {
-			t.Fatalf("011 partial-down error = %v, want non-index collision", err)
-		}
-		for _, name := range []string{"idx_lifecycle_sync_tombstones_updated_at", "lifecycle_sync_tombstones", "idx_lifecycle_package_map_updated_at"} {
-			f129F132AssertRelationAbsent(t, leaf, name)
-		}
-		f129F132AssertRelationKind(t, leaf, "idx_lifecycle_releases_updated_at", "r")
-		for _, name := range []string{"idx_lifecycle_products_updated_at", "idx_package_reputation_cache_updated_at", "idx_malicious_findings_updated_at", "idx_vulnerabilities_updated_at"} {
-			f129F132AssertIndex(t, leaf, name, f129F132IndexTables()[name], "updated_at")
-		}
-		f129F132AssertDirtyMetadata(t, leaf, down, 2)
-		f129F132AssertRunRefusesDirty(t, leaf, 11)
-		f129F132ClearDirty(t, leaf, 11)
-		f129F132Exec(t, leaf, `DROP TABLE idx_lifecycle_releases_updated_at`)
-		if err := applyMigration(leaf.ctx, leaf.conn, down); err != nil {
-			t.Fatalf("resume 011 down after fixture cleanup: %v", err)
-		}
-		if err := applyMigration(leaf.ctx, leaf.conn, down); err != nil {
-			t.Fatalf("repeat guarded 011 down: %v", err)
-		}
-		f129F132AssertAll011Objects(t, leaf, false)
-		if got := f129F132SourceSnapshot(t, leaf); got != before {
-			t.Fatalf("011 partial/repeated down changed retained sources\ngot:  %s\nwant: %s", got, before)
-		}
-		for _, name := range []string{
-			"idx_vulnerabilities_cisa_kev",
-			"idx_malicious_eco_name",
-			"idx_reputation_due",
-			"lifecycle_products_pkey",
-			"lifecycle_releases_pkey",
-			"lifecycle_package_map_lookup_idx",
-		} {
-			f129F132AssertRelationExists(t, leaf, name)
-		}
+		f129F132Migration011PartialDownThenRepeatedDownPreservesSources(t, db, instance, &leafNumber)
 	})
 
 	t.Run("fixture_metadata_reset_and_up_reapply", func(t *testing.T) {
-		leafNumber++
-		leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_011_%02d", leafNumber))
-		f129F132ApplyThrough(t, leaf, 10)
-		f129F132Seed011Sources(t, leaf)
-		before := f129F132SourceSnapshot(t, leaf)
-		up := f129F132Apply(t, leaf, 11, MigrationDirectionUp)
-		down := f129F132Apply(t, leaf, 11, MigrationDirectionDown)
-		f129F132AssertCleanMetadata(t, leaf, down)
-		if err := applyMigration(leaf.ctx, leaf.conn, down); err != nil {
-			t.Fatalf("repeat 011 down before metadata reset: %v", err)
-		}
-		f129F132AssertCleanMetadata(t, leaf, down)
-		// Direct down application intentionally leaves version-011 metadata. This
-		// deletion is fixture-only bookkeeping before reconstructing the up state.
-		f129F132Exec(t, leaf, `DELETE FROM schema_migrations WHERE version=11`)
-		if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
-			t.Fatalf("011 up after fixture-only metadata reset: %v", err)
-		}
-		if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
-			t.Fatalf("011 final guarded up reapply: %v", err)
-		}
-		f129F132AssertCleanMetadata(t, leaf, up)
-		f129F132AssertAll011Objects(t, leaf, true)
-		if got := f129F132SourceSnapshot(t, leaf); got != before {
-			t.Fatalf("011 five-event cycle changed source rows\ngot:  %s\nwant: %s", got, before)
-		}
-		f129F132AssertEvents(t, leaf, 11, []f129F132MigrationEvent{
-			{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-			{name: down.name, checksum: migrationChecksum(down.sql), success: true},
-			{name: down.name, checksum: migrationChecksum(down.sql), success: true},
-			{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-			{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-		})
+		f129F132Migration011FixtureMetadataResetAndUpReapply(t, db, instance, &leafNumber)
+	})
+}
+
+func f129F132Migration011PopulatedPartialFailureRecordsDirtyState(t *testing.T, db *sql.DB, instance migrationPostgresInstance, leafNumber *int) {
+	t.Helper()
+	(*leafNumber)++
+	leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_011_%02d", (*leafNumber)))
+	f129F132ApplyThrough(t, leaf, 10)
+	f129F132Seed011Sources(t, leaf)
+	before := f129F132SourceSnapshot(t, leaf)
+	f129F132Exec(t, leaf, `CREATE TABLE idx_lifecycle_products_updated_at(id integer)`)
+
+	up := f129F132Embedded(t, 11, MigrationDirectionUp)
+	err := applyMigration(leaf.ctx, leaf.conn, up)
+	if err == nil || !strings.Contains(err.Error(), "idx_lifecycle_products_updated_at") {
+		t.Fatalf("011 partial-up error = %v, want fourth-index relation collision", err)
+	}
+	for _, name := range []string{"idx_vulnerabilities_updated_at", "idx_malicious_findings_updated_at", "idx_package_reputation_cache_updated_at"} {
+		f129F132AssertIndex(t, leaf, name, f129F132IndexTables()[name], "updated_at")
+	}
+	for _, name := range []string{"idx_lifecycle_releases_updated_at", "idx_lifecycle_package_map_updated_at", "idx_lifecycle_sync_tombstones_updated_at", "lifecycle_sync_tombstones"} {
+		f129F132AssertRelationAbsent(t, leaf, name)
+	}
+	f129F132AssertRelationKind(t, leaf, "idx_lifecycle_products_updated_at", "r")
+	f129F132AssertDirtyMetadata(t, leaf, up, 1)
+	f129F132AssertRunRefusesDirty(t, leaf, 11)
+	if got := f129F132SourceSnapshot(t, leaf); got != before {
+		t.Fatalf("011 partial up changed source rows\ngot:  %s\nwant: %s", got, before)
+	}
+}
+
+func f129F132Migration011IsolatedFixtureCleanupAndCleanRerun(t *testing.T, db *sql.DB, instance migrationPostgresInstance, leafNumber *int) {
+	t.Helper()
+	(*leafNumber)++
+	leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_011_%02d", (*leafNumber)))
+	f129F132ApplyThrough(t, leaf, 10)
+	f129F132Seed011Sources(t, leaf)
+	before := f129F132SourceSnapshot(t, leaf)
+	f129F132Exec(t, leaf, `CREATE TABLE idx_lifecycle_products_updated_at(id integer)`)
+	up := f129F132Embedded(t, 11, MigrationDirectionUp)
+	if err := applyMigration(leaf.ctx, leaf.conn, up); err == nil {
+		t.Fatal("011 fixture collision error = nil")
+	}
+	f129F132FixtureOnlyResetFailed011Up(t, leaf)
+	if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
+		t.Fatalf("apply clean 011 after isolated fixture reset: %v", err)
+	}
+	f129F132AssertCleanMetadata(t, leaf, up)
+	f129F132AssertAll011Objects(t, leaf, true)
+	if got := f129F132SourceSnapshot(t, leaf); got != before {
+		t.Fatalf("011 cleanup/rerun changed source rows\ngot:  %s\nwant: %s", got, before)
+	}
+	f129F132AssertEvents(t, leaf, 11, []f129F132MigrationEvent{
+		{name: up.name, checksum: migrationChecksum(up.sql), success: false, dirty: true},
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true, dirty: false},
+	})
+}
+
+func f129F132Migration011CatalogTombstoneKeysetXidAndFkSemantics(t *testing.T, db *sql.DB, instance migrationPostgresInstance, leafNumber *int) {
+	t.Helper()
+	(*leafNumber)++
+	leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_011_%02d", (*leafNumber)))
+	f129F132ApplyThrough(t, leaf, 10)
+	f129F132Seed011Sources(t, leaf)
+	before := f129F132SourceSnapshot(t, leaf)
+	beforeXIDs := f129F132SourceXIDs(t, leaf)
+	beforeFKs := f129F132LifecycleFKs(t, leaf)
+	up := f129F132Apply(t, leaf, 11, MigrationDirectionUp)
+	f129F132AssertCleanMetadata(t, leaf, up)
+	f129F132AssertAll011Objects(t, leaf, true)
+	f129F132AssertTombstoneCatalog(t, leaf)
+	if got := f129F132SourceSnapshot(t, leaf); got != before {
+		t.Fatalf("011 up changed source rows\ngot:  %s\nwant: %s", got, before)
+	}
+	if got := f129F132SourceXIDs(t, leaf); !reflect.DeepEqual(got, beforeXIDs) {
+		t.Fatalf("011 up changed source xmin values\ngot:  %v\nwant: %v", got, beforeXIDs)
+	}
+	if got := f129F132LifecycleFKs(t, leaf); !reflect.DeepEqual(got, beforeFKs) {
+		t.Fatalf("011 up replaced lifecycle foreign keys\ngot:  %v\nwant: %v", got, beforeFKs)
+	}
+
+	f129F132AssertTombstoneKeyset(t, leaf)
+	f129F132AssertLifecycleCascade(t, leaf)
+}
+
+func f129F132Migration011AllSevenIndexesArePlanEligible(t *testing.T, db *sql.DB, instance migrationPostgresInstance, leafNumber *int) {
+	t.Helper()
+	(*leafNumber)++
+	leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_011_%02d", (*leafNumber)))
+	f129F132ApplyThrough(t, leaf, 10)
+	f129F132Seed011Sources(t, leaf)
+	f129F132Apply(t, leaf, 11, MigrationDirectionUp)
+	f129F132Exec(t, leaf, `INSERT INTO lifecycle_sync_tombstones(id,ecosystem,name,product_slug,cycle,updated_at) VALUES('plan','npm','plan-package','plan-product','1','2026-07-01Z')`)
+	f129F132Exec(t, leaf, `SET enable_seqscan = off`)
+	for name, table := range f129F132IndexTables() {
+		f129F132AssertJSONPlanUsesIndex(t, leaf, table, name)
+	}
+}
+
+func f129F132Migration011GuardedReapplicationPreservesObjectsAndRows(t *testing.T, db *sql.DB, instance migrationPostgresInstance, leafNumber *int) {
+	t.Helper()
+	(*leafNumber)++
+	leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_011_%02d", (*leafNumber)))
+	f129F132ApplyThrough(t, leaf, 10)
+	f129F132Seed011Sources(t, leaf)
+	up := f129F132Apply(t, leaf, 11, MigrationDirectionUp)
+	f129F132Exec(t, leaf, `INSERT INTO lifecycle_sync_tombstones(id,ecosystem,name,product_slug,cycle,updated_at) VALUES('reapply','npm','kept','product','1','2026-08-01Z')`)
+	before := f129F132SourceAndTombstoneSnapshot(t, leaf)
+	beforeOIDs := f129F132011ObjectOIDs(t, leaf)
+	if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
+		t.Fatalf("guarded 011 reapplication: %v", err)
+	}
+	if got := f129F132SourceAndTombstoneSnapshot(t, leaf); got != before {
+		t.Fatalf("011 reapplication changed rows\ngot:  %s\nwant: %s", got, before)
+	}
+	if got := f129F132011ObjectOIDs(t, leaf); !reflect.DeepEqual(got, beforeOIDs) {
+		t.Fatalf("011 reapplication replaced guarded objects\ngot:  %v\nwant: %v", got, beforeOIDs)
+	}
+	f129F132AssertEvents(t, leaf, 11, []f129F132MigrationEvent{
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true, dirty: false},
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true, dirty: false},
+	})
+}
+
+func f129F132Migration011PartialDownThenRepeatedDownPreservesSources(t *testing.T, db *sql.DB, instance migrationPostgresInstance, leafNumber *int) {
+	t.Helper()
+	(*leafNumber)++
+	leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_011_%02d", (*leafNumber)))
+	f129F132ApplyThrough(t, leaf, 11)
+	f129F132Seed011Sources(t, leaf)
+	f129F132Exec(t, leaf, `INSERT INTO lifecycle_sync_tombstones(id,ecosystem,name,product_slug,cycle) VALUES('partial-down','npm','temporary','product','1')`)
+	before := f129F132SourceSnapshot(t, leaf)
+	f129F132Exec(t, leaf, `DROP INDEX CONCURRENTLY idx_lifecycle_releases_updated_at`)
+	f129F132Exec(t, leaf, `CREATE TABLE idx_lifecycle_releases_updated_at(id integer)`)
+	down := f129F132Embedded(t, 11, MigrationDirectionDown)
+	if err := applyMigration(leaf.ctx, leaf.conn, down); err == nil || !strings.Contains(err.Error(), "idx_lifecycle_releases_updated_at") {
+		t.Fatalf("011 partial-down error = %v, want non-index collision", err)
+	}
+	for _, name := range []string{"idx_lifecycle_sync_tombstones_updated_at", "lifecycle_sync_tombstones", "idx_lifecycle_package_map_updated_at"} {
+		f129F132AssertRelationAbsent(t, leaf, name)
+	}
+	f129F132AssertRelationKind(t, leaf, "idx_lifecycle_releases_updated_at", "r")
+	for _, name := range []string{"idx_lifecycle_products_updated_at", "idx_package_reputation_cache_updated_at", "idx_malicious_findings_updated_at", "idx_vulnerabilities_updated_at"} {
+		f129F132AssertIndex(t, leaf, name, f129F132IndexTables()[name], "updated_at")
+	}
+	f129F132AssertDirtyMetadata(t, leaf, down, 2)
+	f129F132AssertRunRefusesDirty(t, leaf, 11)
+	f129F132ClearDirty(t, leaf, 11)
+	f129F132Exec(t, leaf, `DROP TABLE idx_lifecycle_releases_updated_at`)
+	if err := applyMigration(leaf.ctx, leaf.conn, down); err != nil {
+		t.Fatalf("resume 011 down after fixture cleanup: %v", err)
+	}
+	if err := applyMigration(leaf.ctx, leaf.conn, down); err != nil {
+		t.Fatalf("repeat guarded 011 down: %v", err)
+	}
+	f129F132AssertAll011Objects(t, leaf, false)
+	if got := f129F132SourceSnapshot(t, leaf); got != before {
+		t.Fatalf("011 partial/repeated down changed retained sources\ngot:  %s\nwant: %s", got, before)
+	}
+	for _, name := range []string{
+		"idx_vulnerabilities_cisa_kev",
+		"idx_malicious_eco_name",
+		"idx_reputation_due",
+		"lifecycle_products_pkey",
+		"lifecycle_releases_pkey",
+		"lifecycle_package_map_lookup_idx",
+	} {
+		f129F132AssertRelationExists(t, leaf, name)
+	}
+}
+
+func f129F132Migration011FixtureMetadataResetAndUpReapply(t *testing.T, db *sql.DB, instance migrationPostgresInstance, leafNumber *int) {
+	t.Helper()
+	(*leafNumber)++
+	leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_011_%02d", (*leafNumber)))
+	f129F132ApplyThrough(t, leaf, 10)
+	f129F132Seed011Sources(t, leaf)
+	before := f129F132SourceSnapshot(t, leaf)
+	up := f129F132Apply(t, leaf, 11, MigrationDirectionUp)
+	down := f129F132Apply(t, leaf, 11, MigrationDirectionDown)
+	f129F132AssertCleanMetadata(t, leaf, down)
+	if err := applyMigration(leaf.ctx, leaf.conn, down); err != nil {
+		t.Fatalf("repeat 011 down before metadata reset: %v", err)
+	}
+	f129F132AssertCleanMetadata(t, leaf, down)
+	// Direct down application intentionally leaves version-011 metadata. This
+	// deletion is fixture-only bookkeeping before reconstructing the up state.
+	f129F132Exec(t, leaf, `DELETE FROM schema_migrations WHERE version=11`)
+	if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
+		t.Fatalf("011 up after fixture-only metadata reset: %v", err)
+	}
+	if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
+		t.Fatalf("011 final guarded up reapply: %v", err)
+	}
+	f129F132AssertCleanMetadata(t, leaf, up)
+	f129F132AssertAll011Objects(t, leaf, true)
+	if got := f129F132SourceSnapshot(t, leaf); got != before {
+		t.Fatalf("011 five-event cycle changed source rows\ngot:  %s\nwant: %s", got, before)
+	}
+	f129F132AssertEvents(t, leaf, 11, []f129F132MigrationEvent{
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+		{name: down.name, checksum: migrationChecksum(down.sql), success: true},
+		{name: down.name, checksum: migrationChecksum(down.sql), success: true},
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
 	})
 }
 
@@ -252,124 +287,149 @@ func TestMigration012ScanLogAPIKeyIdentityContractsAgainstPostgres(t *testing.T)
 	leafNumber := 0
 
 	t.Run("absent_columns_null_backfill_down_and_replay", func(t *testing.T) {
-		leafNumber++
-		leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_012_%02d", leafNumber))
-		f129F132ApplyThrough(t, leaf, 11)
-		f129F132SeedScanLog(t, leaf, 1201, "absent", sql.NullInt64{}, sql.NullString{})
-		f129F132FixtureDropIdentity(t, leaf, true, true)
-		before := f129F132ScanSnapshot(t, leaf, false, false)
-		up := f129F132Apply(t, leaf, 12, MigrationDirectionUp)
-		f129F132AssertIdentityColumns(t, leaf, true, true)
-		f129F132AssertScanIdentity(t, leaf, 1201, sql.NullInt64{}, sql.NullString{})
-		if got := f129F132ScanSnapshot(t, leaf, true, true); !strings.Contains(got, `"api_key_id": null`) || !strings.Contains(got, `"api_key_name": null`) {
-			t.Fatalf("012 absent-column backfill snapshot = %s, want NULL identities", got)
-		}
-		down := f129F132Apply(t, leaf, 12, MigrationDirectionDown)
-		f129F132AssertVersion12Metadata(t, leaf, down)
-		f129F132AssertScanIdentity(t, leaf, 1201, sql.NullInt64{}, sql.NullString{})
-		if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
-			t.Fatalf("replay 012 up: %v", err)
-		}
-		if got := f129F132ScanSnapshot(t, leaf, false, false); got != before {
-			t.Fatalf("012 round trip changed legacy scan fields\ngot:  %s\nwant: %s", got, before)
-		}
-		f129F132AssertEvents(t, leaf, 12, []f129F132MigrationEvent{
-			{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-			{name: down.name, checksum: migrationChecksum(down.sql), success: true},
-			{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-		})
+		f129F132Migration012AbsentColumnsNullBackfillDownAndReplay(t, db, instance, &leafNumber)
 	})
 
 	t.Run("only_api_key_id_exists", func(t *testing.T) {
-		leafNumber++
-		leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_012_%02d", leafNumber))
-		f129F132ApplyThrough(t, leaf, 11)
-		f129F132SeedScanLog(t, leaf, 1202, "id-only", sql.NullInt64{Int64: 2202, Valid: true}, sql.NullString{String: "id-name", Valid: true})
-		f129F132FixtureDropIdentity(t, leaf, false, true)
-		f129F132Apply(t, leaf, 12, MigrationDirectionUp)
-		f129F132AssertIdentityColumns(t, leaf, true, true)
-		f129F132AssertScanIdentity(t, leaf, 1202, sql.NullInt64{Int64: 2202, Valid: true}, sql.NullString{})
-		f129F132Apply(t, leaf, 12, MigrationDirectionDown)
-		f129F132Apply(t, leaf, 12, MigrationDirectionUp)
-		f129F132AssertScanIdentity(t, leaf, 1202, sql.NullInt64{Int64: 2202, Valid: true}, sql.NullString{})
+		f129F132Migration012OnlyApiKeyIdExists(t, db, instance, &leafNumber)
 	})
 
 	t.Run("only_api_key_name_exists", func(t *testing.T) {
-		leafNumber++
-		leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_012_%02d", leafNumber))
-		f129F132ApplyThrough(t, leaf, 11)
-		f129F132SeedScanLog(t, leaf, 1203, "name-only", sql.NullInt64{Int64: 2203, Valid: true}, sql.NullString{String: "kept-name", Valid: true})
-		f129F132FixtureDropIdentity(t, leaf, true, false)
-		f129F132Apply(t, leaf, 12, MigrationDirectionUp)
-		f129F132AssertIdentityColumns(t, leaf, true, true)
-		f129F132AssertScanIdentity(t, leaf, 1203, sql.NullInt64{}, sql.NullString{String: "kept-name", Valid: true})
-		f129F132Apply(t, leaf, 12, MigrationDirectionDown)
-		f129F132Apply(t, leaf, 12, MigrationDirectionUp)
-		f129F132AssertScanIdentity(t, leaf, 1203, sql.NullInt64{}, sql.NullString{String: "kept-name", Valid: true})
+		f129F132Migration012OnlyApiKeyNameExists(t, db, instance, &leafNumber)
 	})
 
 	t.Run("baseline_owned_columns_and_fk_are_retained", func(t *testing.T) {
-		leafNumber++
-		leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_012_%02d", leafNumber))
-		f129F132ApplyThrough(t, leaf, 11)
-		f129F132SeedScanLog(t, leaf, 1204, "baseline", sql.NullInt64{Int64: 2204, Valid: true}, sql.NullString{String: "baseline-name", Valid: true})
-		beforeColumns := f129F132IdentityAttnums(t, leaf)
-		beforeFK := f129F132ScanLogFK(t, leaf)
-		up := f129F132Apply(t, leaf, 12, MigrationDirectionUp)
-		down := f129F132Apply(t, leaf, 12, MigrationDirectionDown)
-		if got := f129F132IdentityAttnums(t, leaf); !reflect.DeepEqual(got, beforeColumns) {
-			t.Fatalf("012 replaced baseline identity columns: got %v want %v", got, beforeColumns)
-		}
-		if got := f129F132ScanLogFK(t, leaf); got != beforeFK {
-			t.Fatalf("012 replaced baseline scan-log FK: got %q want %q", got, beforeFK)
-		}
-		f129F132AssertScanIdentity(t, leaf, 1204, sql.NullInt64{Int64: 2204, Valid: true}, sql.NullString{String: "baseline-name", Valid: true})
-		f129F132Exec(t, leaf, `DELETE FROM api_keys WHERE id=2204`)
-		f129F132AssertScanIdentity(t, leaf, 1204, sql.NullInt64{}, sql.NullString{String: "baseline-name", Valid: true})
-		f129F132AssertVersion12Metadata(t, leaf, down)
-		f129F132AssertEvents(t, leaf, 12, []f129F132MigrationEvent{
-			{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-			{name: down.name, checksum: migrationChecksum(down.sql), success: true},
-		})
+		f129F132Migration012BaselineOwnedColumnsAndFkAreRetained(t, db, instance, &leafNumber)
 	})
 
 	t.Run("transaction_failure_rolls_back_and_fixture_recovers", func(t *testing.T) {
-		leafNumber++
-		leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_012_%02d", leafNumber))
-		f129F132ApplyThrough(t, leaf, 11)
-		f129F132SeedScanLog(t, leaf, 1205, "failed", sql.NullInt64{}, sql.NullString{})
-		f129F132FixtureDropIdentity(t, leaf, true, true)
-		before := f129F132ScanSnapshot(t, leaf, false, false)
-		up := f129F132Embedded(t, 12, MigrationDirectionUp)
-		failed := up
-		failed.sql += `
+		f129F132Migration012TransactionFailureRollsBackAndFixtureRecovers(t, db, instance, &leafNumber)
+	})
+}
+
+func f129F132Migration012AbsentColumnsNullBackfillDownAndReplay(t *testing.T, db *sql.DB, instance migrationPostgresInstance, leafNumber *int) {
+	t.Helper()
+	(*leafNumber)++
+	leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_012_%02d", (*leafNumber)))
+	f129F132ApplyThrough(t, leaf, 11)
+	f129F132SeedScanLog(t, leaf, 1201, "absent", sql.NullInt64{}, sql.NullString{})
+	f129F132FixtureDropIdentity(t, leaf, true, true)
+	before := f129F132ScanSnapshot(t, leaf, false, false)
+	up := f129F132Apply(t, leaf, 12, MigrationDirectionUp)
+	f129F132AssertIdentityColumns(t, leaf, true, true)
+	f129F132AssertScanIdentity(t, leaf, 1201, sql.NullInt64{}, sql.NullString{})
+	if got := f129F132ScanSnapshot(t, leaf, true, true); !strings.Contains(got, `"api_key_id": null`) || !strings.Contains(got, `"api_key_name": null`) {
+		t.Fatalf("012 absent-column backfill snapshot = %s, want NULL identities", got)
+	}
+	down := f129F132Apply(t, leaf, 12, MigrationDirectionDown)
+	f129F132AssertVersion12Metadata(t, leaf, down)
+	f129F132AssertScanIdentity(t, leaf, 1201, sql.NullInt64{}, sql.NullString{})
+	if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
+		t.Fatalf("replay 012 up: %v", err)
+	}
+	if got := f129F132ScanSnapshot(t, leaf, false, false); got != before {
+		t.Fatalf("012 round trip changed legacy scan fields\ngot:  %s\nwant: %s", got, before)
+	}
+	f129F132AssertEvents(t, leaf, 12, []f129F132MigrationEvent{
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+		{name: down.name, checksum: migrationChecksum(down.sql), success: true},
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+	})
+}
+
+func f129F132Migration012OnlyApiKeyIdExists(t *testing.T, db *sql.DB, instance migrationPostgresInstance, leafNumber *int) {
+	t.Helper()
+	(*leafNumber)++
+	leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_012_%02d", (*leafNumber)))
+	f129F132ApplyThrough(t, leaf, 11)
+	f129F132SeedScanLog(t, leaf, 1202, "id-only", sql.NullInt64{Int64: 2202, Valid: true}, sql.NullString{String: "id-name", Valid: true})
+	f129F132FixtureDropIdentity(t, leaf, false, true)
+	f129F132Apply(t, leaf, 12, MigrationDirectionUp)
+	f129F132AssertIdentityColumns(t, leaf, true, true)
+	f129F132AssertScanIdentity(t, leaf, 1202, sql.NullInt64{Int64: 2202, Valid: true}, sql.NullString{})
+	f129F132Apply(t, leaf, 12, MigrationDirectionDown)
+	f129F132Apply(t, leaf, 12, MigrationDirectionUp)
+	f129F132AssertScanIdentity(t, leaf, 1202, sql.NullInt64{Int64: 2202, Valid: true}, sql.NullString{})
+}
+
+func f129F132Migration012OnlyApiKeyNameExists(t *testing.T, db *sql.DB, instance migrationPostgresInstance, leafNumber *int) {
+	t.Helper()
+	(*leafNumber)++
+	leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_012_%02d", (*leafNumber)))
+	f129F132ApplyThrough(t, leaf, 11)
+	f129F132SeedScanLog(t, leaf, 1203, "name-only", sql.NullInt64{Int64: 2203, Valid: true}, sql.NullString{String: "kept-name", Valid: true})
+	f129F132FixtureDropIdentity(t, leaf, true, false)
+	f129F132Apply(t, leaf, 12, MigrationDirectionUp)
+	f129F132AssertIdentityColumns(t, leaf, true, true)
+	f129F132AssertScanIdentity(t, leaf, 1203, sql.NullInt64{}, sql.NullString{String: "kept-name", Valid: true})
+	f129F132Apply(t, leaf, 12, MigrationDirectionDown)
+	f129F132Apply(t, leaf, 12, MigrationDirectionUp)
+	f129F132AssertScanIdentity(t, leaf, 1203, sql.NullInt64{}, sql.NullString{String: "kept-name", Valid: true})
+}
+
+func f129F132Migration012BaselineOwnedColumnsAndFkAreRetained(t *testing.T, db *sql.DB, instance migrationPostgresInstance, leafNumber *int) {
+	t.Helper()
+	(*leafNumber)++
+	leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_012_%02d", (*leafNumber)))
+	f129F132ApplyThrough(t, leaf, 11)
+	f129F132SeedScanLog(t, leaf, 1204, "baseline", sql.NullInt64{Int64: 2204, Valid: true}, sql.NullString{String: "baseline-name", Valid: true})
+	beforeColumns := f129F132IdentityAttnums(t, leaf)
+	beforeFK := f129F132ScanLogFK(t, leaf)
+	up := f129F132Apply(t, leaf, 12, MigrationDirectionUp)
+	down := f129F132Apply(t, leaf, 12, MigrationDirectionDown)
+	if got := f129F132IdentityAttnums(t, leaf); !reflect.DeepEqual(got, beforeColumns) {
+		t.Fatalf("012 replaced baseline identity columns: got %v want %v", got, beforeColumns)
+	}
+	if got := f129F132ScanLogFK(t, leaf); got != beforeFK {
+		t.Fatalf("012 replaced baseline scan-log FK: got %q want %q", got, beforeFK)
+	}
+	f129F132AssertScanIdentity(t, leaf, 1204, sql.NullInt64{Int64: 2204, Valid: true}, sql.NullString{String: "baseline-name", Valid: true})
+	f129F132Exec(t, leaf, `DELETE FROM api_keys WHERE id=2204`)
+	f129F132AssertScanIdentity(t, leaf, 1204, sql.NullInt64{}, sql.NullString{String: "baseline-name", Valid: true})
+	f129F132AssertVersion12Metadata(t, leaf, down)
+	f129F132AssertEvents(t, leaf, 12, []f129F132MigrationEvent{
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+		{name: down.name, checksum: migrationChecksum(down.sql), success: true},
+	})
+}
+
+func f129F132Migration012TransactionFailureRollsBackAndFixtureRecovers(t *testing.T, db *sql.DB, instance migrationPostgresInstance, leafNumber *int) {
+	t.Helper()
+	(*leafNumber)++
+	leaf := f129F132PrepareLeaf(t, db, instance.dsn, fmt.Sprintf("f129_f132_012_%02d", (*leafNumber)))
+	f129F132ApplyThrough(t, leaf, 11)
+	f129F132SeedScanLog(t, leaf, 1205, "failed", sql.NullInt64{}, sql.NullString{})
+	f129F132FixtureDropIdentity(t, leaf, true, true)
+	before := f129F132ScanSnapshot(t, leaf, false, false)
+	up := f129F132Embedded(t, 12, MigrationDirectionUp)
+	failed := up
+	failed.sql += `
 
 DO $$
 BEGIN
     RAISE EXCEPTION USING ERRCODE = '42P01', MESSAGE = 'fixture-only migration 012 failure';
 END $$;
 `
-		err := applyMigration(leaf.ctx, leaf.conn, failed)
-		f129F132ExpectSQLState(t, err, "42P01")
-		f129F132AssertIdentityColumns(t, leaf, false, false)
-		if got := f129F132ScanSnapshot(t, leaf, false, false); got != before {
-			t.Fatalf("failed transactional 012 changed scan rows\ngot:  %s\nwant: %s", got, before)
-		}
-		f129F132AssertDirtyMetadata(t, leaf, failed, 1)
-		f129F132AssertRunRefusesDirty(t, leaf, 12)
-		f129F132ClearDirty(t, leaf, 12)
-		if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
-			t.Fatalf("012 up after fixture-only dirty cleanup: %v", err)
-		}
-		f129F132AssertIdentityColumns(t, leaf, true, true)
-		f129F132AssertScanIdentity(t, leaf, 1205, sql.NullInt64{}, sql.NullString{})
-		down := f129F132Apply(t, leaf, 12, MigrationDirectionDown)
-		f129F132AssertVersion12Metadata(t, leaf, down)
-		f129F132AssertEvents(t, leaf, 12, []f129F132MigrationEvent{
-			{name: failed.name, checksum: migrationChecksum(failed.sql), success: false, dirty: true},
-			{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-			{name: down.name, checksum: migrationChecksum(down.sql), success: true},
-		})
+	err := applyMigration(leaf.ctx, leaf.conn, failed)
+	f129F132ExpectSQLState(t, err, "42P01")
+	f129F132AssertIdentityColumns(t, leaf, false, false)
+	if got := f129F132ScanSnapshot(t, leaf, false, false); got != before {
+		t.Fatalf("failed transactional 012 changed scan rows\ngot:  %s\nwant: %s", got, before)
+	}
+	f129F132AssertDirtyMetadata(t, leaf, failed, 1)
+	f129F132AssertRunRefusesDirty(t, leaf, 12)
+	f129F132ClearDirty(t, leaf, 12)
+	if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
+		t.Fatalf("012 up after fixture-only dirty cleanup: %v", err)
+	}
+	f129F132AssertIdentityColumns(t, leaf, true, true)
+	f129F132AssertScanIdentity(t, leaf, 1205, sql.NullInt64{}, sql.NullString{})
+	down := f129F132Apply(t, leaf, 12, MigrationDirectionDown)
+	f129F132AssertVersion12Metadata(t, leaf, down)
+	f129F132AssertEvents(t, leaf, 12, []f129F132MigrationEvent{
+		{name: failed.name, checksum: migrationChecksum(failed.sql), success: false, dirty: true},
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+		{name: down.name, checksum: migrationChecksum(down.sql), success: true},
 	})
 }
 
