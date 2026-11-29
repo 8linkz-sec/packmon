@@ -45,17 +45,19 @@ func TestParseBoolLiteralRejectsMalformedValues(t *testing.T) {
 	}
 }
 
+type strictEnvBoolCase struct {
+	name    string
+	value   string
+	want    bool
+	present bool
+	wantErr bool
+}
+
 func TestStrictEnvBoolDistinguishesUnsetEmptyValidAndInvalid(t *testing.T) {
 	const key = "PACKMON_TEST_F047_STRICT_BOOL"
 	const sentinel = "not-a-boolean-sentinel"
 
-	cases := []struct {
-		name    string
-		value   string
-		want    bool
-		present bool
-		wantErr bool
-	}{
+	cases := []strictEnvBoolCase{
 		{name: "unset", want: false, present: false},
 		{name: "empty", value: "", want: false, present: false},
 		{name: "whitespace", value: " \t ", want: false, present: false},
@@ -69,25 +71,30 @@ func TestStrictEnvBoolDistinguishesUnsetEmptyValidAndInvalid(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.name == "unset" {
-				t.Setenv(key, "previous-value")
-				if err := os.Unsetenv(key); err != nil {
-					t.Fatalf("unset %s: %v", key, err)
-				}
-			} else {
-				t.Setenv(key, tc.value)
-			}
-
-			got, present, err := strictEnvBool(key)
-			if got != tc.want || present != tc.present {
-				t.Fatalf("strictEnvBool(%q) = (%t, %t, %v), want (%t, %t, error=%t)", key, got, present, err, tc.want, tc.present, tc.wantErr)
-			}
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("strictEnvBool(%q) error = %v, want error=%t", key, err, tc.wantErr)
-			}
-			if err != nil && strings.Contains(err.Error(), sentinel) {
-				t.Fatalf("strictEnvBool(%q) error leaks environment value %q: %v", key, sentinel, err)
-			}
+			assertStrictEnvBoolCase(t, key, sentinel, tc)
 		})
+	}
+}
+
+func assertStrictEnvBoolCase(t *testing.T, key, sentinel string, tc strictEnvBoolCase) {
+	t.Helper()
+	if tc.name == "unset" {
+		t.Setenv(key, "previous-value")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("unset %s: %v", key, err)
+		}
+	} else {
+		t.Setenv(key, tc.value)
+	}
+
+	got, present, err := strictEnvBool(key)
+	if got != tc.want || present != tc.present {
+		t.Fatalf("strictEnvBool(%q) = (%t, %t, %v), want (%t, %t, error=%t)", key, got, present, err, tc.want, tc.present, tc.wantErr)
+	}
+	if (err != nil) != tc.wantErr {
+		t.Fatalf("strictEnvBool(%q) error = %v, want error=%t", key, err, tc.wantErr)
+	}
+	if err != nil && strings.Contains(err.Error(), sentinel) {
+		t.Fatalf("strictEnvBool(%q) error leaks environment value %q: %v", key, sentinel, err)
 	}
 }

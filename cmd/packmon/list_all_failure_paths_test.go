@@ -171,8 +171,14 @@ func TestCollectListAllInventoryPhaseRetainsValidDockerAndChocolateyRowsWithSani
 	if err != nil {
 		t.Fatalf("collectListAllInventoryPhase() error = %v", err)
 	}
+	assertOptionalInventoryRows(t, inventory.packages)
+	assertOptionalInventoryWarnings(t, inventory.warnings, root, stderr)
+}
+
+func assertOptionalInventoryRows(t *testing.T, packages []listAllPackage) {
+	t.Helper()
 	var dockerRows, chocoRows int
-	for _, row := range inventory.packages {
+	for _, row := range packages {
 		switch row.Ecosystem {
 		case domain.EcosystemDocker:
 			dockerRows++
@@ -181,10 +187,14 @@ func TestCollectListAllInventoryPhaseRetainsValidDockerAndChocolateyRowsWithSani
 		}
 	}
 	if dockerRows != 1 || chocoRows != 1 {
-		t.Fatalf("packages = %#v, want one valid Docker and Chocolatey row", inventory.packages)
+		t.Fatalf("packages = %#v, want one valid Docker and Chocolatey row", packages)
 	}
+}
+
+func assertOptionalInventoryWarnings(t *testing.T, warnings []string, root, stderr string) {
+	t.Helper()
 	var dockerWarnings, chocoWarnings int
-	for _, warning := range inventory.warnings {
+	for _, warning := range warnings {
 		if strings.HasPrefix(warning, "docker parse error in ") {
 			dockerWarnings++
 		}
@@ -196,7 +206,7 @@ func TestCollectListAllInventoryPhaseRetainsValidDockerAndChocolateyRowsWithSani
 		}
 	}
 	if dockerWarnings != 1 || chocoWarnings != 1 {
-		t.Fatalf("warnings = %#v, want exactly one parse warning per optional collector", inventory.warnings)
+		t.Fatalf("warnings = %#v, want exactly one parse warning per optional collector", warnings)
 	}
 	if strings.Contains(stderr, "\x1b") || strings.Contains(stderr, root) {
 		t.Fatalf("stderr leaked terminal controls or absolute root: %q", stderr)

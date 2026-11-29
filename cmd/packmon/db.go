@@ -147,9 +147,46 @@ func executeDBSync(ctx context.Context, run dbSyncRun) error {
 }
 
 func resolveDBSyncSettings(cmd *cobra.Command, cfg *cliConfig) (dbSyncSettings, error) {
-	source, err := dbSyncStringFlag(cmd, "source", "server")
+	if err := validateDBSyncSource(cmd, cfg); err != nil {
+		return dbSyncSettings{}, err
+	}
+	settings := dbSyncSettings{}
+	var err error
+	settings.serverURL, err = resolveDBSyncServerURL(cmd, cfg)
 	if err != nil {
 		return dbSyncSettings{}, err
+	}
+	settings.apiKey, err = resolveDBSyncAPIKey(cmd, cfg)
+	if err != nil {
+		return dbSyncSettings{}, err
+	}
+	settings.caCertFile, err = resolveDBSyncCACert(cmd, cfg)
+	if err != nil {
+		return dbSyncSettings{}, err
+	}
+	settings.allowInsecureHTTP, err = resolveDBSyncInsecureHTTP(cmd, cfg)
+	if err != nil {
+		return dbSyncSettings{}, err
+	}
+	settings.ecosystems, err = resolveDBSyncEcosystems(cmd, cfg)
+	if err != nil {
+		return dbSyncSettings{}, err
+	}
+	settings.timeout, err = resolveDBSyncTimeout(cmd, cfg)
+	if err != nil {
+		return dbSyncSettings{}, err
+	}
+	settings.full, err = dbSyncBoolFlag(cmd, "full", false)
+	if err != nil {
+		return dbSyncSettings{}, err
+	}
+	return settings, nil
+}
+
+func validateDBSyncSource(cmd *cobra.Command, cfg *cliConfig) error {
+	source, err := dbSyncStringFlag(cmd, "source", "server")
+	if err != nil {
+		return err
 	}
 	if cfg != nil && cfg.DB.SyncSource != "" {
 		source = cfg.DB.SyncSource
@@ -157,102 +194,116 @@ func resolveDBSyncSettings(cmd *cobra.Command, cfg *cliConfig) (dbSyncSettings, 
 	if commandFlagChanged(cmd, "source") {
 		source, err = dbSyncStringFlag(cmd, "source", "server")
 		if err != nil {
-			return dbSyncSettings{}, err
+			return err
 		}
 	}
 	if strings.TrimSpace(strings.ToLower(source)) != "server" {
-		return dbSyncSettings{}, fmt.Errorf("db sync source %q is not yet implemented (supported: server)", source)
+		return fmt.Errorf("db sync source %q is not yet implemented (supported: server)", source)
 	}
+	return nil
+}
 
-	settings := dbSyncSettings{}
+func resolveDBSyncServerURL(cmd *cobra.Command, cfg *cliConfig) (string, error) {
+	serverURL := ""
 	if cfg != nil && cfg.Server != "" {
-		settings.serverURL = cfg.Server
+		serverURL = cfg.Server
 	}
 	if envServer := strings.TrimSpace(os.Getenv("PACKMON_SERVER")); envServer != "" {
-		settings.serverURL = envServer
+		serverURL = envServer
 	}
 	if commandFlagChanged(cmd, "server") {
-		settings.serverURL, err = dbSyncTrimmedStringFlag(cmd, "server")
+		var err error
+		serverURL, err = dbSyncTrimmedStringFlag(cmd, "server")
 		if err != nil {
-			return dbSyncSettings{}, err
+			return "", err
 		}
 	}
-	if settings.serverURL == "" {
-		return dbSyncSettings{}, fmt.Errorf("missing server URL (use --server, PACKMON_SERVER, user-global config, or explicit --config)")
+	if serverURL == "" {
+		return "", fmt.Errorf("missing server URL (use --server, PACKMON_SERVER, user-global config, or explicit --config)")
 	}
-	if err := rejectSecretFlagValue(cmd, apiKeyFlagName, "PACKMON_API_KEY or config api_key_env"); err != nil {
-		return dbSyncSettings{}, err
-	}
+	return serverURL, nil
+}
 
+func resolveDBSyncAPIKey(cmd *cobra.Command, cfg *cliConfig) (string, error) {
+	if err := rejectSecretFlagValue(cmd, apiKeyFlagName, "PACKMON_API_KEY or config api_key_env"); err != nil {
+		return "", err
+	}
 	envAPIKey := strings.TrimSpace(os.Getenv("PACKMON_API_KEY"))
 	skipConfigAPIKeyEnv := envAPIKey != "" || commandFlagChanged(cmd, apiKeyFlagName)
+	apiKey := ""
 	if cfg != nil && cfg.APIKey != "" {
-		settings.apiKey = cfg.APIKey
+		apiKey = cfg.APIKey
 	}
 	if cfg != nil && cfg.APIKeyEnv != "" && !skipConfigAPIKeyEnv {
-		resolvedAPIKey, keyErr := resolveAPIKeyEnv(cfg.APIKeyEnv)
-		if keyErr != nil {
-			return dbSyncSettings{}, keyErr
+		resolvedAPIKey, err := resolveAPIKeyEnv(cfg.APIKeyEnv)
+		if err != nil {
+			return "", err
 		}
-		settings.apiKey = resolvedAPIKey
+		apiKey = resolvedAPIKey
 	}
 	if envAPIKey != "" {
-		settings.apiKey = envAPIKey
+		apiKey = envAPIKey
 	}
 	if commandFlagChanged(cmd, apiKeyFlagName) {
-		settings.apiKey, err = dbSyncTrimmedStringFlag(cmd, apiKeyFlagName)
-		if err != nil {
-			return dbSyncSettings{}, err
-		}
+		return dbSyncTrimmedStringFlag(cmd, apiKeyFlagName)
 	}
+	return apiKey, nil
+}
 
+func resolveDBSyncCACert(cmd *cobra.Command, cfg *cliConfig) (string, error) {
+	caCertFile := ""
 	if cfg != nil && cfg.CACert != "" {
-		settings.caCertFile = cfg.CACert
+		caCertFile = cfg.CACert
 	}
 	if envCACert := clientCACertEnvValue(); envCACert != "" {
-		settings.caCertFile = envCACert
+		caCertFile = envCACert
 	}
 	if commandFlagChanged(cmd, "cacert") {
-		settings.caCertFile, err = dbSyncTrimmedStringFlag(cmd, "cacert")
-		if err != nil {
-			return dbSyncSettings{}, err
-		}
+		return dbSyncTrimmedStringFlag(cmd, "cacert")
 	}
+	return caCertFile, nil
+}
 
+func resolveDBSyncInsecureHTTP(cmd *cobra.Command, cfg *cliConfig) (bool, error) {
+	allow := false
 	if cfg != nil {
-		settings.allowInsecureHTTP = boolValue(cfg.InsecureAllowHTTP, false)
+		allow = boolValue(cfg.InsecureAllowHTTP, false)
 	}
 	if strings.TrimSpace(os.Getenv("PACKMON_INSECURE_ALLOW_HTTP")) != "" {
-		parsed, _, parseErr := strictEnvBool("PACKMON_INSECURE_ALLOW_HTTP")
-		if parseErr != nil {
-			return dbSyncSettings{}, parseErr
+		parsed, _, err := strictEnvBool("PACKMON_INSECURE_ALLOW_HTTP")
+		if err != nil {
+			return false, err
 		}
-		settings.allowInsecureHTTP = parsed
+		allow = parsed
 	}
 	if commandFlagChanged(cmd, insecureAllowHTTPFlagName) {
-		settings.allowInsecureHTTP, err = dbSyncBoolFlag(cmd, insecureAllowHTTPFlagName, false)
-		if err != nil {
-			return dbSyncSettings{}, err
-		}
+		return dbSyncBoolFlag(cmd, insecureAllowHTTPFlagName, false)
 	}
+	return allow, nil
+}
 
+func resolveDBSyncEcosystems(cmd *cobra.Command, cfg *cliConfig) ([]string, error) {
+	var ecosystems []string
 	if cfg != nil && len(cfg.Ecosystems) > 0 {
-		settings.ecosystems = append(settings.ecosystems, cfg.Ecosystems...)
+		ecosystems = append(ecosystems, cfg.Ecosystems...)
 	}
 	if envEcosystems := strings.TrimSpace(os.Getenv("PACKMON_ECOSYSTEMS")); envEcosystems != "" {
-		settings.ecosystems = splitCSV(envEcosystems)
+		ecosystems = splitCSV(envEcosystems)
 	}
 	if commandFlagChanged(cmd, "ecosystems") {
-		flagEcosystems, flagErr := dbSyncStringFlag(cmd, "ecosystems", "")
-		if flagErr != nil {
-			return dbSyncSettings{}, flagErr
+		flagEcosystems, err := dbSyncStringFlag(cmd, "ecosystems", "")
+		if err != nil {
+			return nil, err
 		}
-		settings.ecosystems = splitCSV(flagEcosystems)
+		ecosystems = splitCSV(flagEcosystems)
 	}
+	return ecosystems, nil
+}
 
+func resolveDBSyncTimeout(cmd *cobra.Command, cfg *cliConfig) (time.Duration, error) {
 	timeoutSeconds, err := dbSyncIntFlag(cmd, "timeout", 60)
 	if err != nil {
-		return dbSyncSettings{}, err
+		return 0, err
 	}
 	if cfg != nil && cfg.Timeout > 0 {
 		timeoutSeconds = cfg.Timeout
@@ -260,30 +311,20 @@ func resolveDBSyncSettings(cmd *cobra.Command, cfg *cliConfig) (dbSyncSettings, 
 	if envTimeout := strings.TrimSpace(os.Getenv("PACKMON_TIMEOUT")); envTimeout != "" {
 		parsed, parseErr := parseTimeoutSeconds(envTimeout)
 		if parseErr != nil {
-			return dbSyncSettings{}, fmt.Errorf("PACKMON_TIMEOUT: %w", parseErr)
+			return 0, fmt.Errorf("PACKMON_TIMEOUT: %w", parseErr)
 		}
 		if _, err := timeoutSecondsDuration("PACKMON_TIMEOUT", parsed); err != nil {
-			return dbSyncSettings{}, err
+			return 0, err
 		}
 		timeoutSeconds = parsed
 	}
 	if commandFlagChanged(cmd, "timeout") {
 		timeoutSeconds, err = dbSyncIntFlag(cmd, "timeout", 60)
 		if err != nil {
-			return dbSyncSettings{}, err
+			return 0, err
 		}
 	}
-	settings.timeout, err = timeoutSecondsDuration("timeout", timeoutSeconds)
-	if err != nil {
-		return dbSyncSettings{}, err
-	}
-
-	settings.full, err = dbSyncBoolFlag(cmd, "full", false)
-	if err != nil {
-		return dbSyncSettings{}, err
-	}
-
-	return settings, nil
+	return timeoutSecondsDuration("timeout", timeoutSeconds)
 }
 
 func dbSyncTrimmedStringFlag(cmd *cobra.Command, name string) (string, error) {

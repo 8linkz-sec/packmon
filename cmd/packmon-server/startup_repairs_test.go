@@ -266,65 +266,71 @@ func TestRunPackageNameStartupRepairStructuredLogs(t *testing.T) {
 
 	t.Run("success", func(t *testing.T) {
 		t.Parallel()
-
-		var logs bytes.Buffer
-		logger := slog.New(slog.NewJSONHandler(&logs, nil))
-		runPackageNameStartupRepair(context.Background(), time.Second, logger, func(context.Context) (int, error) {
-			return 4, nil
-		})
-
-		var record map[string]any
-		if err := json.Unmarshal(logs.Bytes(), &record); err != nil {
-			t.Fatalf("decode success log: %v; log = %q", err, logs.String())
-		}
-		if record["level"] != "INFO" {
-			t.Fatalf("level = %v, want INFO", record["level"])
-		}
-		if record["msg"] != "startup repair: normalized package names" {
-			t.Fatalf("msg = %v, want normalized-package success message", record["msg"])
-		}
-		if record["repaired"] != float64(4) {
-			t.Fatalf("repaired = %v, want 4", record["repaired"])
-		}
-		if _, ok := record["error"]; ok {
-			t.Fatalf("success log unexpectedly has error field: %v", record["error"])
-		}
+		assertStartupRepairSuccessLog(t)
 	})
 
 	t.Run("failure", func(t *testing.T) {
 		t.Parallel()
-
-		var logs bytes.Buffer
-		logger := slog.New(slog.NewJSONHandler(&logs, nil))
-		longError := errors.New(strings.Repeat("x", errorLogMaxBytes*2))
-		runPackageNameStartupRepair(context.Background(), time.Second, logger, func(context.Context) (int, error) {
-			return 9, longError
-		})
-
-		var record map[string]any
-		if err := json.Unmarshal(logs.Bytes(), &record); err != nil {
-			t.Fatalf("decode failure log: %v; log = %q", err, logs.String())
-		}
-		if record["level"] != "WARN" {
-			t.Fatalf("level = %v, want WARN", record["level"])
-		}
-		if record["msg"] != "startup repair: failed to normalize package names" {
-			t.Fatalf("msg = %v, want package-name failure message", record["msg"])
-		}
-		if _, ok := record["repaired"]; ok {
-			t.Fatalf("failure log unexpectedly has repaired field: %v", record["repaired"])
-		}
-		loggedError, ok := record["error"].(string)
-		if !ok {
-			t.Fatalf("error = %T(%v), want string", record["error"], record["error"])
-		}
-		if len(loggedError) > errorLogMaxBytes {
-			t.Fatalf("logged error length = %d, want at most %d bytes", len(loggedError), errorLogMaxBytes)
-		}
-		if !strings.HasSuffix(loggedError, "...[truncated]") {
-			t.Fatalf("logged error = %q, want truncation marker", loggedError)
-		}
+		assertStartupRepairFailureLog(t)
 	})
+}
+
+func assertStartupRepairSuccessLog(t *testing.T) {
+	t.Helper()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	runPackageNameStartupRepair(context.Background(), time.Second, logger, func(context.Context) (int, error) {
+		return 4, nil
+	})
+	var record map[string]any
+	if err := json.Unmarshal(logs.Bytes(), &record); err != nil {
+		t.Fatalf("decode success log: %v; log = %q", err, logs.String())
+	}
+	if record["level"] != "INFO" {
+		t.Fatalf("level = %v, want INFO", record["level"])
+	}
+	if record["msg"] != "startup repair: normalized package names" {
+		t.Fatalf("msg = %v, want normalized-package success message", record["msg"])
+	}
+	if record["repaired"] != float64(4) {
+		t.Fatalf("repaired = %v, want 4", record["repaired"])
+	}
+	if _, ok := record["error"]; ok {
+		t.Fatalf("success log unexpectedly has error field: %v", record["error"])
+	}
+}
+
+func assertStartupRepairFailureLog(t *testing.T) {
+	t.Helper()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	longError := errors.New(strings.Repeat("x", errorLogMaxBytes*2))
+	runPackageNameStartupRepair(context.Background(), time.Second, logger, func(context.Context) (int, error) {
+		return 9, longError
+	})
+	var record map[string]any
+	if err := json.Unmarshal(logs.Bytes(), &record); err != nil {
+		t.Fatalf("decode failure log: %v; log = %q", err, logs.String())
+	}
+	if record["level"] != "WARN" {
+		t.Fatalf("level = %v, want WARN", record["level"])
+	}
+	if record["msg"] != "startup repair: failed to normalize package names" {
+		t.Fatalf("msg = %v, want package-name failure message", record["msg"])
+	}
+	if _, ok := record["repaired"]; ok {
+		t.Fatalf("failure log unexpectedly has repaired field: %v", record["repaired"])
+	}
+	loggedError, ok := record["error"].(string)
+	if !ok {
+		t.Fatalf("error = %T(%v), want string", record["error"], record["error"])
+	}
+	if len(loggedError) > errorLogMaxBytes {
+		t.Fatalf("logged error length = %d, want at most %d bytes", len(loggedError), errorLogMaxBytes)
+	}
+	if !strings.HasSuffix(loggedError, "...[truncated]") {
+		t.Fatalf("logged error = %q, want truncation marker", loggedError)
+	}
 }
 
 func TestRunStartupRepairsWithNilLogger(t *testing.T) {
