@@ -18,7 +18,13 @@ import (
 
 func TestF224LifecycleHelpersNormalizeContextAndDates(t *testing.T) {
 	t.Parallel()
+	assertF224LocalPackageChunkContext(t)
+	assertF224NormalizedLifecycleQueries(t)
+	assertF224SQLiteDateParsing(t)
+}
 
+func assertF224LocalPackageChunkContext(t *testing.T) {
+	t.Helper()
 	if got := localPackageChunkContext(localPackagePredicateChunk{}); got != "requested packages" {
 		t.Fatalf("localPackageChunkContext(empty) = %q", got)
 	}
@@ -35,7 +41,10 @@ func TestF224LifecycleHelpersNormalizeContextAndDates(t *testing.T) {
 	if got, want := localPackageChunkContext(chunk), "npm/alpha, pypi/beta, nuget/gamma, +2 more"; got != want {
 		t.Fatalf("localPackageChunkContext(truncated) = %q, want %q", got, want)
 	}
+}
 
+func assertF224NormalizedLifecycleQueries(t *testing.T) {
+	t.Helper()
 	for _, tc := range []struct {
 		name string
 		in   db.PackageQuery
@@ -58,7 +67,6 @@ func TestF224LifecycleHelpersNormalizeContextAndDates(t *testing.T) {
 			}
 		})
 	}
-	assertF224SQLiteDateParsing(t)
 }
 
 func assertF224SQLiteDateParsing(t *testing.T) {

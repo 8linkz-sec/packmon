@@ -360,7 +360,10 @@ func (s *Store) StreamLocalScanHistory(ctx context.Context, emit func(ScanEntry)
 		return fmt.Errorf("query local scan history: %w", err)
 	}
 	defer ioutils.CloseSilently(rows)
+	return streamLocalScanHistoryRows(rows, emit)
+}
 
+func streamLocalScanHistoryRows(rows *sql.Rows, emit func(ScanEntry) error) error {
 	for rows.Next() {
 		entry, err := scanHistoryEntry(rows, "scan local scan-history row", "decode local scan-history row")
 		if err != nil {

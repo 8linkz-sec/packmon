@@ -135,6 +135,31 @@ func (s *Store) GetRecentScans(ctx context.Context, repo string, limit int) ([]S
 }
 
 func (s *Store) getRecentScansPage(ctx context.Context, repo string, limit, offset int) ([]ScanEntry, error) {
+	query, args := recentScansQuery(repo, limit, offset)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: query scan history: %w", err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+
+	var entries []ScanEntry
+	for rows.Next() {
+		entry, err := scanHistoryEntry(rows, "sqlite: scan history row", "sqlite: decode scan history row")
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("sqlite: iterate scan history: %w", err)
+	}
+
+	return entries, nil
+}
+
+func recentScansQuery(repo string, limit, offset int) (string, []interface{}) {
 	noLimit := limit < 0
 	if limit == 0 {
 		limit = 50
@@ -165,27 +190,7 @@ func (s *Store) getRecentScansPage(ctx context.Context, repo string, limit, offs
 		args = append(args, limit, offset)
 	}
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("sqlite: query scan history: %w", err)
-	}
-	defer func() {
-		_ = rows.Close()
-	}()
-
-	var entries []ScanEntry
-	for rows.Next() {
-		entry, err := scanHistoryEntry(rows, "sqlite: scan history row", "sqlite: decode scan history row")
-		if err != nil {
-			return nil, err
-		}
-		entries = append(entries, entry)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("sqlite: iterate scan history: %w", err)
-	}
-
-	return entries, nil
+	return query, args
 }
 
 func scanHistoryEntry(rows *sql.Rows, scanError, decodeError string) (ScanEntry, error) {

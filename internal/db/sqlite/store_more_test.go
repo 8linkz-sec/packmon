@@ -159,6 +159,25 @@ func TestMigrateSchemaAddsRowKeyToOldVulnerabilityTable(t *testing.T) {
 	}
 	defer ioutils.CloseSilently(rawDB)
 
+	seedOldVulnerabilitySchema(t, rawDB)
+
+	if hasRowKey, err := tableHasColumn(rawDB, "vulnerabilities_local", "row_key"); err != nil || hasRowKey {
+		t.Fatalf("tableHasColumn(before) = %v, %v; want false nil", hasRowKey, err)
+	}
+	if err := migrateSchema(rawDB); err != nil {
+		t.Fatalf("migrateSchema() error = %v", err)
+	}
+	assertMigratedVulnerabilityColumns(t, rawDB)
+
+	assertMigratedStoredFindingDefaults(t, rawDB)
+
+	if err := migrateSchema(rawDB); err != nil {
+		t.Fatalf("migrateSchema(idempotent) error = %v", err)
+	}
+}
+
+func seedOldVulnerabilitySchema(t *testing.T, rawDB *sql.DB) {
+	t.Helper()
 	if _, err := rawDB.Exec(`
 		CREATE TABLE vulnerabilities_local (
 			id TEXT NOT NULL,
@@ -187,15 +206,10 @@ func TestMigrateSchemaAddsRowKeyToOldVulnerabilityTable(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("create old schema: %v", err)
 	}
+}
 
-	if hasRowKey, err := tableHasColumn(rawDB, "vulnerabilities_local", "row_key"); err != nil || hasRowKey {
-		t.Fatalf("tableHasColumn(before) = %v, %v; want false nil", hasRowKey, err)
-	}
-	if err := migrateSchema(rawDB); err != nil {
-		t.Fatalf("migrateSchema() error = %v", err)
-	}
-	assertMigratedVulnerabilityColumns(t, rawDB)
-
+func assertMigratedStoredFindingDefaults(t *testing.T, rawDB *sql.DB) {
+	t.Helper()
 	var rowKey, versionsAffected, referencesJSON, source string
 	if err := rawDB.QueryRow(`SELECT row_key, versions_affected, references_json, source FROM vulnerabilities_local WHERE id = 'GHSA-old'`).Scan(&rowKey, &versionsAffected, &referencesJSON, &source); err != nil {
 		t.Fatalf("read migrated row key: %v", err)
@@ -217,10 +231,6 @@ func TestMigrateSchemaAddsRowKeyToOldVulnerabilityTable(t *testing.T) {
 	}
 	if source != "local" {
 		t.Fatalf("malicious source = %q, want local", source)
-	}
-
-	if err := migrateSchema(rawDB); err != nil {
-		t.Fatalf("migrateSchema(idempotent) error = %v", err)
 	}
 }
 
