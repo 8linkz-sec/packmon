@@ -33,300 +33,360 @@ func TestF123F128MigrationContractsAgainstPostgres(t *testing.T) {
 	db.SetMaxOpenConns(4)
 
 	t.Run("migration_008_malicious_tombstones", func(t *testing.T) {
-		t.Run("populated_round_trip_catalog_and_repeatability", func(t *testing.T) {
-			ctx := f123F128PrepareLeaf(t, db)
-			f123F128AssertStatementCounts(t, 8, 2, 2)
-			f123F128ApplyThrough(t, ctx, db, 7)
-			f123F128SeedMaliciousFindings(t, ctx, db)
-
-			before := f123F128Snapshot(t, ctx, db, `SELECT id, ecosystem, name, versions, source, risk_type, severity, summary, description, reference_urls, origin_ref, published, created_at, updated_at, created_by FROM malicious_findings ORDER BY id`)
-			up := f123F128Apply(t, ctx, db, 8, MigrationDirectionUp)
-			f123F128AssertCleanMetadata(t, ctx, db, up, 1)
-			f123F128AssertColumn(t, ctx, db, "malicious_findings", "removed_at", f123F128Column{"timestamp with time zone", "YES", ""})
-			f123F128AssertIndex(t, ctx, db, "idx_malicious_removed_at", f123F128Index{"malicious_findings", false, "removed_at", ""})
-			f123F128AssertNullCount(t, ctx, db, "malicious_findings", "removed_at", 2)
-			f123F128Exec(t, ctx, db, `UPDATE malicious_findings SET removed_at = '2026-01-02T03:04:05Z' WHERE id = 'MAL-REMOVED'`)
-
-			down := f123F128Apply(t, ctx, db, 8, MigrationDirectionDown)
-			f123F128AssertCleanMetadata(t, ctx, db, down, 2)
-			f123F128AssertColumnAbsent(t, ctx, db, "malicious_findings", "removed_at")
-			f123F128AssertRelationAbsent(t, ctx, db, "idx_malicious_removed_at")
-			if got := f123F128Snapshot(t, ctx, db, `SELECT id, ecosystem, name, versions, source, risk_type, severity, summary, description, reference_urls, origin_ref, published, created_at, updated_at, created_by FROM malicious_findings ORDER BY id`); got != before {
-				t.Fatalf("008 down changed surviving malicious finding fields\ngot:  %s\nwant: %s", got, before)
-			}
-
-			f123F128Apply(t, ctx, db, 8, MigrationDirectionDown)
-			f123F128AssertColumnAbsent(t, ctx, db, "malicious_findings", "removed_at")
-			f123F128Apply(t, ctx, db, 8, MigrationDirectionUp)
-			f123F128AssertColumn(t, ctx, db, "malicious_findings", "removed_at", f123F128Column{"timestamp with time zone", "YES", ""})
-			f123F128AssertIndex(t, ctx, db, "idx_malicious_removed_at", f123F128Index{"malicious_findings", false, "removed_at", ""})
-			f123F128AssertNullCount(t, ctx, db, "malicious_findings", "removed_at", 2)
-		})
-
-		t.Run("up_collision_is_atomic_and_dirty_run_is_refused", func(t *testing.T) {
-			ctx := f123F128PrepareLeaf(t, db)
-			f123F128ApplyThrough(t, ctx, db, 7)
-			f123F128SeedMaliciousFindings(t, ctx, db)
-			f123F128Exec(t, ctx, db, `CREATE INDEX idx_malicious_removed_at ON malicious_findings(name)`)
-			up := f123F128Embedded(t, 8, MigrationDirectionUp)
-			started := time.Now().UTC()
-			err := applyMigration(ctx, db, up)
-			finished := time.Now().UTC()
-			if err == nil || !strings.Contains(err.Error(), "idx_malicious_removed_at") {
-				t.Fatalf("008 up collision error = %v, want idx_malicious_removed_at conflict", err)
-			}
-			f123F128AssertColumnAbsent(t, ctx, db, "malicious_findings", "removed_at")
-			f123F128AssertIndex(t, ctx, db, "idx_malicious_removed_at", f123F128Index{"malicious_findings", false, "name", ""})
-			f123F128AssertDirtyMetadata(t, ctx, db, up, started, finished, 1)
-			f123F128AssertRunRefusesDirty(t, ctx, instance.dsn, 8)
-			f123F128AssertColumnAbsent(t, ctx, db, "malicious_findings", "removed_at")
-
-			f123F128ClearDirty(t, ctx, db, 8)
-			f123F128Exec(t, ctx, db, `DROP INDEX idx_malicious_removed_at`)
-			f123F128Apply(t, ctx, db, 8, MigrationDirectionUp)
-			f123F128AssertColumn(t, ctx, db, "malicious_findings", "removed_at", f123F128Column{"timestamp with time zone", "YES", ""})
-			f123F128AssertIndex(t, ctx, db, "idx_malicious_removed_at", f123F128Index{"malicious_findings", false, "removed_at", ""})
-			f123F128AssertTargetEvents(t, ctx, db, up, 2, 1, 1)
-		})
-
-		t.Run("down_dependency_is_atomic_and_recoverable", func(t *testing.T) {
-			ctx := f123F128PrepareLeaf(t, db)
-			f123F128ApplyThrough(t, ctx, db, 8)
-			f123F128SeedMaliciousFindings(t, ctx, db)
-			f123F128Exec(t, ctx, db, `CREATE VIEW f123_f128_removed_view AS SELECT id, removed_at FROM malicious_findings`)
-			down := f123F128Embedded(t, 8, MigrationDirectionDown)
-			started := time.Now().UTC()
-			err := applyMigration(ctx, db, down)
-			finished := time.Now().UTC()
-			if err == nil || !strings.Contains(err.Error(), "other objects depend") {
-				t.Fatalf("008 down dependency error = %v, want dependent-view failure", err)
-			}
-			f123F128AssertColumn(t, ctx, db, "malicious_findings", "removed_at", f123F128Column{"timestamp with time zone", "YES", ""})
-			f123F128AssertIndex(t, ctx, db, "idx_malicious_removed_at", f123F128Index{"malicious_findings", false, "removed_at", ""})
-			f123F128AssertDirtyMetadata(t, ctx, db, down, started, finished, 2)
-			f123F128AssertRunRefusesDirty(t, ctx, instance.dsn, 8)
-
-			f123F128ClearDirty(t, ctx, db, 8)
-			f123F128Exec(t, ctx, db, `DROP VIEW f123_f128_removed_view`)
-			f123F128Apply(t, ctx, db, 8, MigrationDirectionDown)
-			f123F128AssertColumnAbsent(t, ctx, db, "malicious_findings", "removed_at")
-			f123F128AssertRelationAbsent(t, ctx, db, "idx_malicious_removed_at")
-			f123F128AssertTargetEvents(t, ctx, db, down, 3, 1, 1)
-		})
+		f123F128Migration008MaliciousTombstones(t, db, instance)
 	})
 
 	t.Run("migration_009_reputation_risk_status", func(t *testing.T) {
-		t.Run("selective_conversion_exact_restore_and_catalog", func(t *testing.T) {
-			ctx := f123F128PrepareLeaf(t, db)
-			f123F128AssertStatementCounts(t, 9, 5, 5)
-			f123F128ApplyThrough(t, ctx, db, 8)
-			f123F128SeedReputationRows(t, ctx, db)
-			before := f123F128ReadReputationRows(t, ctx, db)
-
-			up := f123F128Apply(t, ctx, db, 9, MigrationDirectionUp)
-			f123F128AssertCleanMetadata(t, ctx, db, up, 1)
-			f123F128AssertRiskConversion(t, ctx, db, "convert-assessment", before["convert-assessment"], true)
-			f123F128AssertRiskConversion(t, ctx, db, "convert-absent", before["convert-absent"], false)
-			f123F128AssertRiskConversion(t, ctx, db, "convert-null", before["convert-null"], false)
-			afterUp := f123F128ReadReputationRows(t, ctx, db)
-			f123F128AssertReputationExclusionsUnchanged(t, ctx, db, before)
-			f123F128AssertReputationConstraint(t, ctx, db)
-			f123F128AssertIndex(t, ctx, db, "idx_reputation_due", f123F128Index{"package_reputation_cache", false, "source,ecosystem,name,next_check_at", "status=anyarray['pending','error','malicious','removed','risk','clean','not_found']"})
-
-			f123F128Exec(t, ctx, db, `
-				INSERT INTO package_reputation_cache(ecosystem,name,version,source,status,severity,summary,description,evidence,updated_at) VALUES
-				('npm','unmarked-risk','1','reversinglabs','risk','LOW','later risk','later description','{"keep":"unmarked"}','2026-03-01Z'),
-				('npm','invalid-marker','1','reversinglabs','risk','LOW','invalid marker','unchanged','{"packmon_migration_009":{"previous_status":"bogus"},"keep":"invalid"}','2026-03-02Z'),
-				('npm','changed-current-status','1','reversinglabs','risk','LOW','changed status','unchanged','{"packmon_migration_009":{"previous_status":"malicious","previous_severity":"MEDIUM","previous_summary":"old","previous_description":"old","previous_assessment":"old"},"assessment":"risk"}','2026-03-03Z')`)
-			f123F128Exec(t, ctx, db, `UPDATE package_reputation_cache SET status = 'clean' WHERE name = 'changed-current-status'`)
-			controls := f123F128Snapshot(t, ctx, db, `SELECT name,status,severity,summary,description,evidence,updated_at FROM package_reputation_cache WHERE name IN ('unmarked-risk','invalid-marker','changed-current-status') ORDER BY name`)
-			f123F128AssertDatabaseClockAfter(t, ctx, db, afterUp["convert-assessment"].updatedAt)
-			f123F128AssertDatabaseClockAfter(t, ctx, db, afterUp["convert-absent"].updatedAt)
-			f123F128AssertDatabaseClockAfter(t, ctx, db, afterUp["convert-null"].updatedAt)
-
-			down := f123F128Apply(t, ctx, db, 9, MigrationDirectionDown)
-			f123F128AssertCleanMetadata(t, ctx, db, down, 2)
-			f123F128AssertReputationRestored(t, ctx, db, "convert-assessment", before["convert-assessment"], afterUp["convert-assessment"], true)
-			f123F128AssertReputationRestored(t, ctx, db, "convert-absent", before["convert-absent"], afterUp["convert-absent"], false)
-			f123F128AssertReputationRestored(t, ctx, db, "convert-null", before["convert-null"], afterUp["convert-null"], false)
-			f123F128AssertReputationExclusionsUnchanged(t, ctx, db, before)
-			if got := f123F128Snapshot(t, ctx, db, `SELECT name,status,severity,summary,description,evidence,updated_at FROM package_reputation_cache WHERE name IN ('unmarked-risk','invalid-marker','changed-current-status') ORDER BY name`); got != controls {
-				t.Fatalf("009 down changed unmarked, invalid-marker, or non-risk controls\ngot:  %s\nwant: %s", got, controls)
-			}
-			f123F128AssertReputationConstraint(t, ctx, db)
-			f123F128AssertIndex(t, ctx, db, "idx_reputation_due", f123F128Index{"package_reputation_cache", false, "source,ecosystem,name,next_check_at", "status=anyarray['pending','error','malicious','removed','clean','not_found']"})
-
-			restored := f123F128Snapshot(t, ctx, db, `SELECT name,status,severity,summary,description,evidence,updated_at FROM package_reputation_cache ORDER BY name`)
-			f123F128Apply(t, ctx, db, 9, MigrationDirectionDown)
-			if got := f123F128Snapshot(t, ctx, db, `SELECT name,status,severity,summary,description,evidence,updated_at FROM package_reputation_cache ORDER BY name`); got != restored {
-				t.Fatalf("repeated 009 down changed restored rows\ngot:  %s\nwant: %s", got, restored)
-			}
-		})
-
-		t.Run("up_catalog_collision_is_atomic_and_recoverable", func(t *testing.T) {
-			ctx := f123F128PrepareLeaf(t, db)
-			f123F128ApplyThrough(t, ctx, db, 8)
-			f123F128SeedReputationRows(t, ctx, db)
-			before := f123F128ReadReputationRows(t, ctx, db)
-			f123F128Exec(t, ctx, db, `DROP INDEX idx_reputation_due`)
-			f123F128Exec(t, ctx, db, `CREATE TABLE idx_reputation_due(id integer)`)
-			up := f123F128Embedded(t, 9, MigrationDirectionUp)
-			started := time.Now().UTC()
-			err := applyMigration(ctx, db, up)
-			finished := time.Now().UTC()
-			if err == nil || !strings.Contains(err.Error(), "idx_reputation_due") {
-				t.Fatalf("009 up catalog collision error = %v, want idx_reputation_due failure", err)
-			}
-			f123F128AssertReputationRowsEqual(t, ctx, db, before)
-			f123F128AssertStatusRejected(t, ctx, db, "risk")
-			f123F128AssertRelationKind(t, ctx, db, "idx_reputation_due", "r")
-			f123F128AssertDirtyMetadata(t, ctx, db, up, started, finished, 1)
-			f123F128AssertRunRefusesDirty(t, ctx, instance.dsn, 9)
-
-			f123F128ClearDirty(t, ctx, db, 9)
-			f123F128Exec(t, ctx, db, `DROP TABLE idx_reputation_due`)
-			f123F128Exec(t, ctx, db, `CREATE INDEX idx_reputation_due ON package_reputation_cache(source, ecosystem, name, next_check_at) WHERE status IN ('pending','error','malicious','removed','clean','not_found')`)
-			f123F128Apply(t, ctx, db, 9, MigrationDirectionUp)
-			f123F128AssertRiskConversion(t, ctx, db, "convert-assessment", before["convert-assessment"], true)
-			f123F128AssertTargetEvents(t, ctx, db, up, 2, 1, 1)
-		})
-
-		t.Run("down_catalog_collision_is_atomic_and_recoverable", func(t *testing.T) {
-			ctx := f123F128PrepareLeaf(t, db)
-			f123F128ApplyThrough(t, ctx, db, 8)
-			f123F128SeedReputationRows(t, ctx, db)
-			before := f123F128ReadReputationRows(t, ctx, db)
-			f123F128Apply(t, ctx, db, 9, MigrationDirectionUp)
-			afterUp := f123F128ReadReputationRows(t, ctx, db)
-			converted := f123F128Snapshot(t, ctx, db, `SELECT name,status,severity,summary,description,evidence,updated_at FROM package_reputation_cache ORDER BY name`)
-			f123F128Exec(t, ctx, db, `DROP INDEX idx_reputation_due`)
-			f123F128Exec(t, ctx, db, `CREATE TABLE idx_reputation_due(id integer)`)
-			down := f123F128Embedded(t, 9, MigrationDirectionDown)
-			started := time.Now().UTC()
-			err := applyMigration(ctx, db, down)
-			finished := time.Now().UTC()
-			if err == nil || !strings.Contains(err.Error(), "idx_reputation_due") {
-				t.Fatalf("009 down catalog collision error = %v, want idx_reputation_due failure", err)
-			}
-			if got := f123F128Snapshot(t, ctx, db, `SELECT name,status,severity,summary,description,evidence,updated_at FROM package_reputation_cache ORDER BY name`); got != converted {
-				t.Fatalf("failed transactional 009 down changed rows\ngot:  %s\nwant: %s", got, converted)
-			}
-			f123F128AssertRelationKind(t, ctx, db, "idx_reputation_due", "r")
-			f123F128AssertDirtyMetadata(t, ctx, db, down, started, finished, 2)
-			f123F128AssertRunRefusesDirty(t, ctx, instance.dsn, 9)
-
-			f123F128ClearDirty(t, ctx, db, 9)
-			f123F128Exec(t, ctx, db, `DROP TABLE idx_reputation_due`)
-			f123F128Exec(t, ctx, db, `CREATE INDEX idx_reputation_due ON package_reputation_cache(source, ecosystem, name, next_check_at) WHERE status IN ('pending','error','malicious','removed','risk','clean','not_found')`)
-			f123F128AssertDatabaseClockAfter(t, ctx, db, afterUp["convert-assessment"].updatedAt)
-			f123F128Apply(t, ctx, db, 9, MigrationDirectionDown)
-			f123F128AssertReputationRestored(t, ctx, db, "convert-assessment", before["convert-assessment"], afterUp["convert-assessment"], true)
-			f123F128AssertTargetEvents(t, ctx, db, down, 3, 1, 1)
-		})
+		f123F128Migration009ReputationRiskStatus(t, db, instance)
 	})
 
 	t.Run("migration_010_affected_packages_updated_at", func(t *testing.T) {
-		t.Run("populated_round_trip_catalog_delta_and_retries", func(t *testing.T) {
-			ctx := f123F128PrepareLeaf(t, db)
-			f123F128AssertStatementCounts(t, 10, 2, 2)
-			f123F128ApplyThrough(t, ctx, db, 9)
-			f123F128SeedAffectedPackages(t, ctx, db)
-			before := f123F128Snapshot(t, ctx, db, `SELECT id,vulnerability_id,ecosystem,name,version_ranges,versions_affected FROM affected_packages ORDER BY id`)
-			lowerBound := f123F128DatabaseClock(t, ctx, db)
-			up := f123F128Apply(t, ctx, db, 10, MigrationDirectionUp)
-			upperBound := f123F128DatabaseClock(t, ctx, db)
-			f123F128AssertCleanMetadata(t, ctx, db, up, 1)
-			f123F128AssertAffectedTimestampContract(t, ctx, db, lowerBound, upperBound)
-			f123F128AssertColumn(t, ctx, db, "affected_packages", "updated_at", f123F128Column{"timestamp with time zone", "NO", "now()"})
-			f123F128AssertIndex(t, ctx, db, "idx_affected_packages_updated_at", f123F128Index{"affected_packages", false, "updated_at", ""})
-			var deltaCount int
-			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM affected_packages WHERE updated_at >= $1`, lowerBound.Add(-time.Second)).Scan(&deltaCount); err != nil {
-				t.Fatalf("count migration-010 delta rows: %v", err)
-			}
-			if deltaCount != 2 {
-				t.Fatalf("migration-010 delta row count = %d, want 2", deltaCount)
-			}
-			_, err := db.ExecContext(ctx, `UPDATE affected_packages SET updated_at = NULL WHERE id = 9101`)
-			f123F128ExpectSQLState(t, err, "23502")
+		f123F128Migration010AffectedPackagesUpdatedAt(t, db, instance)
+	})
+}
 
-			down := f123F128Apply(t, ctx, db, 10, MigrationDirectionDown)
-			f123F128AssertCleanMetadata(t, ctx, db, down, 2)
-			f123F128AssertColumnAbsent(t, ctx, db, "affected_packages", "updated_at")
-			f123F128AssertRelationAbsent(t, ctx, db, "idx_affected_packages_updated_at")
-			if got := f123F128Snapshot(t, ctx, db, `SELECT id,vulnerability_id,ecosystem,name,version_ranges,versions_affected FROM affected_packages ORDER BY id`); got != before {
-				t.Fatalf("010 down changed surviving affected-package fields\ngot:  %s\nwant: %s", got, before)
-			}
+func f123F128Migration008MaliciousTombstonesPopulatedRoundTripCatalogAndRepeatability(t *testing.T, db *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	ctx := f123F128PrepareLeaf(t, db)
+	f123F128AssertStatementCounts(t, 8, 2, 2)
+	f123F128ApplyThrough(t, ctx, db, 7)
+	f123F128SeedMaliciousFindings(t, ctx, db)
 
-			f123F128Apply(t, ctx, db, 10, MigrationDirectionDown)
-			f123F128AssertColumnAbsent(t, ctx, db, "affected_packages", "updated_at")
-			f123F128Apply(t, ctx, db, 10, MigrationDirectionUp)
-			f123F128AssertNullCount(t, ctx, db, "affected_packages", "updated_at", 0)
-			f123F128Exec(t, ctx, db, `DROP INDEX CONCURRENTLY idx_affected_packages_updated_at`)
-			f123F128Apply(t, ctx, db, 10, MigrationDirectionDown)
-			f123F128AssertColumnAbsent(t, ctx, db, "affected_packages", "updated_at")
-			f123F128AssertRelationAbsent(t, ctx, db, "idx_affected_packages_updated_at")
-		})
+	before := f123F128Snapshot(t, ctx, db, `SELECT id, ecosystem, name, versions, source, risk_type, severity, summary, description, reference_urls, origin_ref, published, created_at, updated_at, created_by FROM malicious_findings ORDER BY id`)
+	up := f123F128Apply(t, ctx, db, 8, MigrationDirectionUp)
+	f123F128AssertCleanMetadata(t, ctx, db, up, 1)
+	f123F128AssertColumn(t, ctx, db, "malicious_findings", "removed_at", f123F128Column{"timestamp with time zone", "YES", ""})
+	f123F128AssertIndex(t, ctx, db, "idx_malicious_removed_at", f123F128Index{"malicious_findings", false, "removed_at", ""})
+	f123F128AssertNullCount(t, ctx, db, "malicious_findings", "removed_at", 2)
+	f123F128Exec(t, ctx, db, `UPDATE malicious_findings SET removed_at = '2026-01-02T03:04:05Z' WHERE id = 'MAL-REMOVED'`)
 
-		t.Run("up_second_statement_failure_requires_manual_inverse", func(t *testing.T) {
-			ctx := f123F128PrepareLeaf(t, db)
-			f123F128ApplyThrough(t, ctx, db, 9)
-			f123F128SeedAffectedPackages(t, ctx, db)
-			f123F128Exec(t, ctx, db, `CREATE TABLE idx_affected_packages_updated_at(id integer)`)
-			up := f123F128Embedded(t, 10, MigrationDirectionUp)
-			if migrationRunsInTransaction(up) {
-				t.Fatal("010 up classified transactional, want no-transaction")
-			}
-			started := time.Now().UTC()
-			err := applyMigration(ctx, db, up)
-			finished := time.Now().UTC()
-			if err == nil || !strings.Contains(err.Error(), "idx_affected_packages_updated_at") {
-				t.Fatalf("010 up partial failure error = %v, want index-name collision", err)
-			}
-			f123F128AssertColumn(t, ctx, db, "affected_packages", "updated_at", f123F128Column{"timestamp with time zone", "NO", "now()"})
-			f123F128AssertRelationKind(t, ctx, db, "idx_affected_packages_updated_at", "r")
-			f123F128AssertDirtyMetadata(t, ctx, db, up, started, finished, 1)
-			f123F128AssertRunRefusesDirty(t, ctx, instance.dsn, 10)
-			f123F128AssertColumn(t, ctx, db, "affected_packages", "updated_at", f123F128Column{"timestamp with time zone", "NO", "now()"})
+	down := f123F128Apply(t, ctx, db, 8, MigrationDirectionDown)
+	f123F128AssertCleanMetadata(t, ctx, db, down, 2)
+	f123F128AssertColumnAbsent(t, ctx, db, "malicious_findings", "removed_at")
+	f123F128AssertRelationAbsent(t, ctx, db, "idx_malicious_removed_at")
+	if got := f123F128Snapshot(t, ctx, db, `SELECT id, ecosystem, name, versions, source, risk_type, severity, summary, description, reference_urls, origin_ref, published, created_at, updated_at, created_by FROM malicious_findings ORDER BY id`); got != before {
+		t.Fatalf("008 down changed surviving malicious finding fields\ngot:  %s\nwant: %s", got, before)
+	}
 
-			f123F128ClearDirty(t, ctx, db, 10)
-			f123F128Exec(t, ctx, db, `DROP TABLE idx_affected_packages_updated_at`)
-			f123F128Exec(t, ctx, db, `ALTER TABLE affected_packages DROP COLUMN updated_at`)
-			f123F128AssertColumnAbsent(t, ctx, db, "affected_packages", "updated_at")
-			f123F128Apply(t, ctx, db, 10, MigrationDirectionUp)
-			f123F128AssertColumn(t, ctx, db, "affected_packages", "updated_at", f123F128Column{"timestamp with time zone", "NO", "now()"})
-			f123F128AssertIndex(t, ctx, db, "idx_affected_packages_updated_at", f123F128Index{"affected_packages", false, "updated_at", ""})
-			f123F128AssertTargetEvents(t, ctx, db, up, 2, 1, 1)
-		})
+	f123F128Apply(t, ctx, db, 8, MigrationDirectionDown)
+	f123F128AssertColumnAbsent(t, ctx, db, "malicious_findings", "removed_at")
+	f123F128Apply(t, ctx, db, 8, MigrationDirectionUp)
+	f123F128AssertColumn(t, ctx, db, "malicious_findings", "removed_at", f123F128Column{"timestamp with time zone", "YES", ""})
+	f123F128AssertIndex(t, ctx, db, "idx_malicious_removed_at", f123F128Index{"malicious_findings", false, "removed_at", ""})
+	f123F128AssertNullCount(t, ctx, db, "malicious_findings", "removed_at", 2)
+}
 
-		t.Run("down_second_statement_failure_requires_manual_inverse", func(t *testing.T) {
-			ctx := f123F128PrepareLeaf(t, db)
-			f123F128ApplyThrough(t, ctx, db, 10)
-			f123F128SeedAffectedPackages(t, ctx, db)
-			f123F128Exec(t, ctx, db, `CREATE VIEW f123_f128_affected_updated_view AS SELECT id, updated_at FROM affected_packages`)
-			down := f123F128Embedded(t, 10, MigrationDirectionDown)
-			if migrationRunsInTransaction(down) {
-				t.Fatal("010 down classified transactional, want no-transaction")
-			}
-			started := time.Now().UTC()
-			err := applyMigration(ctx, db, down)
-			finished := time.Now().UTC()
-			if err == nil || !strings.Contains(err.Error(), "other objects depend") {
-				t.Fatalf("010 down partial failure error = %v, want dependent-view failure", err)
-			}
-			f123F128AssertRelationAbsent(t, ctx, db, "idx_affected_packages_updated_at")
-			f123F128AssertColumn(t, ctx, db, "affected_packages", "updated_at", f123F128Column{"timestamp with time zone", "NO", "now()"})
-			f123F128AssertDirtyMetadata(t, ctx, db, down, started, finished, 2)
-			f123F128AssertRunRefusesDirty(t, ctx, instance.dsn, 10)
+func f123F128Migration008MaliciousTombstonesUpCollisionIsAtomicAndDirtyRunIsRefused(t *testing.T, db *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	ctx := f123F128PrepareLeaf(t, db)
+	f123F128ApplyThrough(t, ctx, db, 7)
+	f123F128SeedMaliciousFindings(t, ctx, db)
+	f123F128Exec(t, ctx, db, `CREATE INDEX idx_malicious_removed_at ON malicious_findings(name)`)
+	up := f123F128Embedded(t, 8, MigrationDirectionUp)
+	started := time.Now().UTC()
+	err := applyMigration(ctx, db, up)
+	finished := time.Now().UTC()
+	if err == nil || !strings.Contains(err.Error(), "idx_malicious_removed_at") {
+		t.Fatalf("008 up collision error = %v, want idx_malicious_removed_at conflict", err)
+	}
+	f123F128AssertColumnAbsent(t, ctx, db, "malicious_findings", "removed_at")
+	f123F128AssertIndex(t, ctx, db, "idx_malicious_removed_at", f123F128Index{"malicious_findings", false, "name", ""})
+	f123F128AssertDirtyMetadata(t, ctx, db, up, started, finished, 1)
+	f123F128AssertRunRefusesDirty(t, ctx, instance.dsn, 8)
+	f123F128AssertColumnAbsent(t, ctx, db, "malicious_findings", "removed_at")
 
-			f123F128ClearDirty(t, ctx, db, 10)
-			f123F128Exec(t, ctx, db, `CREATE INDEX CONCURRENTLY idx_affected_packages_updated_at ON affected_packages(updated_at)`)
-			f123F128Exec(t, ctx, db, `DROP VIEW f123_f128_affected_updated_view`)
-			f123F128AssertIndex(t, ctx, db, "idx_affected_packages_updated_at", f123F128Index{"affected_packages", false, "updated_at", ""})
-			f123F128Apply(t, ctx, db, 10, MigrationDirectionDown)
-			f123F128AssertColumnAbsent(t, ctx, db, "affected_packages", "updated_at")
-			f123F128AssertRelationAbsent(t, ctx, db, "idx_affected_packages_updated_at")
-			f123F128AssertTargetEvents(t, ctx, db, down, 3, 1, 1)
-		})
+	f123F128ClearDirty(t, ctx, db, 8)
+	f123F128Exec(t, ctx, db, `DROP INDEX idx_malicious_removed_at`)
+	f123F128Apply(t, ctx, db, 8, MigrationDirectionUp)
+	f123F128AssertColumn(t, ctx, db, "malicious_findings", "removed_at", f123F128Column{"timestamp with time zone", "YES", ""})
+	f123F128AssertIndex(t, ctx, db, "idx_malicious_removed_at", f123F128Index{"malicious_findings", false, "removed_at", ""})
+	f123F128AssertTargetEvents(t, ctx, db, up, 2, 1, 1)
+}
+
+func f123F128Migration008MaliciousTombstonesDownDependencyIsAtomicAndRecoverable(t *testing.T, db *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	ctx := f123F128PrepareLeaf(t, db)
+	f123F128ApplyThrough(t, ctx, db, 8)
+	f123F128SeedMaliciousFindings(t, ctx, db)
+	f123F128Exec(t, ctx, db, `CREATE VIEW f123_f128_removed_view AS SELECT id, removed_at FROM malicious_findings`)
+	down := f123F128Embedded(t, 8, MigrationDirectionDown)
+	started := time.Now().UTC()
+	err := applyMigration(ctx, db, down)
+	finished := time.Now().UTC()
+	if err == nil || !strings.Contains(err.Error(), "other objects depend") {
+		t.Fatalf("008 down dependency error = %v, want dependent-view failure", err)
+	}
+	f123F128AssertColumn(t, ctx, db, "malicious_findings", "removed_at", f123F128Column{"timestamp with time zone", "YES", ""})
+	f123F128AssertIndex(t, ctx, db, "idx_malicious_removed_at", f123F128Index{"malicious_findings", false, "removed_at", ""})
+	f123F128AssertDirtyMetadata(t, ctx, db, down, started, finished, 2)
+	f123F128AssertRunRefusesDirty(t, ctx, instance.dsn, 8)
+
+	f123F128ClearDirty(t, ctx, db, 8)
+	f123F128Exec(t, ctx, db, `DROP VIEW f123_f128_removed_view`)
+	f123F128Apply(t, ctx, db, 8, MigrationDirectionDown)
+	f123F128AssertColumnAbsent(t, ctx, db, "malicious_findings", "removed_at")
+	f123F128AssertRelationAbsent(t, ctx, db, "idx_malicious_removed_at")
+	f123F128AssertTargetEvents(t, ctx, db, down, 3, 1, 1)
+}
+
+func f123F128Migration008MaliciousTombstones(t *testing.T, db *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	t.Run("populated_round_trip_catalog_and_repeatability", func(t *testing.T) {
+		f123F128Migration008MaliciousTombstonesPopulatedRoundTripCatalogAndRepeatability(t, db, instance)
+	})
+
+	t.Run("up_collision_is_atomic_and_dirty_run_is_refused", func(t *testing.T) {
+		f123F128Migration008MaliciousTombstonesUpCollisionIsAtomicAndDirtyRunIsRefused(t, db, instance)
+	})
+
+	t.Run("down_dependency_is_atomic_and_recoverable", func(t *testing.T) {
+		f123F128Migration008MaliciousTombstonesDownDependencyIsAtomicAndRecoverable(t, db, instance)
+	})
+}
+
+func f123F128Migration009ReputationRiskStatusSelectiveConversionExactRestoreAndCatalog(t *testing.T, db *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	ctx := f123F128PrepareLeaf(t, db)
+	f123F128AssertStatementCounts(t, 9, 5, 5)
+	f123F128ApplyThrough(t, ctx, db, 8)
+	f123F128SeedReputationRows(t, ctx, db)
+	before := f123F128ReadReputationRows(t, ctx, db)
+
+	up := f123F128Apply(t, ctx, db, 9, MigrationDirectionUp)
+	f123F128AssertCleanMetadata(t, ctx, db, up, 1)
+	f123F128AssertRiskConversion(t, ctx, db, "convert-assessment", before["convert-assessment"], true)
+	f123F128AssertRiskConversion(t, ctx, db, "convert-absent", before["convert-absent"], false)
+	f123F128AssertRiskConversion(t, ctx, db, "convert-null", before["convert-null"], false)
+	afterUp := f123F128ReadReputationRows(t, ctx, db)
+	f123F128AssertReputationExclusionsUnchanged(t, ctx, db, before)
+	f123F128AssertReputationConstraint(t, ctx, db)
+	f123F128AssertIndex(t, ctx, db, "idx_reputation_due", f123F128Index{"package_reputation_cache", false, "source,ecosystem,name,next_check_at", "status=anyarray['pending','error','malicious','removed','risk','clean','not_found']"})
+
+	f123F128Exec(t, ctx, db, `
+		INSERT INTO package_reputation_cache(ecosystem,name,version,source,status,severity,summary,description,evidence,updated_at) VALUES
+		('npm','unmarked-risk','1','reversinglabs','risk','LOW','later risk','later description','{"keep":"unmarked"}','2026-03-01Z'),
+		('npm','invalid-marker','1','reversinglabs','risk','LOW','invalid marker','unchanged','{"packmon_migration_009":{"previous_status":"bogus"},"keep":"invalid"}','2026-03-02Z'),
+		('npm','changed-current-status','1','reversinglabs','risk','LOW','changed status','unchanged','{"packmon_migration_009":{"previous_status":"malicious","previous_severity":"MEDIUM","previous_summary":"old","previous_description":"old","previous_assessment":"old"},"assessment":"risk"}','2026-03-03Z')`)
+	f123F128Exec(t, ctx, db, `UPDATE package_reputation_cache SET status = 'clean' WHERE name = 'changed-current-status'`)
+	controls := f123F128Snapshot(t, ctx, db, `SELECT name,status,severity,summary,description,evidence,updated_at FROM package_reputation_cache WHERE name IN ('unmarked-risk','invalid-marker','changed-current-status') ORDER BY name`)
+	f123F128AssertDatabaseClockAfter(t, ctx, db, afterUp["convert-assessment"].updatedAt)
+	f123F128AssertDatabaseClockAfter(t, ctx, db, afterUp["convert-absent"].updatedAt)
+	f123F128AssertDatabaseClockAfter(t, ctx, db, afterUp["convert-null"].updatedAt)
+
+	down := f123F128Apply(t, ctx, db, 9, MigrationDirectionDown)
+	f123F128AssertCleanMetadata(t, ctx, db, down, 2)
+	f123F128AssertReputationRestored(t, ctx, db, "convert-assessment", before["convert-assessment"], afterUp["convert-assessment"], true)
+	f123F128AssertReputationRestored(t, ctx, db, "convert-absent", before["convert-absent"], afterUp["convert-absent"], false)
+	f123F128AssertReputationRestored(t, ctx, db, "convert-null", before["convert-null"], afterUp["convert-null"], false)
+	f123F128AssertReputationExclusionsUnchanged(t, ctx, db, before)
+	if got := f123F128Snapshot(t, ctx, db, `SELECT name,status,severity,summary,description,evidence,updated_at FROM package_reputation_cache WHERE name IN ('unmarked-risk','invalid-marker','changed-current-status') ORDER BY name`); got != controls {
+		t.Fatalf("009 down changed unmarked, invalid-marker, or non-risk controls\ngot:  %s\nwant: %s", got, controls)
+	}
+	f123F128AssertReputationConstraint(t, ctx, db)
+	f123F128AssertIndex(t, ctx, db, "idx_reputation_due", f123F128Index{"package_reputation_cache", false, "source,ecosystem,name,next_check_at", "status=anyarray['pending','error','malicious','removed','clean','not_found']"})
+
+	restored := f123F128Snapshot(t, ctx, db, `SELECT name,status,severity,summary,description,evidence,updated_at FROM package_reputation_cache ORDER BY name`)
+	f123F128Apply(t, ctx, db, 9, MigrationDirectionDown)
+	if got := f123F128Snapshot(t, ctx, db, `SELECT name,status,severity,summary,description,evidence,updated_at FROM package_reputation_cache ORDER BY name`); got != restored {
+		t.Fatalf("repeated 009 down changed restored rows\ngot:  %s\nwant: %s", got, restored)
+	}
+}
+
+func f123F128Migration009ReputationRiskStatusUpCatalogCollisionIsAtomicAndRecoverable(t *testing.T, db *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	ctx := f123F128PrepareLeaf(t, db)
+	f123F128ApplyThrough(t, ctx, db, 8)
+	f123F128SeedReputationRows(t, ctx, db)
+	before := f123F128ReadReputationRows(t, ctx, db)
+	f123F128Exec(t, ctx, db, `DROP INDEX idx_reputation_due`)
+	f123F128Exec(t, ctx, db, `CREATE TABLE idx_reputation_due(id integer)`)
+	up := f123F128Embedded(t, 9, MigrationDirectionUp)
+	started := time.Now().UTC()
+	err := applyMigration(ctx, db, up)
+	finished := time.Now().UTC()
+	if err == nil || !strings.Contains(err.Error(), "idx_reputation_due") {
+		t.Fatalf("009 up catalog collision error = %v, want idx_reputation_due failure", err)
+	}
+	f123F128AssertReputationRowsEqual(t, ctx, db, before)
+	f123F128AssertStatusRejected(t, ctx, db, "risk")
+	f123F128AssertRelationKind(t, ctx, db, "idx_reputation_due", "r")
+	f123F128AssertDirtyMetadata(t, ctx, db, up, started, finished, 1)
+	f123F128AssertRunRefusesDirty(t, ctx, instance.dsn, 9)
+
+	f123F128ClearDirty(t, ctx, db, 9)
+	f123F128Exec(t, ctx, db, `DROP TABLE idx_reputation_due`)
+	f123F128Exec(t, ctx, db, `CREATE INDEX idx_reputation_due ON package_reputation_cache(source, ecosystem, name, next_check_at) WHERE status IN ('pending','error','malicious','removed','clean','not_found')`)
+	f123F128Apply(t, ctx, db, 9, MigrationDirectionUp)
+	f123F128AssertRiskConversion(t, ctx, db, "convert-assessment", before["convert-assessment"], true)
+	f123F128AssertTargetEvents(t, ctx, db, up, 2, 1, 1)
+}
+
+func f123F128Migration009ReputationRiskStatusDownCatalogCollisionIsAtomicAndRecoverable(t *testing.T, db *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	ctx := f123F128PrepareLeaf(t, db)
+	f123F128ApplyThrough(t, ctx, db, 8)
+	f123F128SeedReputationRows(t, ctx, db)
+	before := f123F128ReadReputationRows(t, ctx, db)
+	f123F128Apply(t, ctx, db, 9, MigrationDirectionUp)
+	afterUp := f123F128ReadReputationRows(t, ctx, db)
+	converted := f123F128Snapshot(t, ctx, db, `SELECT name,status,severity,summary,description,evidence,updated_at FROM package_reputation_cache ORDER BY name`)
+	f123F128Exec(t, ctx, db, `DROP INDEX idx_reputation_due`)
+	f123F128Exec(t, ctx, db, `CREATE TABLE idx_reputation_due(id integer)`)
+	down := f123F128Embedded(t, 9, MigrationDirectionDown)
+	started := time.Now().UTC()
+	err := applyMigration(ctx, db, down)
+	finished := time.Now().UTC()
+	if err == nil || !strings.Contains(err.Error(), "idx_reputation_due") {
+		t.Fatalf("009 down catalog collision error = %v, want idx_reputation_due failure", err)
+	}
+	if got := f123F128Snapshot(t, ctx, db, `SELECT name,status,severity,summary,description,evidence,updated_at FROM package_reputation_cache ORDER BY name`); got != converted {
+		t.Fatalf("failed transactional 009 down changed rows\ngot:  %s\nwant: %s", got, converted)
+	}
+	f123F128AssertRelationKind(t, ctx, db, "idx_reputation_due", "r")
+	f123F128AssertDirtyMetadata(t, ctx, db, down, started, finished, 2)
+	f123F128AssertRunRefusesDirty(t, ctx, instance.dsn, 9)
+
+	f123F128ClearDirty(t, ctx, db, 9)
+	f123F128Exec(t, ctx, db, `DROP TABLE idx_reputation_due`)
+	f123F128Exec(t, ctx, db, `CREATE INDEX idx_reputation_due ON package_reputation_cache(source, ecosystem, name, next_check_at) WHERE status IN ('pending','error','malicious','removed','risk','clean','not_found')`)
+	f123F128AssertDatabaseClockAfter(t, ctx, db, afterUp["convert-assessment"].updatedAt)
+	f123F128Apply(t, ctx, db, 9, MigrationDirectionDown)
+	f123F128AssertReputationRestored(t, ctx, db, "convert-assessment", before["convert-assessment"], afterUp["convert-assessment"], true)
+	f123F128AssertTargetEvents(t, ctx, db, down, 3, 1, 1)
+}
+
+func f123F128Migration009ReputationRiskStatus(t *testing.T, db *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	t.Run("selective_conversion_exact_restore_and_catalog", func(t *testing.T) {
+		f123F128Migration009ReputationRiskStatusSelectiveConversionExactRestoreAndCatalog(t, db, instance)
+	})
+
+	t.Run("up_catalog_collision_is_atomic_and_recoverable", func(t *testing.T) {
+		f123F128Migration009ReputationRiskStatusUpCatalogCollisionIsAtomicAndRecoverable(t, db, instance)
+	})
+
+	t.Run("down_catalog_collision_is_atomic_and_recoverable", func(t *testing.T) {
+		f123F128Migration009ReputationRiskStatusDownCatalogCollisionIsAtomicAndRecoverable(t, db, instance)
+	})
+}
+
+func f123F128Migration010AffectedPackagesUpdatedAtPopulatedRoundTripCatalogDeltaAndRetries(t *testing.T, db *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	ctx := f123F128PrepareLeaf(t, db)
+	f123F128AssertStatementCounts(t, 10, 2, 2)
+	f123F128ApplyThrough(t, ctx, db, 9)
+	f123F128SeedAffectedPackages(t, ctx, db)
+	before := f123F128Snapshot(t, ctx, db, `SELECT id,vulnerability_id,ecosystem,name,version_ranges,versions_affected FROM affected_packages ORDER BY id`)
+	lowerBound := f123F128DatabaseClock(t, ctx, db)
+	up := f123F128Apply(t, ctx, db, 10, MigrationDirectionUp)
+	upperBound := f123F128DatabaseClock(t, ctx, db)
+	f123F128AssertCleanMetadata(t, ctx, db, up, 1)
+	f123F128AssertAffectedTimestampContract(t, ctx, db, lowerBound, upperBound)
+	f123F128AssertColumn(t, ctx, db, "affected_packages", "updated_at", f123F128Column{"timestamp with time zone", "NO", "now()"})
+	f123F128AssertIndex(t, ctx, db, "idx_affected_packages_updated_at", f123F128Index{"affected_packages", false, "updated_at", ""})
+	var deltaCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM affected_packages WHERE updated_at >= $1`, lowerBound.Add(-time.Second)).Scan(&deltaCount); err != nil {
+		t.Fatalf("count migration-010 delta rows: %v", err)
+	}
+	if deltaCount != 2 {
+		t.Fatalf("migration-010 delta row count = %d, want 2", deltaCount)
+	}
+	_, err := db.ExecContext(ctx, `UPDATE affected_packages SET updated_at = NULL WHERE id = 9101`)
+	f123F128ExpectSQLState(t, err, "23502")
+
+	down := f123F128Apply(t, ctx, db, 10, MigrationDirectionDown)
+	f123F128AssertCleanMetadata(t, ctx, db, down, 2)
+	f123F128AssertColumnAbsent(t, ctx, db, "affected_packages", "updated_at")
+	f123F128AssertRelationAbsent(t, ctx, db, "idx_affected_packages_updated_at")
+	if got := f123F128Snapshot(t, ctx, db, `SELECT id,vulnerability_id,ecosystem,name,version_ranges,versions_affected FROM affected_packages ORDER BY id`); got != before {
+		t.Fatalf("010 down changed surviving affected-package fields\ngot:  %s\nwant: %s", got, before)
+	}
+
+	f123F128Apply(t, ctx, db, 10, MigrationDirectionDown)
+	f123F128AssertColumnAbsent(t, ctx, db, "affected_packages", "updated_at")
+	f123F128Apply(t, ctx, db, 10, MigrationDirectionUp)
+	f123F128AssertNullCount(t, ctx, db, "affected_packages", "updated_at", 0)
+	f123F128Exec(t, ctx, db, `DROP INDEX CONCURRENTLY idx_affected_packages_updated_at`)
+	f123F128Apply(t, ctx, db, 10, MigrationDirectionDown)
+	f123F128AssertColumnAbsent(t, ctx, db, "affected_packages", "updated_at")
+	f123F128AssertRelationAbsent(t, ctx, db, "idx_affected_packages_updated_at")
+}
+
+func f123F128Migration010AffectedPackagesUpdatedAtUpSecondStatementFailureRequiresManualInverse(t *testing.T, db *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	ctx := f123F128PrepareLeaf(t, db)
+	f123F128ApplyThrough(t, ctx, db, 9)
+	f123F128SeedAffectedPackages(t, ctx, db)
+	f123F128Exec(t, ctx, db, `CREATE TABLE idx_affected_packages_updated_at(id integer)`)
+	up := f123F128Embedded(t, 10, MigrationDirectionUp)
+	if migrationRunsInTransaction(up) {
+		t.Fatal("010 up classified transactional, want no-transaction")
+	}
+	started := time.Now().UTC()
+	err := applyMigration(ctx, db, up)
+	finished := time.Now().UTC()
+	if err == nil || !strings.Contains(err.Error(), "idx_affected_packages_updated_at") {
+		t.Fatalf("010 up partial failure error = %v, want index-name collision", err)
+	}
+	f123F128AssertColumn(t, ctx, db, "affected_packages", "updated_at", f123F128Column{"timestamp with time zone", "NO", "now()"})
+	f123F128AssertRelationKind(t, ctx, db, "idx_affected_packages_updated_at", "r")
+	f123F128AssertDirtyMetadata(t, ctx, db, up, started, finished, 1)
+	f123F128AssertRunRefusesDirty(t, ctx, instance.dsn, 10)
+	f123F128AssertColumn(t, ctx, db, "affected_packages", "updated_at", f123F128Column{"timestamp with time zone", "NO", "now()"})
+
+	f123F128ClearDirty(t, ctx, db, 10)
+	f123F128Exec(t, ctx, db, `DROP TABLE idx_affected_packages_updated_at`)
+	f123F128Exec(t, ctx, db, `ALTER TABLE affected_packages DROP COLUMN updated_at`)
+	f123F128AssertColumnAbsent(t, ctx, db, "affected_packages", "updated_at")
+	f123F128Apply(t, ctx, db, 10, MigrationDirectionUp)
+	f123F128AssertColumn(t, ctx, db, "affected_packages", "updated_at", f123F128Column{"timestamp with time zone", "NO", "now()"})
+	f123F128AssertIndex(t, ctx, db, "idx_affected_packages_updated_at", f123F128Index{"affected_packages", false, "updated_at", ""})
+	f123F128AssertTargetEvents(t, ctx, db, up, 2, 1, 1)
+}
+
+func f123F128Migration010AffectedPackagesUpdatedAtDownSecondStatementFailureRequiresManualInverse(t *testing.T, db *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	ctx := f123F128PrepareLeaf(t, db)
+	f123F128ApplyThrough(t, ctx, db, 10)
+	f123F128SeedAffectedPackages(t, ctx, db)
+	f123F128Exec(t, ctx, db, `CREATE VIEW f123_f128_affected_updated_view AS SELECT id, updated_at FROM affected_packages`)
+	down := f123F128Embedded(t, 10, MigrationDirectionDown)
+	if migrationRunsInTransaction(down) {
+		t.Fatal("010 down classified transactional, want no-transaction")
+	}
+	started := time.Now().UTC()
+	err := applyMigration(ctx, db, down)
+	finished := time.Now().UTC()
+	if err == nil || !strings.Contains(err.Error(), "other objects depend") {
+		t.Fatalf("010 down partial failure error = %v, want dependent-view failure", err)
+	}
+	f123F128AssertRelationAbsent(t, ctx, db, "idx_affected_packages_updated_at")
+	f123F128AssertColumn(t, ctx, db, "affected_packages", "updated_at", f123F128Column{"timestamp with time zone", "NO", "now()"})
+	f123F128AssertDirtyMetadata(t, ctx, db, down, started, finished, 2)
+	f123F128AssertRunRefusesDirty(t, ctx, instance.dsn, 10)
+
+	f123F128ClearDirty(t, ctx, db, 10)
+	f123F128Exec(t, ctx, db, `CREATE INDEX CONCURRENTLY idx_affected_packages_updated_at ON affected_packages(updated_at)`)
+	f123F128Exec(t, ctx, db, `DROP VIEW f123_f128_affected_updated_view`)
+	f123F128AssertIndex(t, ctx, db, "idx_affected_packages_updated_at", f123F128Index{"affected_packages", false, "updated_at", ""})
+	f123F128Apply(t, ctx, db, 10, MigrationDirectionDown)
+	f123F128AssertColumnAbsent(t, ctx, db, "affected_packages", "updated_at")
+	f123F128AssertRelationAbsent(t, ctx, db, "idx_affected_packages_updated_at")
+	f123F128AssertTargetEvents(t, ctx, db, down, 3, 1, 1)
+}
+
+func f123F128Migration010AffectedPackagesUpdatedAt(t *testing.T, db *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	t.Run("populated_round_trip_catalog_delta_and_retries", func(t *testing.T) {
+		f123F128Migration010AffectedPackagesUpdatedAtPopulatedRoundTripCatalogDeltaAndRetries(t, db, instance)
+	})
+
+	t.Run("up_second_statement_failure_requires_manual_inverse", func(t *testing.T) {
+		f123F128Migration010AffectedPackagesUpdatedAtUpSecondStatementFailureRequiresManualInverse(t, db, instance)
+	})
+
+	t.Run("down_second_statement_failure_requires_manual_inverse", func(t *testing.T) {
+		f123F128Migration010AffectedPackagesUpdatedAtDownSecondStatementFailureRequiresManualInverse(t, db, instance)
 	})
 }
 

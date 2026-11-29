@@ -80,348 +80,414 @@ func TestF133F138MigrationContractsAgainstPostgres(t *testing.T) {
 	}
 
 	t.Run("migration_013", func(t *testing.T) {
-		t.Run("legacy_missing_column_upgrade_non_destructive_down_and_replay", func(t *testing.T) {
-			leaf := newLeaf(t, "013_legacy")
-			f133F138ApplyThrough(t, leaf, 12)
-			f133F138SeedMalicious(t, leaf)
-			f133F138Exec(t, leaf, `ALTER TABLE malicious_findings DROP COLUMN version_ranges`)
-			before := f133F138Snapshot(t, leaf, `SELECT id,ecosystem,name,versions,source,risk_type,severity,summary,description,reference_urls,origin_ref,published,created_at,updated_at,created_by FROM malicious_findings ORDER BY id`)
-
-			up := f133F138Apply(t, leaf, 13, MigrationDirectionUp)
-			f133F138AssertColumn(t, leaf, "malicious_findings", "version_ranges", f133F138Column{"jsonb", "YES", ""})
-			f133F138AssertNoColumnConstraint(t, leaf, "malicious_findings", "version_ranges")
-			f133F138AssertMaliciousRanges(t, leaf, map[string]sql.NullString{
-				"f133-null":  {},
-				"f133-empty": {},
-				"f133-range": {},
-			})
-			f133F138Exec(t, leaf, `INSERT INTO malicious_findings(id,ecosystem,name,version_ranges,versions,source,risk_type,severity,summary) VALUES('f133-new-range','npm','new-range','[{"type":"SEMVER","events":[{"introduced":"1.0.0"},{"fixed":"2.0.0"}]}]'::jsonb,'["1.5.0"]'::jsonb,'fixture','malware','HIGH','new range')`)
-			wantRanges := f133F138Snapshot(t, leaf, `SELECT id,version_ranges,versions FROM malicious_findings ORDER BY id`)
-			down := f133F138Apply(t, leaf, 13, MigrationDirectionDown)
-			f133F138AssertColumn(t, leaf, "malicious_findings", "version_ranges", f133F138Column{"jsonb", "YES", ""})
-			if got := f133F138Snapshot(t, leaf, `SELECT id,version_ranges,versions FROM malicious_findings ORDER BY id`); got != wantRanges {
-				t.Fatalf("013 down changed legacy-upgraded ranges\ngot:  %s\nwant: %s", got, wantRanges)
-			}
-			if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
-				t.Fatalf("replay 013 up: %v", err)
-			}
-			if got := f133F138Snapshot(t, leaf, `SELECT id,version_ranges,versions FROM malicious_findings ORDER BY id`); got != wantRanges {
-				t.Fatalf("013 replay changed ranges\ngot:  %s\nwant: %s", got, wantRanges)
-			}
-			if got := f133F138Snapshot(t, leaf, `SELECT id,ecosystem,name,versions,source,risk_type,severity,summary,description,reference_urls,origin_ref,published,created_at,updated_at,created_by FROM malicious_findings WHERE id <> 'f133-new-range' ORDER BY id`); got != before {
-				t.Fatalf("013 legacy round trip changed retained fields\ngot:  %s\nwant: %s", got, before)
-			}
-			f133F138AssertEvents(t, leaf, 13, []f133F138Event{
-				{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-				{name: down.name, checksum: migrationChecksum(down.sql), success: true},
-				{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-			})
-		})
-
-		t.Run("current_baseline_populated_preservation_and_compatible_replay", func(t *testing.T) {
-			leaf := newLeaf(t, "013_current")
-			f133F138ApplyThrough(t, leaf, 12)
-			f133F138SeedMalicious(t, leaf)
-			before := f133F138Snapshot(t, leaf, `SELECT * FROM malicious_findings ORDER BY id`)
-			constraintBefore := f133F138VersionRangeConstraint(t, leaf)
-
-			up := f133F138Apply(t, leaf, 13, MigrationDirectionUp)
-			if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
-				t.Fatalf("compatible 013 up replay: %v", err)
-			}
-			down := f133F138Apply(t, leaf, 13, MigrationDirectionDown)
-			if got := f133F138Snapshot(t, leaf, `SELECT * FROM malicious_findings ORDER BY id`); got != before {
-				t.Fatalf("013 current-baseline cycle changed findings\ngot:  %s\nwant: %s", got, before)
-			}
-			if got := f133F138VersionRangeConstraint(t, leaf); got != constraintBefore {
-				t.Fatalf("013 current-baseline cycle changed existing version-range constraint\ngot:  %s\nwant: %s", got, constraintBefore)
-			}
-			f133F138AssertMaliciousRanges(t, leaf, map[string]sql.NullString{
-				"f133-null":  {},
-				"f133-empty": {String: "[]", Valid: true},
-				"f133-range": {String: `[{"type": "SEMVER", "events": [{"introduced": "1.0.0"}, {"fixed": "2.0.0"}]}]`, Valid: true},
-			})
-			f133F138AssertEvents(t, leaf, 13, []f133F138Event{
-				{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-				{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-				{name: down.name, checksum: migrationChecksum(down.sql), success: true},
-			})
-		})
-
-		t.Run("injected_up_and_down_failures_are_atomic_and_audited", func(t *testing.T) {
-			leaf := newLeaf(t, "013_faults")
-			f133F138ApplyThrough(t, leaf, 12)
-			f133F138SeedMalicious(t, leaf)
-			f133F138Exec(t, leaf, `ALTER TABLE malicious_findings DROP COLUMN version_ranges`)
-			before := f133F138Snapshot(t, leaf, `SELECT id,summary,versions FROM malicious_findings ORDER BY id`)
-
-			up := f133F138Embedded(t, 13, MigrationDirectionUp)
-			failedUp := f133F138WithFailure(up, `SELECT 1`, "fixture-only 013 up failure")
-			f133F138ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedUp), "P0001")
-			f133F138AssertColumnAbsent(t, leaf, "malicious_findings", "version_ranges")
-			if got := f133F138Snapshot(t, leaf, `SELECT id,summary,versions FROM malicious_findings ORDER BY id`); got != before {
-				t.Fatalf("failed 013 up changed malicious rows\ngot:  %s\nwant: %s", got, before)
-			}
-			f133F138AssertDirtyAndRunRefusal(t, leaf, failedUp, 1)
-			f133F138ClearDirty(t, leaf, 13)
-			if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
-				t.Fatalf("recover 013 up: %v", err)
-			}
-			f133F138Exec(t, leaf, `UPDATE malicious_findings SET version_ranges='[]'::jsonb WHERE id='f133-empty'`)
-			beforeDown := f133F138Snapshot(t, leaf, `SELECT id,summary,version_ranges,versions FROM malicious_findings ORDER BY id`)
-
-			down := f133F138Embedded(t, 13, MigrationDirectionDown)
-			failedDown := f133F138WithFailure(down, `UPDATE malicious_findings SET summary='fixture-mutated-sentinel' WHERE id='f133-empty'`, "fixture-only 013 down failure")
-			f133F138ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedDown), "P0001")
-			if got := f133F138Snapshot(t, leaf, `SELECT id,summary,version_ranges,versions FROM malicious_findings ORDER BY id`); got != beforeDown {
-				t.Fatalf("failed 013 down did not roll back sentinel mutation\ngot:  %s\nwant: %s", got, beforeDown)
-			}
-			f133F138AssertDirtyAndRunRefusal(t, leaf, failedDown, 3)
-			f133F138ClearDirty(t, leaf, 13)
-			if err := applyMigration(leaf.ctx, leaf.conn, down); err != nil {
-				t.Fatalf("recover 013 down: %v", err)
-			}
-			if got := f133F138Snapshot(t, leaf, `SELECT id,summary,version_ranges,versions FROM malicious_findings ORDER BY id`); got != beforeDown {
-				t.Fatalf("recovered 013 down changed ranges\ngot:  %s\nwant: %s", got, beforeDown)
-			}
-			f133F138AssertEvents(t, leaf, 13, []f133F138Event{
-				{name: failedUp.name, checksum: migrationChecksum(failedUp.sql), dirty: true},
-				{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-				{name: failedDown.name, checksum: migrationChecksum(failedDown.sql), dirty: true},
-				{name: down.name, checksum: migrationChecksum(down.sql), success: true},
-			})
-		})
+		f133F138Migration013(t, newLeaf)
 	})
 
 	t.Run("migration_014", func(t *testing.T) {
-		t.Run("populated_upgrade_catalog_defaults_nulls_and_preservation", func(t *testing.T) {
-			leaf := newLeaf(t, "014_upgrade")
-			f133F138ApplyThrough(t, leaf, 13)
-			f133F138SeedScan(t, leaf, "f136-historical")
-			before := f133F138BaseScanSnapshot(t, leaf)
-
-			up := f133F138Apply(t, leaf, 14, MigrationDirectionUp)
-			f133F138AssertEvidenceCatalog(t, leaf, true)
-			f133F138AssertEvidence(t, leaf, "f136-historical", f133F138Evidence{versions: `{}`, ids: `[]`, severities: `[]`})
-			for column := range f133F138EvidenceColumns {
-				_, nullErr := leaf.conn.ExecContext(leaf.ctx, `UPDATE scan_log SET `+f133F138QuoteIdentifier(column)+`=NULL WHERE scan_id='f136-historical'`)
-				f133F138ExpectSQLState(t, nullErr, "23502")
-			}
-			f133F138Exec(t, leaf, `
-				INSERT INTO scan_log(scan_id,repo_name,scanned_at,packages_count,findings_count,duration_ms,findings_blocking,block_threshold,correlation_id,feed_status,feed_versions,finding_ids,finding_severities,manual_advisories_count)
-				VALUES('f136-evidence','org/evidence','2026-05-06T07:08:09Z',8,3,456,true,'HIGH','corr-evidence','degraded','{"ghsa":"2026-05-01","osv":"2026-05-02"}'::jsonb,'["GHSA-1","OSV-2"]'::jsonb,'["CRITICAL","HIGH"]'::jsonb,4)`)
-			f133F138AssertEvidence(t, leaf, "f136-evidence", f133F138Evidence{
-				blocking: true, threshold: "HIGH", correlationID: "corr-evidence", status: "degraded",
-				versions: `{"ghsa": "2026-05-01", "osv": "2026-05-02"}`, ids: `["GHSA-1", "OSV-2"]`, severities: `["CRITICAL", "HIGH"]`,
-				manual: 4,
-			})
-			if got := f133F138Snapshot(t, leaf, `SELECT id,scan_id,repo_name,scanned_at,packages_count,findings_count,duration_ms,client_ip,client_version,api_key_id,api_key_name FROM scan_log WHERE scan_id='f136-historical' ORDER BY id`); got != before {
-				t.Fatalf("014 upgrade did not preserve historical scan metadata\ngot:  %s\nwant historical row: %s", got, before)
-			}
-			f133F138AssertCleanMetadata(t, leaf, up)
-		})
-
-		t.Run("populated_down_repeat_reapply_and_evidence_loss", func(t *testing.T) {
-			leaf := newLeaf(t, "014_cycle")
-			f133F138ApplyThrough(t, leaf, 13)
-			f133F138SeedScan(t, leaf, "f135-cycle")
-			before := f133F138BaseScanSnapshot(t, leaf)
-			up := f133F138Apply(t, leaf, 14, MigrationDirectionUp)
-			f133F138Exec(t, leaf, `UPDATE scan_log SET findings_blocking=true,block_threshold='LOW',correlation_id='lost-corr',feed_status='healthy',feed_versions='{"osv":"lost"}',finding_ids='["LOST-1","LOST-2"]',finding_severities='["LOW","MEDIUM"]',manual_advisories_count=2 WHERE scan_id='f135-cycle'`)
-
-			down := f133F138Apply(t, leaf, 14, MigrationDirectionDown)
-			f133F138AssertEvidenceCatalog(t, leaf, false)
-			if got := f133F138BaseScanSnapshot(t, leaf); got != before {
-				t.Fatalf("014 down changed retained scan fields\ngot:  %s\nwant: %s", got, before)
-			}
-			if err := applyMigration(leaf.ctx, leaf.conn, down); err != nil {
-				t.Fatalf("repeat 014 down: %v", err)
-			}
-			if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
-				t.Fatalf("reapply 014 up: %v", err)
-			}
-			f133F138AssertEvidenceCatalog(t, leaf, true)
-			f133F138AssertEvidence(t, leaf, "f135-cycle", f133F138Evidence{versions: `{}`, ids: `[]`, severities: `[]`})
-			f133F138AssertEvents(t, leaf, 14, []f133F138Event{
-				{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-				{name: down.name, checksum: migrationChecksum(down.sql), success: true},
-				{name: down.name, checksum: migrationChecksum(down.sql), success: true},
-				{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-			})
-		})
-
-		t.Run("injected_up_and_down_failures_are_atomic_and_audited", func(t *testing.T) {
-			leaf := newLeaf(t, "014_faults")
-			f133F138ApplyThrough(t, leaf, 13)
-			f133F138SeedScan(t, leaf, "f136-fault")
-			before := f133F138BaseScanSnapshot(t, leaf)
-			up := f133F138Embedded(t, 14, MigrationDirectionUp)
-			failedUp := f133F138WithFailure(up, `SELECT 1`, "fixture-only 014 up failure")
-			f133F138ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedUp), "P0001")
-			f133F138AssertEvidenceCatalog(t, leaf, false)
-			if got := f133F138BaseScanSnapshot(t, leaf); got != before {
-				t.Fatalf("failed 014 up changed scan row\ngot:  %s\nwant: %s", got, before)
-			}
-			f133F138AssertDirtyAndRunRefusal(t, leaf, failedUp, 1)
-			f133F138ClearDirty(t, leaf, 14)
-			if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
-				t.Fatalf("recover 014 up: %v", err)
-			}
-			f133F138Exec(t, leaf, `UPDATE scan_log SET findings_blocking=true,block_threshold='MEDIUM',correlation_id='kept-on-failure',feed_status='healthy',feed_versions='{"osv":"kept"}',finding_ids='["KEPT"]',finding_severities='["MEDIUM"]',manual_advisories_count=1 WHERE scan_id='f136-fault'`)
-			wantEvidence := f133F138EvidenceSnapshot(t, leaf)
-
-			down := f133F138Embedded(t, 14, MigrationDirectionDown)
-			failedDown := f133F138WithFailure(down, `SELECT 1`, "fixture-only 014 down failure")
-			f133F138ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedDown), "P0001")
-			f133F138AssertEvidenceCatalog(t, leaf, true)
-			if got := f133F138EvidenceSnapshot(t, leaf); got != wantEvidence {
-				t.Fatalf("failed 014 down changed evidence\ngot:  %s\nwant: %s", got, wantEvidence)
-			}
-			f133F138AssertDirtyAndRunRefusal(t, leaf, failedDown, 3)
-			f133F138ClearDirty(t, leaf, 14)
-			if err := applyMigration(leaf.ctx, leaf.conn, down); err != nil {
-				t.Fatalf("recover 014 down: %v", err)
-			}
-			f133F138AssertEvidenceCatalog(t, leaf, false)
-			f133F138AssertEvents(t, leaf, 14, []f133F138Event{
-				{name: failedUp.name, checksum: migrationChecksum(failedUp.sql), dirty: true},
-				{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-				{name: failedDown.name, checksum: migrationChecksum(failedDown.sql), dirty: true},
-				{name: down.name, checksum: migrationChecksum(down.sql), success: true},
-			})
-		})
+		f133F138Migration014(t, newLeaf)
 	})
 
 	t.Run("migration_015", func(t *testing.T) {
-		t.Run("populated_upgrade_catalog_digest_default_null_and_replay", func(t *testing.T) {
-			leaf := newLeaf(t, "015_upgrade")
-			f133F138ApplyThrough(t, leaf, 14)
-			f133F138SeedScan(t, leaf, "f138-historical")
-			before := f133F138BaseAndEvidenceSnapshot(t, leaf)
-			up := f133F138Apply(t, leaf, 15, MigrationDirectionUp)
-			f133F138AssertColumn(t, leaf, "scan_log", "result_digest", f133F138Column{"text", "NO", "''::text"})
-			f133F138AssertDigest(t, leaf, "f138-historical", "")
-			f133F138Exec(t, leaf, `INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms) VALUES('f138-omitted',0,0,0)`)
-			f133F138AssertDigest(t, leaf, "f138-omitted", "")
-			_, nullErr := leaf.conn.ExecContext(leaf.ctx, `UPDATE scan_log SET result_digest=NULL WHERE scan_id='f138-historical'`)
-			f133F138ExpectSQLState(t, nullErr, "23502")
-			f133F138Exec(t, leaf, `UPDATE scan_log SET result_digest='sha256:kept-explicit-digest' WHERE scan_id='f138-historical'`)
-			if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
-				t.Fatalf("replay 015 up: %v", err)
-			}
-			f133F138AssertDigest(t, leaf, "f138-historical", "sha256:kept-explicit-digest")
-			if got := f133F138BaseAndEvidenceSnapshotWhere(t, leaf, `scan_id='f138-historical'`); got != before {
-				t.Fatalf("015 upgrade/replay changed retained scan metadata\ngot:  %s\nwant: %s", got, before)
-			}
-			f133F138AssertEvents(t, leaf, 15, []f133F138Event{
-				{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-				{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-			})
-		})
-
-		t.Run("populated_down_repeat_reapply_and_digest_loss", func(t *testing.T) {
-			leaf := newLeaf(t, "015_cycle")
-			f133F138ApplyThrough(t, leaf, 14)
-			f133F138SeedScan(t, leaf, "f137-cycle")
-			before := f133F138BaseAndEvidenceSnapshot(t, leaf)
-			up := f133F138Apply(t, leaf, 15, MigrationDirectionUp)
-			f133F138Exec(t, leaf, `UPDATE scan_log SET result_digest='sha256:discarded-by-down' WHERE scan_id='f137-cycle'`)
-			down := f133F138Apply(t, leaf, 15, MigrationDirectionDown)
-			f133F138AssertColumnAbsent(t, leaf, "scan_log", "result_digest")
-			if got := f133F138BaseAndEvidenceSnapshot(t, leaf); got != before {
-				t.Fatalf("015 down changed retained scan fields\ngot:  %s\nwant: %s", got, before)
-			}
-			if err := applyMigration(leaf.ctx, leaf.conn, down); err != nil {
-				t.Fatalf("repeat 015 down: %v", err)
-			}
-			if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
-				t.Fatalf("reapply 015 up: %v", err)
-			}
-			f133F138AssertDigest(t, leaf, "f137-cycle", "")
-			f133F138AssertEvents(t, leaf, 15, []f133F138Event{
-				{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-				{name: down.name, checksum: migrationChecksum(down.sql), success: true},
-				{name: down.name, checksum: migrationChecksum(down.sql), success: true},
-				{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-			})
-		})
-
-		t.Run("injected_up_and_down_failures_are_atomic_and_audited", func(t *testing.T) {
-			leaf := newLeaf(t, "015_faults")
-			f133F138ApplyThrough(t, leaf, 14)
-			f133F138SeedScan(t, leaf, "f138-fault")
-			before := f133F138BaseAndEvidenceSnapshot(t, leaf)
-			up := f133F138Embedded(t, 15, MigrationDirectionUp)
-			failedUp := f133F138WithFailure(up, `SELECT 1`, "fixture-only 015 up failure")
-			f133F138ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedUp), "P0001")
-			f133F138AssertColumnAbsent(t, leaf, "scan_log", "result_digest")
-			if got := f133F138BaseAndEvidenceSnapshot(t, leaf); got != before {
-				t.Fatalf("failed 015 up changed scan row\ngot:  %s\nwant: %s", got, before)
-			}
-			f133F138AssertDirtyAndRunRefusal(t, leaf, failedUp, 1)
-			f133F138ClearDirty(t, leaf, 15)
-			if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
-				t.Fatalf("recover 015 up: %v", err)
-			}
-			f133F138Exec(t, leaf, `UPDATE scan_log SET result_digest='sha256:kept-on-failed-down' WHERE scan_id='f138-fault'`)
-
-			down := f133F138Embedded(t, 15, MigrationDirectionDown)
-			failedDown := f133F138WithFailure(down, `SELECT 1`, "fixture-only 015 down failure")
-			f133F138ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedDown), "P0001")
-			f133F138AssertDigest(t, leaf, "f138-fault", "sha256:kept-on-failed-down")
-			f133F138AssertDirtyAndRunRefusal(t, leaf, failedDown, 3)
-			f133F138ClearDirty(t, leaf, 15)
-			if err := applyMigration(leaf.ctx, leaf.conn, down); err != nil {
-				t.Fatalf("recover 015 down: %v", err)
-			}
-			f133F138AssertColumnAbsent(t, leaf, "scan_log", "result_digest")
-			f133F138AssertEvents(t, leaf, 15, []f133F138Event{
-				{name: failedUp.name, checksum: migrationChecksum(failedUp.sql), dirty: true},
-				{name: up.name, checksum: migrationChecksum(up.sql), success: true},
-				{name: failedDown.name, checksum: migrationChecksum(failedDown.sql), dirty: true},
-				{name: down.name, checksum: migrationChecksum(down.sql), success: true},
-			})
-		})
+		f133F138Migration015(t, newLeaf)
 	})
 
 	t.Run("ordered_descending_015_014_013_and_reapply", func(t *testing.T) {
-		leaf := newLeaf(t, "ordered")
-		f133F138ApplyThrough(t, leaf, 15)
-		f133F138SeedMalicious(t, leaf)
-		f133F138SeedScan(t, leaf, "f138-ordered")
-		f133F138Exec(t, leaf, `UPDATE scan_log SET findings_blocking=true,block_threshold='HIGH',correlation_id='ordered-lost',feed_status='degraded',feed_versions='{"osv":"ordered"}',finding_ids='["ORDERED"]',finding_severities='["HIGH"]',manual_advisories_count=1,result_digest='sha256:ordered-lost' WHERE scan_id='f138-ordered'`)
-		maliciousBefore := f133F138Snapshot(t, leaf, `SELECT * FROM malicious_findings ORDER BY id`)
-		scanBefore := f133F138BaseScanSnapshot(t, leaf)
-		var marker int64
-		if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COALESCE(MAX(id),0) FROM schema_migration_events`).Scan(&marker); err != nil {
-			t.Fatalf("read ordered-cycle event marker: %v", err)
-		}
+		f133F138OrderedDescending015014013AndReapply(t, newLeaf)
+	})
+}
 
-		down15 := f133F138Apply(t, leaf, 15, MigrationDirectionDown)
-		down14 := f133F138Apply(t, leaf, 14, MigrationDirectionDown)
-		down13 := f133F138Apply(t, leaf, 13, MigrationDirectionDown)
-		f133F138AssertColumnAbsent(t, leaf, "scan_log", "result_digest")
-		f133F138AssertEvidenceCatalog(t, leaf, false)
-		if got := f133F138Snapshot(t, leaf, `SELECT * FROM malicious_findings ORDER BY id`); got != maliciousBefore {
-			t.Fatalf("descending 015/014/013 changed malicious ranges\ngot:  %s\nwant: %s", got, maliciousBefore)
-		}
-		if got := f133F138BaseScanSnapshot(t, leaf); got != scanBefore {
-			t.Fatalf("descending 015/014/013 changed retained scan metadata\ngot:  %s\nwant: %s", got, scanBefore)
-		}
+func f133F138Migration013LegacyMissingColumnUpgradeNonDestructiveDownAndReplay(t *testing.T, newLeaf func(*testing.T, string) f133F138Leaf) {
+	t.Helper()
+	leaf := newLeaf(t, "013_legacy")
+	f133F138ApplyThrough(t, leaf, 12)
+	f133F138SeedMalicious(t, leaf)
+	f133F138Exec(t, leaf, `ALTER TABLE malicious_findings DROP COLUMN version_ranges`)
+	before := f133F138Snapshot(t, leaf, `SELECT id,ecosystem,name,versions,source,risk_type,severity,summary,description,reference_urls,origin_ref,published,created_at,updated_at,created_by FROM malicious_findings ORDER BY id`)
 
-		up13 := f133F138Apply(t, leaf, 13, MigrationDirectionUp)
-		up14 := f133F138Apply(t, leaf, 14, MigrationDirectionUp)
-		up15 := f133F138Apply(t, leaf, 15, MigrationDirectionUp)
-		f133F138AssertEvidence(t, leaf, "f138-ordered", f133F138Evidence{versions: `{}`, ids: `[]`, severities: `[]`})
-		f133F138AssertDigest(t, leaf, "f138-ordered", "")
-		f133F138AssertEventsAfter(t, leaf, marker, []f133F138Event{
-			{name: down15.name, checksum: migrationChecksum(down15.sql), success: true},
-			{name: down14.name, checksum: migrationChecksum(down14.sql), success: true},
-			{name: down13.name, checksum: migrationChecksum(down13.sql), success: true},
-			{name: up13.name, checksum: migrationChecksum(up13.sql), success: true},
-			{name: up14.name, checksum: migrationChecksum(up14.sql), success: true},
-			{name: up15.name, checksum: migrationChecksum(up15.sql), success: true},
-		})
+	up := f133F138Apply(t, leaf, 13, MigrationDirectionUp)
+	f133F138AssertColumn(t, leaf, "malicious_findings", "version_ranges", f133F138Column{"jsonb", "YES", ""})
+	f133F138AssertNoColumnConstraint(t, leaf, "malicious_findings", "version_ranges")
+	f133F138AssertMaliciousRanges(t, leaf, map[string]sql.NullString{
+		"f133-null":  {},
+		"f133-empty": {},
+		"f133-range": {},
+	})
+	f133F138Exec(t, leaf, `INSERT INTO malicious_findings(id,ecosystem,name,version_ranges,versions,source,risk_type,severity,summary) VALUES('f133-new-range','npm','new-range','[{"type":"SEMVER","events":[{"introduced":"1.0.0"},{"fixed":"2.0.0"}]}]'::jsonb,'["1.5.0"]'::jsonb,'fixture','malware','HIGH','new range')`)
+	wantRanges := f133F138Snapshot(t, leaf, `SELECT id,version_ranges,versions FROM malicious_findings ORDER BY id`)
+	down := f133F138Apply(t, leaf, 13, MigrationDirectionDown)
+	f133F138AssertColumn(t, leaf, "malicious_findings", "version_ranges", f133F138Column{"jsonb", "YES", ""})
+	if got := f133F138Snapshot(t, leaf, `SELECT id,version_ranges,versions FROM malicious_findings ORDER BY id`); got != wantRanges {
+		t.Fatalf("013 down changed legacy-upgraded ranges\ngot:  %s\nwant: %s", got, wantRanges)
+	}
+	if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
+		t.Fatalf("replay 013 up: %v", err)
+	}
+	if got := f133F138Snapshot(t, leaf, `SELECT id,version_ranges,versions FROM malicious_findings ORDER BY id`); got != wantRanges {
+		t.Fatalf("013 replay changed ranges\ngot:  %s\nwant: %s", got, wantRanges)
+	}
+	if got := f133F138Snapshot(t, leaf, `SELECT id,ecosystem,name,versions,source,risk_type,severity,summary,description,reference_urls,origin_ref,published,created_at,updated_at,created_by FROM malicious_findings WHERE id <> 'f133-new-range' ORDER BY id`); got != before {
+		t.Fatalf("013 legacy round trip changed retained fields\ngot:  %s\nwant: %s", got, before)
+	}
+	f133F138AssertEvents(t, leaf, 13, []f133F138Event{
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+		{name: down.name, checksum: migrationChecksum(down.sql), success: true},
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+	})
+}
+
+func f133F138Migration013CurrentBaselinePopulatedPreservationAndCompatibleReplay(t *testing.T, newLeaf func(*testing.T, string) f133F138Leaf) {
+	t.Helper()
+	leaf := newLeaf(t, "013_current")
+	f133F138ApplyThrough(t, leaf, 12)
+	f133F138SeedMalicious(t, leaf)
+	before := f133F138Snapshot(t, leaf, `SELECT * FROM malicious_findings ORDER BY id`)
+	constraintBefore := f133F138VersionRangeConstraint(t, leaf)
+
+	up := f133F138Apply(t, leaf, 13, MigrationDirectionUp)
+	if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
+		t.Fatalf("compatible 013 up replay: %v", err)
+	}
+	down := f133F138Apply(t, leaf, 13, MigrationDirectionDown)
+	if got := f133F138Snapshot(t, leaf, `SELECT * FROM malicious_findings ORDER BY id`); got != before {
+		t.Fatalf("013 current-baseline cycle changed findings\ngot:  %s\nwant: %s", got, before)
+	}
+	if got := f133F138VersionRangeConstraint(t, leaf); got != constraintBefore {
+		t.Fatalf("013 current-baseline cycle changed existing version-range constraint\ngot:  %s\nwant: %s", got, constraintBefore)
+	}
+	f133F138AssertMaliciousRanges(t, leaf, map[string]sql.NullString{
+		"f133-null":  {},
+		"f133-empty": {String: "[]", Valid: true},
+		"f133-range": {String: `[{"type": "SEMVER", "events": [{"introduced": "1.0.0"}, {"fixed": "2.0.0"}]}]`, Valid: true},
+	})
+	f133F138AssertEvents(t, leaf, 13, []f133F138Event{
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+		{name: down.name, checksum: migrationChecksum(down.sql), success: true},
+	})
+}
+
+func f133F138Migration013InjectedUpAndDownFailuresAreAtomicAndAudited(t *testing.T, newLeaf func(*testing.T, string) f133F138Leaf) {
+	t.Helper()
+	leaf := newLeaf(t, "013_faults")
+	f133F138ApplyThrough(t, leaf, 12)
+	f133F138SeedMalicious(t, leaf)
+	f133F138Exec(t, leaf, `ALTER TABLE malicious_findings DROP COLUMN version_ranges`)
+	before := f133F138Snapshot(t, leaf, `SELECT id,summary,versions FROM malicious_findings ORDER BY id`)
+
+	up := f133F138Embedded(t, 13, MigrationDirectionUp)
+	failedUp := f133F138WithFailure(up, `SELECT 1`, "fixture-only 013 up failure")
+	f133F138ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedUp), "P0001")
+	f133F138AssertColumnAbsent(t, leaf, "malicious_findings", "version_ranges")
+	if got := f133F138Snapshot(t, leaf, `SELECT id,summary,versions FROM malicious_findings ORDER BY id`); got != before {
+		t.Fatalf("failed 013 up changed malicious rows\ngot:  %s\nwant: %s", got, before)
+	}
+	f133F138AssertDirtyAndRunRefusal(t, leaf, failedUp, 1)
+	f133F138ClearDirty(t, leaf, 13)
+	if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
+		t.Fatalf("recover 013 up: %v", err)
+	}
+	f133F138Exec(t, leaf, `UPDATE malicious_findings SET version_ranges='[]'::jsonb WHERE id='f133-empty'`)
+	beforeDown := f133F138Snapshot(t, leaf, `SELECT id,summary,version_ranges,versions FROM malicious_findings ORDER BY id`)
+
+	down := f133F138Embedded(t, 13, MigrationDirectionDown)
+	failedDown := f133F138WithFailure(down, `UPDATE malicious_findings SET summary='fixture-mutated-sentinel' WHERE id='f133-empty'`, "fixture-only 013 down failure")
+	f133F138ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedDown), "P0001")
+	if got := f133F138Snapshot(t, leaf, `SELECT id,summary,version_ranges,versions FROM malicious_findings ORDER BY id`); got != beforeDown {
+		t.Fatalf("failed 013 down did not roll back sentinel mutation\ngot:  %s\nwant: %s", got, beforeDown)
+	}
+	f133F138AssertDirtyAndRunRefusal(t, leaf, failedDown, 3)
+	f133F138ClearDirty(t, leaf, 13)
+	if err := applyMigration(leaf.ctx, leaf.conn, down); err != nil {
+		t.Fatalf("recover 013 down: %v", err)
+	}
+	if got := f133F138Snapshot(t, leaf, `SELECT id,summary,version_ranges,versions FROM malicious_findings ORDER BY id`); got != beforeDown {
+		t.Fatalf("recovered 013 down changed ranges\ngot:  %s\nwant: %s", got, beforeDown)
+	}
+	f133F138AssertEvents(t, leaf, 13, []f133F138Event{
+		{name: failedUp.name, checksum: migrationChecksum(failedUp.sql), dirty: true},
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+		{name: failedDown.name, checksum: migrationChecksum(failedDown.sql), dirty: true},
+		{name: down.name, checksum: migrationChecksum(down.sql), success: true},
+	})
+}
+
+func f133F138Migration013(t *testing.T, newLeaf func(*testing.T, string) f133F138Leaf) {
+	t.Helper()
+	t.Run("legacy_missing_column_upgrade_non_destructive_down_and_replay", func(t *testing.T) {
+		f133F138Migration013LegacyMissingColumnUpgradeNonDestructiveDownAndReplay(t, newLeaf)
+	})
+
+	t.Run("current_baseline_populated_preservation_and_compatible_replay", func(t *testing.T) {
+		f133F138Migration013CurrentBaselinePopulatedPreservationAndCompatibleReplay(t, newLeaf)
+	})
+
+	t.Run("injected_up_and_down_failures_are_atomic_and_audited", func(t *testing.T) {
+		f133F138Migration013InjectedUpAndDownFailuresAreAtomicAndAudited(t, newLeaf)
+	})
+}
+
+func f133F138Migration014PopulatedUpgradeCatalogDefaultsNullsAndPreservation(t *testing.T, newLeaf func(*testing.T, string) f133F138Leaf) {
+	t.Helper()
+	leaf := newLeaf(t, "014_upgrade")
+	f133F138ApplyThrough(t, leaf, 13)
+	f133F138SeedScan(t, leaf, "f136-historical")
+	before := f133F138BaseScanSnapshot(t, leaf)
+
+	up := f133F138Apply(t, leaf, 14, MigrationDirectionUp)
+	f133F138AssertEvidenceCatalog(t, leaf, true)
+	f133F138AssertEvidence(t, leaf, "f136-historical", f133F138Evidence{versions: `{}`, ids: `[]`, severities: `[]`})
+	for column := range f133F138EvidenceColumns {
+		//nolint:gosec // G202: column is from the fixed evidence contract map and is quoted as an identifier.
+		_, nullErr := leaf.conn.ExecContext(leaf.ctx, `UPDATE scan_log SET `+f133F138QuoteIdentifier(column)+`=NULL WHERE scan_id='f136-historical'`)
+		f133F138ExpectSQLState(t, nullErr, "23502")
+	}
+	f133F138Exec(t, leaf, `
+		INSERT INTO scan_log(scan_id,repo_name,scanned_at,packages_count,findings_count,duration_ms,findings_blocking,block_threshold,correlation_id,feed_status,feed_versions,finding_ids,finding_severities,manual_advisories_count)
+		VALUES('f136-evidence','org/evidence','2026-05-06T07:08:09Z',8,3,456,true,'HIGH','corr-evidence','degraded','{"ghsa":"2026-05-01","osv":"2026-05-02"}'::jsonb,'["GHSA-1","OSV-2"]'::jsonb,'["CRITICAL","HIGH"]'::jsonb,4)`)
+	f133F138AssertEvidence(t, leaf, "f136-evidence", f133F138Evidence{
+		blocking: true, threshold: "HIGH", correlationID: "corr-evidence", status: "degraded",
+		versions: `{"ghsa": "2026-05-01", "osv": "2026-05-02"}`, ids: `["GHSA-1", "OSV-2"]`, severities: `["CRITICAL", "HIGH"]`,
+		manual: 4,
+	})
+	if got := f133F138Snapshot(t, leaf, `SELECT id,scan_id,repo_name,scanned_at,packages_count,findings_count,duration_ms,client_ip,client_version,api_key_id,api_key_name FROM scan_log WHERE scan_id='f136-historical' ORDER BY id`); got != before {
+		t.Fatalf("014 upgrade did not preserve historical scan metadata\ngot:  %s\nwant historical row: %s", got, before)
+	}
+	f133F138AssertCleanMetadata(t, leaf, up)
+}
+
+func f133F138Migration014PopulatedDownRepeatReapplyAndEvidenceLoss(t *testing.T, newLeaf func(*testing.T, string) f133F138Leaf) {
+	t.Helper()
+	leaf := newLeaf(t, "014_cycle")
+	f133F138ApplyThrough(t, leaf, 13)
+	f133F138SeedScan(t, leaf, "f135-cycle")
+	before := f133F138BaseScanSnapshot(t, leaf)
+	up := f133F138Apply(t, leaf, 14, MigrationDirectionUp)
+	f133F138Exec(t, leaf, `UPDATE scan_log SET findings_blocking=true,block_threshold='LOW',correlation_id='lost-corr',feed_status='healthy',feed_versions='{"osv":"lost"}',finding_ids='["LOST-1","LOST-2"]',finding_severities='["LOW","MEDIUM"]',manual_advisories_count=2 WHERE scan_id='f135-cycle'`)
+
+	down := f133F138Apply(t, leaf, 14, MigrationDirectionDown)
+	f133F138AssertEvidenceCatalog(t, leaf, false)
+	if got := f133F138BaseScanSnapshot(t, leaf); got != before {
+		t.Fatalf("014 down changed retained scan fields\ngot:  %s\nwant: %s", got, before)
+	}
+	if err := applyMigration(leaf.ctx, leaf.conn, down); err != nil {
+		t.Fatalf("repeat 014 down: %v", err)
+	}
+	if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
+		t.Fatalf("reapply 014 up: %v", err)
+	}
+	f133F138AssertEvidenceCatalog(t, leaf, true)
+	f133F138AssertEvidence(t, leaf, "f135-cycle", f133F138Evidence{versions: `{}`, ids: `[]`, severities: `[]`})
+	f133F138AssertEvents(t, leaf, 14, []f133F138Event{
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+		{name: down.name, checksum: migrationChecksum(down.sql), success: true},
+		{name: down.name, checksum: migrationChecksum(down.sql), success: true},
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+	})
+}
+
+func f133F138Migration014InjectedUpAndDownFailuresAreAtomicAndAudited(t *testing.T, newLeaf func(*testing.T, string) f133F138Leaf) {
+	t.Helper()
+	leaf := newLeaf(t, "014_faults")
+	f133F138ApplyThrough(t, leaf, 13)
+	f133F138SeedScan(t, leaf, "f136-fault")
+	before := f133F138BaseScanSnapshot(t, leaf)
+	up := f133F138Embedded(t, 14, MigrationDirectionUp)
+	failedUp := f133F138WithFailure(up, `SELECT 1`, "fixture-only 014 up failure")
+	f133F138ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedUp), "P0001")
+	f133F138AssertEvidenceCatalog(t, leaf, false)
+	if got := f133F138BaseScanSnapshot(t, leaf); got != before {
+		t.Fatalf("failed 014 up changed scan row\ngot:  %s\nwant: %s", got, before)
+	}
+	f133F138AssertDirtyAndRunRefusal(t, leaf, failedUp, 1)
+	f133F138ClearDirty(t, leaf, 14)
+	if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
+		t.Fatalf("recover 014 up: %v", err)
+	}
+	f133F138Exec(t, leaf, `UPDATE scan_log SET findings_blocking=true,block_threshold='MEDIUM',correlation_id='kept-on-failure',feed_status='healthy',feed_versions='{"osv":"kept"}',finding_ids='["KEPT"]',finding_severities='["MEDIUM"]',manual_advisories_count=1 WHERE scan_id='f136-fault'`)
+	wantEvidence := f133F138EvidenceSnapshot(t, leaf)
+
+	down := f133F138Embedded(t, 14, MigrationDirectionDown)
+	failedDown := f133F138WithFailure(down, `SELECT 1`, "fixture-only 014 down failure")
+	f133F138ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedDown), "P0001")
+	f133F138AssertEvidenceCatalog(t, leaf, true)
+	if got := f133F138EvidenceSnapshot(t, leaf); got != wantEvidence {
+		t.Fatalf("failed 014 down changed evidence\ngot:  %s\nwant: %s", got, wantEvidence)
+	}
+	f133F138AssertDirtyAndRunRefusal(t, leaf, failedDown, 3)
+	f133F138ClearDirty(t, leaf, 14)
+	if err := applyMigration(leaf.ctx, leaf.conn, down); err != nil {
+		t.Fatalf("recover 014 down: %v", err)
+	}
+	f133F138AssertEvidenceCatalog(t, leaf, false)
+	f133F138AssertEvents(t, leaf, 14, []f133F138Event{
+		{name: failedUp.name, checksum: migrationChecksum(failedUp.sql), dirty: true},
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+		{name: failedDown.name, checksum: migrationChecksum(failedDown.sql), dirty: true},
+		{name: down.name, checksum: migrationChecksum(down.sql), success: true},
+	})
+}
+
+func f133F138Migration014(t *testing.T, newLeaf func(*testing.T, string) f133F138Leaf) {
+	t.Helper()
+	t.Run("populated_upgrade_catalog_defaults_nulls_and_preservation", func(t *testing.T) {
+		f133F138Migration014PopulatedUpgradeCatalogDefaultsNullsAndPreservation(t, newLeaf)
+	})
+
+	t.Run("populated_down_repeat_reapply_and_evidence_loss", func(t *testing.T) {
+		f133F138Migration014PopulatedDownRepeatReapplyAndEvidenceLoss(t, newLeaf)
+	})
+
+	t.Run("injected_up_and_down_failures_are_atomic_and_audited", func(t *testing.T) {
+		f133F138Migration014InjectedUpAndDownFailuresAreAtomicAndAudited(t, newLeaf)
+	})
+}
+
+func f133F138Migration015PopulatedUpgradeCatalogDigestDefaultNullAndReplay(t *testing.T, newLeaf func(*testing.T, string) f133F138Leaf) {
+	t.Helper()
+	leaf := newLeaf(t, "015_upgrade")
+	f133F138ApplyThrough(t, leaf, 14)
+	f133F138SeedScan(t, leaf, "f138-historical")
+	before := f133F138BaseAndEvidenceSnapshot(t, leaf)
+	up := f133F138Apply(t, leaf, 15, MigrationDirectionUp)
+	f133F138AssertColumn(t, leaf, "scan_log", "result_digest", f133F138Column{"text", "NO", "''::text"})
+	f133F138AssertDigest(t, leaf, "f138-historical", "")
+	f133F138Exec(t, leaf, `INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms) VALUES('f138-omitted',0,0,0)`)
+	f133F138AssertDigest(t, leaf, "f138-omitted", "")
+	_, nullErr := leaf.conn.ExecContext(leaf.ctx, `UPDATE scan_log SET result_digest=NULL WHERE scan_id='f138-historical'`)
+	f133F138ExpectSQLState(t, nullErr, "23502")
+	f133F138Exec(t, leaf, `UPDATE scan_log SET result_digest='sha256:kept-explicit-digest' WHERE scan_id='f138-historical'`)
+	if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
+		t.Fatalf("replay 015 up: %v", err)
+	}
+	f133F138AssertDigest(t, leaf, "f138-historical", "sha256:kept-explicit-digest")
+	if got := f133F138BaseAndEvidenceSnapshotWhere(t, leaf, `scan_id='f138-historical'`); got != before {
+		t.Fatalf("015 upgrade/replay changed retained scan metadata\ngot:  %s\nwant: %s", got, before)
+	}
+	f133F138AssertEvents(t, leaf, 15, []f133F138Event{
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+	})
+}
+
+func f133F138Migration015PopulatedDownRepeatReapplyAndDigestLoss(t *testing.T, newLeaf func(*testing.T, string) f133F138Leaf) {
+	t.Helper()
+	leaf := newLeaf(t, "015_cycle")
+	f133F138ApplyThrough(t, leaf, 14)
+	f133F138SeedScan(t, leaf, "f137-cycle")
+	before := f133F138BaseAndEvidenceSnapshot(t, leaf)
+	up := f133F138Apply(t, leaf, 15, MigrationDirectionUp)
+	f133F138Exec(t, leaf, `UPDATE scan_log SET result_digest='sha256:discarded-by-down' WHERE scan_id='f137-cycle'`)
+	down := f133F138Apply(t, leaf, 15, MigrationDirectionDown)
+	f133F138AssertColumnAbsent(t, leaf, "scan_log", "result_digest")
+	if got := f133F138BaseAndEvidenceSnapshot(t, leaf); got != before {
+		t.Fatalf("015 down changed retained scan fields\ngot:  %s\nwant: %s", got, before)
+	}
+	if err := applyMigration(leaf.ctx, leaf.conn, down); err != nil {
+		t.Fatalf("repeat 015 down: %v", err)
+	}
+	if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
+		t.Fatalf("reapply 015 up: %v", err)
+	}
+	f133F138AssertDigest(t, leaf, "f137-cycle", "")
+	f133F138AssertEvents(t, leaf, 15, []f133F138Event{
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+		{name: down.name, checksum: migrationChecksum(down.sql), success: true},
+		{name: down.name, checksum: migrationChecksum(down.sql), success: true},
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+	})
+}
+
+func f133F138Migration015InjectedUpAndDownFailuresAreAtomicAndAudited(t *testing.T, newLeaf func(*testing.T, string) f133F138Leaf) {
+	t.Helper()
+	leaf := newLeaf(t, "015_faults")
+	f133F138ApplyThrough(t, leaf, 14)
+	f133F138SeedScan(t, leaf, "f138-fault")
+	before := f133F138BaseAndEvidenceSnapshot(t, leaf)
+	up := f133F138Embedded(t, 15, MigrationDirectionUp)
+	failedUp := f133F138WithFailure(up, `SELECT 1`, "fixture-only 015 up failure")
+	f133F138ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedUp), "P0001")
+	f133F138AssertColumnAbsent(t, leaf, "scan_log", "result_digest")
+	if got := f133F138BaseAndEvidenceSnapshot(t, leaf); got != before {
+		t.Fatalf("failed 015 up changed scan row\ngot:  %s\nwant: %s", got, before)
+	}
+	f133F138AssertDirtyAndRunRefusal(t, leaf, failedUp, 1)
+	f133F138ClearDirty(t, leaf, 15)
+	if err := applyMigration(leaf.ctx, leaf.conn, up); err != nil {
+		t.Fatalf("recover 015 up: %v", err)
+	}
+	f133F138Exec(t, leaf, `UPDATE scan_log SET result_digest='sha256:kept-on-failed-down' WHERE scan_id='f138-fault'`)
+
+	down := f133F138Embedded(t, 15, MigrationDirectionDown)
+	failedDown := f133F138WithFailure(down, `SELECT 1`, "fixture-only 015 down failure")
+	f133F138ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedDown), "P0001")
+	f133F138AssertDigest(t, leaf, "f138-fault", "sha256:kept-on-failed-down")
+	f133F138AssertDirtyAndRunRefusal(t, leaf, failedDown, 3)
+	f133F138ClearDirty(t, leaf, 15)
+	if err := applyMigration(leaf.ctx, leaf.conn, down); err != nil {
+		t.Fatalf("recover 015 down: %v", err)
+	}
+	f133F138AssertColumnAbsent(t, leaf, "scan_log", "result_digest")
+	f133F138AssertEvents(t, leaf, 15, []f133F138Event{
+		{name: failedUp.name, checksum: migrationChecksum(failedUp.sql), dirty: true},
+		{name: up.name, checksum: migrationChecksum(up.sql), success: true},
+		{name: failedDown.name, checksum: migrationChecksum(failedDown.sql), dirty: true},
+		{name: down.name, checksum: migrationChecksum(down.sql), success: true},
+	})
+}
+
+func f133F138Migration015(t *testing.T, newLeaf func(*testing.T, string) f133F138Leaf) {
+	t.Helper()
+	t.Run("populated_upgrade_catalog_digest_default_null_and_replay", func(t *testing.T) {
+		f133F138Migration015PopulatedUpgradeCatalogDigestDefaultNullAndReplay(t, newLeaf)
+	})
+
+	t.Run("populated_down_repeat_reapply_and_digest_loss", func(t *testing.T) {
+		f133F138Migration015PopulatedDownRepeatReapplyAndDigestLoss(t, newLeaf)
+	})
+
+	t.Run("injected_up_and_down_failures_are_atomic_and_audited", func(t *testing.T) {
+		f133F138Migration015InjectedUpAndDownFailuresAreAtomicAndAudited(t, newLeaf)
+	})
+}
+
+func f133F138OrderedDescending015014013AndReapply(t *testing.T, newLeaf func(*testing.T, string) f133F138Leaf) {
+	t.Helper()
+	leaf := newLeaf(t, "ordered")
+	f133F138ApplyThrough(t, leaf, 15)
+	f133F138SeedMalicious(t, leaf)
+	f133F138SeedScan(t, leaf, "f138-ordered")
+	f133F138Exec(t, leaf, `UPDATE scan_log SET findings_blocking=true,block_threshold='HIGH',correlation_id='ordered-lost',feed_status='degraded',feed_versions='{"osv":"ordered"}',finding_ids='["ORDERED"]',finding_severities='["HIGH"]',manual_advisories_count=1,result_digest='sha256:ordered-lost' WHERE scan_id='f138-ordered'`)
+	maliciousBefore := f133F138Snapshot(t, leaf, `SELECT * FROM malicious_findings ORDER BY id`)
+	scanBefore := f133F138BaseScanSnapshot(t, leaf)
+	var marker int64
+	if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COALESCE(MAX(id),0) FROM schema_migration_events`).Scan(&marker); err != nil {
+		t.Fatalf("read ordered-cycle event marker: %v", err)
+	}
+
+	down15 := f133F138Apply(t, leaf, 15, MigrationDirectionDown)
+	down14 := f133F138Apply(t, leaf, 14, MigrationDirectionDown)
+	down13 := f133F138Apply(t, leaf, 13, MigrationDirectionDown)
+	f133F138AssertColumnAbsent(t, leaf, "scan_log", "result_digest")
+	f133F138AssertEvidenceCatalog(t, leaf, false)
+	if got := f133F138Snapshot(t, leaf, `SELECT * FROM malicious_findings ORDER BY id`); got != maliciousBefore {
+		t.Fatalf("descending 015/014/013 changed malicious ranges\ngot:  %s\nwant: %s", got, maliciousBefore)
+	}
+	if got := f133F138BaseScanSnapshot(t, leaf); got != scanBefore {
+		t.Fatalf("descending 015/014/013 changed retained scan metadata\ngot:  %s\nwant: %s", got, scanBefore)
+	}
+
+	up13 := f133F138Apply(t, leaf, 13, MigrationDirectionUp)
+	up14 := f133F138Apply(t, leaf, 14, MigrationDirectionUp)
+	up15 := f133F138Apply(t, leaf, 15, MigrationDirectionUp)
+	f133F138AssertEvidence(t, leaf, "f138-ordered", f133F138Evidence{versions: `{}`, ids: `[]`, severities: `[]`})
+	f133F138AssertDigest(t, leaf, "f138-ordered", "")
+	f133F138AssertEventsAfter(t, leaf, marker, []f133F138Event{
+		{name: down15.name, checksum: migrationChecksum(down15.sql), success: true},
+		{name: down14.name, checksum: migrationChecksum(down14.sql), success: true},
+		{name: down13.name, checksum: migrationChecksum(down13.sql), success: true},
+		{name: up13.name, checksum: migrationChecksum(up13.sql), success: true},
+		{name: up14.name, checksum: migrationChecksum(up14.sql), success: true},
+		{name: up15.name, checksum: migrationChecksum(up15.sql), success: true},
 	})
 }
 

@@ -82,276 +82,331 @@ func TestF153F158MigrationContractsAgainstPostgres(t *testing.T) {
 	database.SetMaxOpenConns(4)
 
 	t.Run("migration_023", func(t *testing.T) {
-		t.Run("populated_catalog_ordering_generic_plan_down_twice_and_reapply", func(t *testing.T) {
-			leaf := f153F158PrepareLeaf(t, database, instance.dsn)
-			f153F158ApplyThrough(t, leaf, 22)
-			f153F158SeedRecentVulnerabilities(t, leaf)
-			beforeRows := f153F158VulnerabilitySnapshot(t, leaf)
-			unrelated := f153F158IndexIdentities(t, leaf, []string{"idx_vulnerabilities_nvd_candidate", "idx_vulnerabilities_cisa_kev", "idx_vuln_aliases_cve_alias"})
-
-			f153F158Apply(t, leaf, 23, MigrationDirectionUp)
-			f153F158AssertIndex(t, leaf, f153F158IndexWant{
-				name:       "idx_vulnerabilities_recent_published",
-				table:      "vulnerabilities",
-				keys:       []string{"published", "id"},
-				opclasses:  []string{"timestamptz_ops", "text_ops"},
-				predicate:  "(withdrawn IS NULL)",
-				definition: "CREATE INDEX idx_vulnerabilities_recent_published ON public.vulnerabilities USING btree (published DESC, id DESC) WHERE (withdrawn IS NULL)",
-			})
-			f153F158AssertRecentResultsAndPlan(t, leaf)
-			f153F158AssertEqual(t, "vulnerability rows after 023 up", f153F158VulnerabilitySnapshot(t, leaf), beforeRows)
-
-			f153F158ApplyDownAndDelete(t, leaf, 23)
-			f153F158AssertRelationAbsent(t, leaf, "idx_vulnerabilities_recent_published")
-			f153F158AssertEqual(t, "vulnerability rows after 023 down", f153F158VulnerabilitySnapshot(t, leaf), beforeRows)
-			f153F158AssertIndexIdentities(t, leaf, unrelated)
-			f153F158ApplyDownAndDelete(t, leaf, 23)
-			f153F158AssertRelationAbsent(t, leaf, "idx_vulnerabilities_recent_published")
-			f153F158AssertEqual(t, "vulnerability rows after repeated 023 down", f153F158VulnerabilitySnapshot(t, leaf), beforeRows)
-			f153F158AssertIndexIdentities(t, leaf, unrelated)
-
-			f153F158Apply(t, leaf, 23, MigrationDirectionUp)
-			f153F158AssertIndex(t, leaf, f153F158IndexWant{
-				name:       "idx_vulnerabilities_recent_published",
-				table:      "vulnerabilities",
-				keys:       []string{"published", "id"},
-				opclasses:  []string{"timestamptz_ops", "text_ops"},
-				predicate:  "(withdrawn IS NULL)",
-				definition: "CREATE INDEX idx_vulnerabilities_recent_published ON public.vulnerabilities USING btree (published DESC, id DESC) WHERE (withdrawn IS NULL)",
-			})
-			f153F158AssertRecentResultsAndPlan(t, leaf)
-			f153F158AssertEqual(t, "vulnerability rows after 023 reapply", f153F158VulnerabilitySnapshot(t, leaf), beforeRows)
-		})
-
-		t.Run("injected_up_and_down_failures_are_atomic_dirty_and_recoverable", func(t *testing.T) {
-			leaf := f153F158PrepareLeaf(t, database, instance.dsn)
-			f153F158ApplyThrough(t, leaf, 22)
-			f153F158SeedRecentVulnerabilities(t, leaf)
-			beforeRows := f153F158VulnerabilitySnapshot(t, leaf)
-
-			up := f153F158WithFailure(f153F158Embedded(t, 23, MigrationDirectionUp))
-			f153F158ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, up), "P0001")
-			f153F158AssertRelationAbsent(t, leaf, "idx_vulnerabilities_recent_published")
-			f153F158AssertEqual(t, "vulnerability rows after failed 023 up", f153F158VulnerabilitySnapshot(t, leaf), beforeRows)
-			f153F158AssertDirtyAndRunRefusal(t, leaf, up)
-			f153F158ClearDirty(t, leaf, 23)
-			f153F158Apply(t, leaf, 23, MigrationDirectionUp)
-			beforeIndex := f153F158IndexIdentity(t, leaf, "idx_vulnerabilities_recent_published")
-
-			down := f153F158WithFailure(f153F158Embedded(t, 23, MigrationDirectionDown))
-			f153F158ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, down), "P0001")
-			afterIndex := f153F158IndexIdentity(t, leaf, "idx_vulnerabilities_recent_published")
-			if beforeIndex != afterIndex {
-				t.Fatalf("failed 023 down changed index: before=%q after=%q", beforeIndex, afterIndex)
-			}
-			f153F158AssertEqual(t, "vulnerability rows after failed 023 down", f153F158VulnerabilitySnapshot(t, leaf), beforeRows)
-			f153F158AssertDirtyAndRunRefusal(t, leaf, down)
-			f153F158ClearDirty(t, leaf, 23)
-			f153F158Apply(t, leaf, 23, MigrationDirectionDown)
-			f153F158AssertRelationAbsent(t, leaf, "idx_vulnerabilities_recent_published")
-		})
+		f153F158Migration023(t, database, instance)
 	})
 
 	t.Run("migration_024", func(t *testing.T) {
-		t.Run("recreate_missing_indexes_exact_catalog_candidates_plans_and_replay", func(t *testing.T) {
-			leaf := f153F158PrepareLeaf(t, database, instance.dsn)
-			f153F158ApplyThrough(t, leaf, 23)
-			f153F158SeedEnrichmentCandidates(t, leaf)
-			beforeRows := f153F158EnrichmentSnapshot(t, leaf)
-			for _, index := range f153F158EnrichmentIndexes {
-				f153F158Exec(t, leaf, `DROP INDEX `+index.name)
-				f153F158AssertRelationAbsent(t, leaf, index.name)
-			}
-
-			f153F158Apply(t, leaf, 24, MigrationDirectionUp)
-			first := f153F158AssertEnrichmentIndexes(t, leaf)
-			f153F158AssertEnrichmentCandidatesAndPlans(t, leaf)
-			f153F158AssertEqual(t, "enrichment rows after 024 up", f153F158EnrichmentSnapshot(t, leaf), beforeRows)
-
-			f153F158Apply(t, leaf, 24, MigrationDirectionUp)
-			second := f153F158AssertEnrichmentIndexes(t, leaf)
-			if !reflect.DeepEqual(first, second) {
-				t.Fatalf("024 replay replaced or changed indexes: first=%#v second=%#v", first, second)
-			}
-			f153F158AssertEnrichmentCandidatesAndPlans(t, leaf)
-			f153F158AssertEqual(t, "enrichment rows after 024 replay", f153F158EnrichmentSnapshot(t, leaf), beforeRows)
-		})
-
-		t.Run("noop_down_twice_preserves_baseline_and_repaired_indexes", func(t *testing.T) {
-			for _, repair := range []bool{false, true} {
-				leaf := f153F158PrepareLeaf(t, database, instance.dsn)
-				f153F158ApplyThrough(t, leaf, 23)
-				f153F158SeedEnrichmentCandidates(t, leaf)
-				if repair {
-					for _, index := range f153F158EnrichmentIndexes {
-						f153F158Exec(t, leaf, `DROP INDEX `+index.name)
-					}
-				}
-				f153F158Apply(t, leaf, 24, MigrationDirectionUp)
-				beforeIndexes := f153F158AssertEnrichmentIndexes(t, leaf)
-				beforeRows := f153F158EnrichmentSnapshot(t, leaf)
-
-				f153F158ApplyDownAndDelete(t, leaf, 24)
-				f153F158ApplyDownAndDelete(t, leaf, 24)
-				afterIndexes := f153F158AssertEnrichmentIndexes(t, leaf)
-				if !reflect.DeepEqual(afterIndexes, beforeIndexes) {
-					t.Fatalf("024 no-op down changed indexes (repair=%t): before=%#v after=%#v", repair, beforeIndexes, afterIndexes)
-				}
-				f153F158AssertEqual(t, fmt.Sprintf("enrichment rows after 024 down (repair=%t)", repair), f153F158EnrichmentSnapshot(t, leaf), beforeRows)
-			}
-		})
-
-		t.Run("injected_up_and_down_failures_are_atomic_dirty_and_recoverable", func(t *testing.T) {
-			leaf := f153F158PrepareLeaf(t, database, instance.dsn)
-			f153F158ApplyThrough(t, leaf, 23)
-			f153F158SeedEnrichmentCandidates(t, leaf)
-			beforeRows := f153F158EnrichmentSnapshot(t, leaf)
-			for _, index := range f153F158EnrichmentIndexes {
-				f153F158Exec(t, leaf, `DROP INDEX `+index.name)
-			}
-
-			up := f153F158WithFailure(f153F158Embedded(t, 24, MigrationDirectionUp))
-			f153F158ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, up), "P0001")
-			for _, index := range f153F158EnrichmentIndexes {
-				f153F158AssertRelationAbsent(t, leaf, index.name)
-			}
-			f153F158AssertEqual(t, "enrichment rows after failed 024 up", f153F158EnrichmentSnapshot(t, leaf), beforeRows)
-			f153F158AssertDirtyAndRunRefusal(t, leaf, up)
-			f153F158ClearDirty(t, leaf, 24)
-			f153F158Apply(t, leaf, 24, MigrationDirectionUp)
-			beforeIndexes := f153F158AssertEnrichmentIndexes(t, leaf)
-
-			down := f153F158WithFailure(f153F158Embedded(t, 24, MigrationDirectionDown))
-			f153F158ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, down), "P0001")
-			afterIndexes := f153F158AssertEnrichmentIndexes(t, leaf)
-			if !reflect.DeepEqual(afterIndexes, beforeIndexes) {
-				t.Fatalf("failed 024 down changed indexes: before=%#v after=%#v", beforeIndexes, afterIndexes)
-			}
-			f153F158AssertEqual(t, "enrichment rows after failed 024 down", f153F158EnrichmentSnapshot(t, leaf), beforeRows)
-			f153F158AssertDirtyAndRunRefusal(t, leaf, down)
-			f153F158ClearDirty(t, leaf, 24)
-			f153F158Apply(t, leaf, 24, MigrationDirectionDown)
-		})
+		f153F158Migration024(t, database, instance)
 	})
 
 	t.Run("migration_025", func(t *testing.T) {
-		t.Run("populated_upgrade_catalog_tombstone_plan_down_twice_and_reapply", func(t *testing.T) {
-			leaf := f153F158PrepareLeaf(t, database, instance.dsn)
-			f153F158ApplyThrough(t, leaf, 24)
-			f153F158SeedAPIKeysAndScans(t, leaf)
-			beforeKeys := f153F158APIKeySnapshot(t, leaf)
-			beforeScans := f153F158APIKeyScanSnapshot(t, leaf)
+		f153F158Migration025(t, database, instance)
+	})
+}
 
-			f153F158Apply(t, leaf, 25, MigrationDirectionUp)
-			f153F158AssertDeletedAtCatalog(t, leaf)
-			f153F158AssertAllDeletedAtNull(t, leaf)
-			f153F158AssertEqual(t, "API keys after 025 up", f153F158APIKeySnapshot(t, leaf), beforeKeys)
-			f153F158AssertEqual(t, "scan references after 025 up", f153F158APIKeyScanSnapshot(t, leaf), beforeScans)
+func f153F158Migration023PopulatedCatalogOrderingGenericPlanDownTwiceAndReapply(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f153F158PrepareLeaf(t, database, instance.dsn)
+	f153F158ApplyThrough(t, leaf, 22)
+	f153F158SeedRecentVulnerabilities(t, leaf)
+	beforeRows := f153F158VulnerabilitySnapshot(t, leaf)
+	unrelated := f153F158IndexIdentities(t, leaf, []string{"idx_vulnerabilities_nvd_candidate", "idx_vulnerabilities_cisa_kev", "idx_vuln_aliases_cve_alias"})
 
-			f153F158ApplyRange(t, leaf, 26, 29)
-			f153F158SetDeletedAtAfter029(t, leaf)
-			f153F158AssertTombstonePlan(t, leaf)
-			f153F158DescendAndDelete(t, leaf, 29, 26)
-			f153F158ApplyDownAndDelete(t, leaf, 25)
-			f153F158AssertDeletedAtAbsent(t, leaf)
-			f153F158AssertEqual(t, "API keys after 025 down", f153F158APIKeySnapshot(t, leaf), beforeKeys)
-			f153F158AssertEqual(t, "scan references after 025 down", f153F158APIKeyScanSnapshot(t, leaf), beforeScans)
-			f153F158ApplyDownAndDelete(t, leaf, 25)
-			f153F158AssertDeletedAtAbsent(t, leaf)
+	f153F158Apply(t, leaf, 23, MigrationDirectionUp)
+	f153F158AssertIndex(t, leaf, f153F158IndexWant{
+		name:       "idx_vulnerabilities_recent_published",
+		table:      "vulnerabilities",
+		keys:       []string{"published", "id"},
+		opclasses:  []string{"timestamptz_ops", "text_ops"},
+		predicate:  "(withdrawn IS NULL)",
+		definition: "CREATE INDEX idx_vulnerabilities_recent_published ON public.vulnerabilities USING btree (published DESC, id DESC) WHERE (withdrawn IS NULL)",
+	})
+	f153F158AssertRecentResultsAndPlan(t, leaf)
+	f153F158AssertEqual(t, "vulnerability rows after 023 up", f153F158VulnerabilitySnapshot(t, leaf), beforeRows)
 
-			f153F158Apply(t, leaf, 25, MigrationDirectionUp)
-			f153F158AssertDeletedAtCatalog(t, leaf)
-			f153F158AssertAllDeletedAtNull(t, leaf)
-			f153F158ApplyRange(t, leaf, 26, 29)
-			f153F158SetDeletedAtAfter029(t, leaf)
-			f153F158AssertTombstonePlan(t, leaf)
-			f153F158AssertEqual(t, "API keys after 025 reapply", f153F158APIKeySnapshot(t, leaf), beforeKeys)
-			f153F158AssertEqual(t, "scan references after 025 reapply", f153F158APIKeyScanSnapshot(t, leaf), beforeScans)
-		})
+	f153F158ApplyDownAndDelete(t, leaf, 23)
+	f153F158AssertRelationAbsent(t, leaf, "idx_vulnerabilities_recent_published")
+	f153F158AssertEqual(t, "vulnerability rows after 023 down", f153F158VulnerabilitySnapshot(t, leaf), beforeRows)
+	f153F158AssertIndexIdentities(t, leaf, unrelated)
+	f153F158ApplyDownAndDelete(t, leaf, 23)
+	f153F158AssertRelationAbsent(t, leaf, "idx_vulnerabilities_recent_published")
+	f153F158AssertEqual(t, "vulnerability rows after repeated 023 down", f153F158VulnerabilitySnapshot(t, leaf), beforeRows)
+	f153F158AssertIndexIdentities(t, leaf, unrelated)
 
-		t.Run("up_collision_and_down_dependency_failures_are_atomic_and_recoverable", func(t *testing.T) {
-			leaf := f153F158PrepareLeaf(t, database, instance.dsn)
-			f153F158ApplyThrough(t, leaf, 24)
-			f153F158SeedAPIKeysAndScans(t, leaf)
-			beforeKeys := f153F158APIKeySnapshot(t, leaf)
-			beforeScans := f153F158APIKeyScanSnapshot(t, leaf)
-			f153F158Exec(t, leaf, `CREATE TABLE idx_api_keys_deleted_at(id integer)`)
+	f153F158Apply(t, leaf, 23, MigrationDirectionUp)
+	f153F158AssertIndex(t, leaf, f153F158IndexWant{
+		name:       "idx_vulnerabilities_recent_published",
+		table:      "vulnerabilities",
+		keys:       []string{"published", "id"},
+		opclasses:  []string{"timestamptz_ops", "text_ops"},
+		predicate:  "(withdrawn IS NULL)",
+		definition: "CREATE INDEX idx_vulnerabilities_recent_published ON public.vulnerabilities USING btree (published DESC, id DESC) WHERE (withdrawn IS NULL)",
+	})
+	f153F158AssertRecentResultsAndPlan(t, leaf)
+	f153F158AssertEqual(t, "vulnerability rows after 023 reapply", f153F158VulnerabilitySnapshot(t, leaf), beforeRows)
+}
 
-			up := f153F158Embedded(t, 25, MigrationDirectionUp)
-			err := applyMigration(leaf.ctx, leaf.conn, up)
-			if err == nil || !strings.Contains(err.Error(), "idx_api_keys_deleted_at") {
-				t.Fatalf("025 index-name collision error = %v", err)
+func f153F158Migration023InjectedUpAndDownFailuresAreAtomicDirtyAndRecoverable(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f153F158PrepareLeaf(t, database, instance.dsn)
+	f153F158ApplyThrough(t, leaf, 22)
+	f153F158SeedRecentVulnerabilities(t, leaf)
+	beforeRows := f153F158VulnerabilitySnapshot(t, leaf)
+
+	up := f153F158WithFailure(f153F158Embedded(t, 23, MigrationDirectionUp))
+	f153F158ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, up), "P0001")
+	f153F158AssertRelationAbsent(t, leaf, "idx_vulnerabilities_recent_published")
+	f153F158AssertEqual(t, "vulnerability rows after failed 023 up", f153F158VulnerabilitySnapshot(t, leaf), beforeRows)
+	f153F158AssertDirtyAndRunRefusal(t, leaf, up)
+	f153F158ClearDirty(t, leaf, 23)
+	f153F158Apply(t, leaf, 23, MigrationDirectionUp)
+	beforeIndex := f153F158IndexIdentity(t, leaf, "idx_vulnerabilities_recent_published")
+
+	down := f153F158WithFailure(f153F158Embedded(t, 23, MigrationDirectionDown))
+	f153F158ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, down), "P0001")
+	afterIndex := f153F158IndexIdentity(t, leaf, "idx_vulnerabilities_recent_published")
+	if beforeIndex != afterIndex {
+		t.Fatalf("failed 023 down changed index: before=%q after=%q", beforeIndex, afterIndex)
+	}
+	f153F158AssertEqual(t, "vulnerability rows after failed 023 down", f153F158VulnerabilitySnapshot(t, leaf), beforeRows)
+	f153F158AssertDirtyAndRunRefusal(t, leaf, down)
+	f153F158ClearDirty(t, leaf, 23)
+	f153F158Apply(t, leaf, 23, MigrationDirectionDown)
+	f153F158AssertRelationAbsent(t, leaf, "idx_vulnerabilities_recent_published")
+}
+
+func f153F158Migration023(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	t.Run("populated_catalog_ordering_generic_plan_down_twice_and_reapply", func(t *testing.T) {
+		f153F158Migration023PopulatedCatalogOrderingGenericPlanDownTwiceAndReapply(t, database, instance)
+	})
+
+	t.Run("injected_up_and_down_failures_are_atomic_dirty_and_recoverable", func(t *testing.T) {
+		f153F158Migration023InjectedUpAndDownFailuresAreAtomicDirtyAndRecoverable(t, database, instance)
+	})
+}
+
+func f153F158Migration024RecreateMissingIndexesExactCatalogCandidatesPlansAndReplay(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f153F158PrepareLeaf(t, database, instance.dsn)
+	f153F158ApplyThrough(t, leaf, 23)
+	f153F158SeedEnrichmentCandidates(t, leaf)
+	beforeRows := f153F158EnrichmentSnapshot(t, leaf)
+	for _, index := range f153F158EnrichmentIndexes {
+		f153F158Exec(t, leaf, `DROP INDEX `+index.name)
+		f153F158AssertRelationAbsent(t, leaf, index.name)
+	}
+
+	f153F158Apply(t, leaf, 24, MigrationDirectionUp)
+	first := f153F158AssertEnrichmentIndexes(t, leaf)
+	f153F158AssertEnrichmentCandidatesAndPlans(t, leaf)
+	f153F158AssertEqual(t, "enrichment rows after 024 up", f153F158EnrichmentSnapshot(t, leaf), beforeRows)
+
+	f153F158Apply(t, leaf, 24, MigrationDirectionUp)
+	second := f153F158AssertEnrichmentIndexes(t, leaf)
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("024 replay replaced or changed indexes: first=%#v second=%#v", first, second)
+	}
+	f153F158AssertEnrichmentCandidatesAndPlans(t, leaf)
+	f153F158AssertEqual(t, "enrichment rows after 024 replay", f153F158EnrichmentSnapshot(t, leaf), beforeRows)
+}
+
+func f153F158Migration024NoopDownTwicePreservesBaselineAndRepairedIndexes(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	for _, repair := range []bool{false, true} {
+		leaf := f153F158PrepareLeaf(t, database, instance.dsn)
+		f153F158ApplyThrough(t, leaf, 23)
+		f153F158SeedEnrichmentCandidates(t, leaf)
+		if repair {
+			for _, index := range f153F158EnrichmentIndexes {
+				f153F158Exec(t, leaf, `DROP INDEX `+index.name)
 			}
-			f153F158AssertDeletedAtAbsent(t, leaf)
-			f153F158AssertRelationKind(t, leaf, "idx_api_keys_deleted_at", "r")
-			f153F158AssertEqual(t, "API keys after failed 025 up", f153F158APIKeySnapshot(t, leaf), beforeKeys)
-			f153F158AssertEqual(t, "scan references after failed 025 up", f153F158APIKeyScanSnapshot(t, leaf), beforeScans)
-			f153F158AssertDirtyAndRunRefusal(t, leaf, up)
-			f153F158ClearDirty(t, leaf, 25)
-			f153F158Exec(t, leaf, `DROP TABLE idx_api_keys_deleted_at`)
-			f153F158Apply(t, leaf, 25, MigrationDirectionUp)
-			beforeIndex := f153F158IndexIdentity(t, leaf, "idx_api_keys_deleted_at")
-			f153F158Exec(t, leaf, `CREATE VIEW f158_deleted_keys AS SELECT id,deleted_at FROM api_keys`)
+		}
+		f153F158Apply(t, leaf, 24, MigrationDirectionUp)
+		beforeIndexes := f153F158AssertEnrichmentIndexes(t, leaf)
+		beforeRows := f153F158EnrichmentSnapshot(t, leaf)
 
-			down := f153F158Embedded(t, 25, MigrationDirectionDown)
-			err = applyMigration(leaf.ctx, leaf.conn, down)
-			if err == nil || !strings.Contains(strings.ToLower(err.Error()), "depend") {
-				t.Fatalf("025 dependent-view down error = %v", err)
-			}
-			f153F158AssertDeletedAtCatalog(t, leaf)
-			if afterIndex := f153F158IndexIdentity(t, leaf, "idx_api_keys_deleted_at"); afterIndex != beforeIndex {
-				t.Fatalf("failed 025 down changed index: before=%q after=%q", beforeIndex, afterIndex)
-			}
-			f153F158AssertEqual(t, "API keys after failed 025 down", f153F158APIKeySnapshot(t, leaf), beforeKeys)
-			f153F158AssertEqual(t, "scan references after failed 025 down", f153F158APIKeyScanSnapshot(t, leaf), beforeScans)
-			f153F158AssertDirtyAndRunRefusal(t, leaf, down)
-			f153F158ClearDirty(t, leaf, 25)
-			f153F158Exec(t, leaf, `DROP VIEW f158_deleted_keys`)
-			f153F158Apply(t, leaf, 25, MigrationDirectionDown)
-			f153F158AssertDeletedAtAbsent(t, leaf)
-			f153F158Apply(t, leaf, 25, MigrationDirectionUp)
-			f153F158AssertDeletedAtCatalog(t, leaf)
-		})
+		f153F158ApplyDownAndDelete(t, leaf, 24)
+		f153F158ApplyDownAndDelete(t, leaf, 24)
+		afterIndexes := f153F158AssertEnrichmentIndexes(t, leaf)
+		if !reflect.DeepEqual(afterIndexes, beforeIndexes) {
+			t.Fatalf("024 no-op down changed indexes (repair=%t): before=%#v after=%#v", repair, beforeIndexes, afterIndexes)
+		}
+		f153F158AssertEqual(t, fmt.Sprintf("enrichment rows after 024 down (repair=%t)", repair), f153F158EnrichmentSnapshot(t, leaf), beforeRows)
+	}
+}
 
-		t.Run("descending_043_to_025_preserves_v024_contract_and_reapplies", func(t *testing.T) {
-			leaf := f153F158PrepareLeaf(t, database, instance.dsn)
-			f153F158ApplyThrough(t, leaf, 24)
-			f153F158SeedAPIKeysAndScans(t, leaf)
-			beforeKeys := f153F158APIKeySnapshot(t, leaf)
-			beforeScans := f153F158APIKeyScanSnapshot(t, leaf)
-			f153F158ApplyRange(t, leaf, 25, 29)
-			f153F158SetDeletedAtAfter029(t, leaf)
-			f153F158ApplyRange(t, leaf, 30, 43)
+func f153F158Migration024InjectedUpAndDownFailuresAreAtomicDirtyAndRecoverable(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f153F158PrepareLeaf(t, database, instance.dsn)
+	f153F158ApplyThrough(t, leaf, 23)
+	f153F158SeedEnrichmentCandidates(t, leaf)
+	beforeRows := f153F158EnrichmentSnapshot(t, leaf)
+	for _, index := range f153F158EnrichmentIndexes {
+		f153F158Exec(t, leaf, `DROP INDEX `+index.name)
+	}
 
-			foreignKeyBefore042Down := f153F158HasScanAPIKeyForeignKey(t, leaf)
-			f153F158ApplyDownAndDelete(t, leaf, 43)
-			f153F158ApplyDownAndDelete(t, leaf, 42)
-			foreignKeyAfter042Down := f153F158HasScanAPIKeyForeignKey(t, leaf)
-			f153F158DescendAndDelete(t, leaf, 41, 26)
-			foreignKeyAtV25 := f153F158HasScanAPIKeyForeignKey(t, leaf)
-			f153F158AssertEqual(t, "API keys after descent to v025", f153F158APIKeySnapshot(t, leaf), beforeKeys)
-			f153F158AssertEqual(t, "scan references after descent to v025", f153F158APIKeyScanSnapshot(t, leaf), beforeScans)
-			f153F158ApplyDownAndDelete(t, leaf, 25)
-			f153F158AssertDeletedAtAbsent(t, leaf)
-			foreignKeyAtV24 := f153F158HasScanAPIKeyForeignKey(t, leaf)
-			f153F158AssertEqual(t, "API keys at v024", f153F158APIKeySnapshot(t, leaf), beforeKeys)
-			f153F158AssertEqual(t, "scan references at v024", f153F158APIKeyScanSnapshot(t, leaf), beforeScans)
+	up := f153F158WithFailure(f153F158Embedded(t, 24, MigrationDirectionUp))
+	f153F158ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, up), "P0001")
+	for _, index := range f153F158EnrichmentIndexes {
+		f153F158AssertRelationAbsent(t, leaf, index.name)
+	}
+	f153F158AssertEqual(t, "enrichment rows after failed 024 up", f153F158EnrichmentSnapshot(t, leaf), beforeRows)
+	f153F158AssertDirtyAndRunRefusal(t, leaf, up)
+	f153F158ClearDirty(t, leaf, 24)
+	f153F158Apply(t, leaf, 24, MigrationDirectionUp)
+	beforeIndexes := f153F158AssertEnrichmentIndexes(t, leaf)
 
-			f153F158ApplyRange(t, leaf, 25, 29)
-			f153F158SetDeletedAtAfter029(t, leaf)
-			f153F158ApplyRange(t, leaf, 30, 43)
-			foreignKeyAfterReapply := f153F158HasScanAPIKeyForeignKey(t, leaf)
-			f153F158AssertEqual(t, "API keys after reapply through v043", f153F158APIKeySnapshot(t, leaf), beforeKeys)
-			f153F158AssertEqual(t, "scan references after reapply through v043", f153F158APIKeyScanSnapshot(t, leaf), beforeScans)
-			switch {
-			case foreignKeyBefore042Down && foreignKeyAfter042Down && foreignKeyAtV25 && foreignKeyAtV24 && foreignKeyAfterReapply:
-				// The foreign key survived the complete down/up lifecycle.
-			case foreignKeyBefore042Down && !foreignKeyAfter042Down && !foreignKeyAtV25 && !foreignKeyAtV24 && foreignKeyAfterReapply:
-				t.Skipf("known production defect F157-bugs-1: migration 042 down drops the 001-owned scan_log_api_key_id_fkey (before 042 down=%t, after 042 down=%t, at v25=%t, at v24=%t, after reapply=%t)", foreignKeyBefore042Down, foreignKeyAfter042Down, foreignKeyAtV25, foreignKeyAtV24, foreignKeyAfterReapply)
-			default:
-				t.Fatalf("unexpected scan_log_api_key_id_fkey lifecycle (before 042 down=%t, after 042 down=%t, at v25=%t, at v24=%t, after reapply=%t)", foreignKeyBefore042Down, foreignKeyAfter042Down, foreignKeyAtV25, foreignKeyAtV24, foreignKeyAfterReapply)
-			}
-		})
+	down := f153F158WithFailure(f153F158Embedded(t, 24, MigrationDirectionDown))
+	f153F158ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, down), "P0001")
+	afterIndexes := f153F158AssertEnrichmentIndexes(t, leaf)
+	if !reflect.DeepEqual(afterIndexes, beforeIndexes) {
+		t.Fatalf("failed 024 down changed indexes: before=%#v after=%#v", beforeIndexes, afterIndexes)
+	}
+	f153F158AssertEqual(t, "enrichment rows after failed 024 down", f153F158EnrichmentSnapshot(t, leaf), beforeRows)
+	f153F158AssertDirtyAndRunRefusal(t, leaf, down)
+	f153F158ClearDirty(t, leaf, 24)
+	f153F158Apply(t, leaf, 24, MigrationDirectionDown)
+}
+
+func f153F158Migration024(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	t.Run("recreate_missing_indexes_exact_catalog_candidates_plans_and_replay", func(t *testing.T) {
+		f153F158Migration024RecreateMissingIndexesExactCatalogCandidatesPlansAndReplay(t, database, instance)
+	})
+
+	t.Run("noop_down_twice_preserves_baseline_and_repaired_indexes", func(t *testing.T) {
+		f153F158Migration024NoopDownTwicePreservesBaselineAndRepairedIndexes(t, database, instance)
+	})
+
+	t.Run("injected_up_and_down_failures_are_atomic_dirty_and_recoverable", func(t *testing.T) {
+		f153F158Migration024InjectedUpAndDownFailuresAreAtomicDirtyAndRecoverable(t, database, instance)
+	})
+}
+
+func f153F158Migration025PopulatedUpgradeCatalogTombstonePlanDownTwiceAndReapply(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f153F158PrepareLeaf(t, database, instance.dsn)
+	f153F158ApplyThrough(t, leaf, 24)
+	f153F158SeedAPIKeysAndScans(t, leaf)
+	beforeKeys := f153F158APIKeySnapshot(t, leaf)
+	beforeScans := f153F158APIKeyScanSnapshot(t, leaf)
+
+	f153F158Apply(t, leaf, 25, MigrationDirectionUp)
+	f153F158AssertDeletedAtCatalog(t, leaf)
+	f153F158AssertAllDeletedAtNull(t, leaf)
+	f153F158AssertEqual(t, "API keys after 025 up", f153F158APIKeySnapshot(t, leaf), beforeKeys)
+	f153F158AssertEqual(t, "scan references after 025 up", f153F158APIKeyScanSnapshot(t, leaf), beforeScans)
+
+	f153F158ApplyRange(t, leaf, 26, 29)
+	f153F158SetDeletedAtAfter029(t, leaf)
+	f153F158AssertTombstonePlan(t, leaf)
+	f153F158DescendAndDelete(t, leaf, 29, 26)
+	f153F158ApplyDownAndDelete(t, leaf, 25)
+	f153F158AssertDeletedAtAbsent(t, leaf)
+	f153F158AssertEqual(t, "API keys after 025 down", f153F158APIKeySnapshot(t, leaf), beforeKeys)
+	f153F158AssertEqual(t, "scan references after 025 down", f153F158APIKeyScanSnapshot(t, leaf), beforeScans)
+	f153F158ApplyDownAndDelete(t, leaf, 25)
+	f153F158AssertDeletedAtAbsent(t, leaf)
+
+	f153F158Apply(t, leaf, 25, MigrationDirectionUp)
+	f153F158AssertDeletedAtCatalog(t, leaf)
+	f153F158AssertAllDeletedAtNull(t, leaf)
+	f153F158ApplyRange(t, leaf, 26, 29)
+	f153F158SetDeletedAtAfter029(t, leaf)
+	f153F158AssertTombstonePlan(t, leaf)
+	f153F158AssertEqual(t, "API keys after 025 reapply", f153F158APIKeySnapshot(t, leaf), beforeKeys)
+	f153F158AssertEqual(t, "scan references after 025 reapply", f153F158APIKeyScanSnapshot(t, leaf), beforeScans)
+}
+
+func f153F158Migration025UpCollisionAndDownDependencyFailuresAreAtomicAndRecoverable(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f153F158PrepareLeaf(t, database, instance.dsn)
+	f153F158ApplyThrough(t, leaf, 24)
+	f153F158SeedAPIKeysAndScans(t, leaf)
+	beforeKeys := f153F158APIKeySnapshot(t, leaf)
+	beforeScans := f153F158APIKeyScanSnapshot(t, leaf)
+	f153F158Exec(t, leaf, `CREATE TABLE idx_api_keys_deleted_at(id integer)`)
+
+	up := f153F158Embedded(t, 25, MigrationDirectionUp)
+	err := applyMigration(leaf.ctx, leaf.conn, up)
+	if err == nil || !strings.Contains(err.Error(), "idx_api_keys_deleted_at") {
+		t.Fatalf("025 index-name collision error = %v", err)
+	}
+	f153F158AssertDeletedAtAbsent(t, leaf)
+	f153F158AssertRelationKind(t, leaf, "idx_api_keys_deleted_at", "r")
+	f153F158AssertEqual(t, "API keys after failed 025 up", f153F158APIKeySnapshot(t, leaf), beforeKeys)
+	f153F158AssertEqual(t, "scan references after failed 025 up", f153F158APIKeyScanSnapshot(t, leaf), beforeScans)
+	f153F158AssertDirtyAndRunRefusal(t, leaf, up)
+	f153F158ClearDirty(t, leaf, 25)
+	f153F158Exec(t, leaf, `DROP TABLE idx_api_keys_deleted_at`)
+	f153F158Apply(t, leaf, 25, MigrationDirectionUp)
+	beforeIndex := f153F158IndexIdentity(t, leaf, "idx_api_keys_deleted_at")
+	f153F158Exec(t, leaf, `CREATE VIEW f158_deleted_keys AS SELECT id,deleted_at FROM api_keys`)
+
+	down := f153F158Embedded(t, 25, MigrationDirectionDown)
+	err = applyMigration(leaf.ctx, leaf.conn, down)
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "depend") {
+		t.Fatalf("025 dependent-view down error = %v", err)
+	}
+	f153F158AssertDeletedAtCatalog(t, leaf)
+	if afterIndex := f153F158IndexIdentity(t, leaf, "idx_api_keys_deleted_at"); afterIndex != beforeIndex {
+		t.Fatalf("failed 025 down changed index: before=%q after=%q", beforeIndex, afterIndex)
+	}
+	f153F158AssertEqual(t, "API keys after failed 025 down", f153F158APIKeySnapshot(t, leaf), beforeKeys)
+	f153F158AssertEqual(t, "scan references after failed 025 down", f153F158APIKeyScanSnapshot(t, leaf), beforeScans)
+	f153F158AssertDirtyAndRunRefusal(t, leaf, down)
+	f153F158ClearDirty(t, leaf, 25)
+	f153F158Exec(t, leaf, `DROP VIEW f158_deleted_keys`)
+	f153F158Apply(t, leaf, 25, MigrationDirectionDown)
+	f153F158AssertDeletedAtAbsent(t, leaf)
+	f153F158Apply(t, leaf, 25, MigrationDirectionUp)
+	f153F158AssertDeletedAtCatalog(t, leaf)
+}
+
+func f153F158Migration025Descending043To025PreservesV024ContractAndReapplies(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f153F158PrepareLeaf(t, database, instance.dsn)
+	f153F158ApplyThrough(t, leaf, 24)
+	f153F158SeedAPIKeysAndScans(t, leaf)
+	beforeKeys := f153F158APIKeySnapshot(t, leaf)
+	beforeScans := f153F158APIKeyScanSnapshot(t, leaf)
+	f153F158ApplyRange(t, leaf, 25, 29)
+	f153F158SetDeletedAtAfter029(t, leaf)
+	f153F158ApplyRange(t, leaf, 30, 43)
+
+	foreignKeyBefore042Down := f153F158HasScanAPIKeyForeignKey(t, leaf)
+	f153F158ApplyDownAndDelete(t, leaf, 43)
+	f153F158ApplyDownAndDelete(t, leaf, 42)
+	foreignKeyAfter042Down := f153F158HasScanAPIKeyForeignKey(t, leaf)
+	f153F158DescendAndDelete(t, leaf, 41, 26)
+	foreignKeyAtV25 := f153F158HasScanAPIKeyForeignKey(t, leaf)
+	f153F158AssertEqual(t, "API keys after descent to v025", f153F158APIKeySnapshot(t, leaf), beforeKeys)
+	f153F158AssertEqual(t, "scan references after descent to v025", f153F158APIKeyScanSnapshot(t, leaf), beforeScans)
+	f153F158ApplyDownAndDelete(t, leaf, 25)
+	f153F158AssertDeletedAtAbsent(t, leaf)
+	foreignKeyAtV24 := f153F158HasScanAPIKeyForeignKey(t, leaf)
+	f153F158AssertEqual(t, "API keys at v024", f153F158APIKeySnapshot(t, leaf), beforeKeys)
+	f153F158AssertEqual(t, "scan references at v024", f153F158APIKeyScanSnapshot(t, leaf), beforeScans)
+
+	f153F158ApplyRange(t, leaf, 25, 29)
+	f153F158SetDeletedAtAfter029(t, leaf)
+	f153F158ApplyRange(t, leaf, 30, 43)
+	foreignKeyAfterReapply := f153F158HasScanAPIKeyForeignKey(t, leaf)
+	f153F158AssertEqual(t, "API keys after reapply through v043", f153F158APIKeySnapshot(t, leaf), beforeKeys)
+	f153F158AssertEqual(t, "scan references after reapply through v043", f153F158APIKeyScanSnapshot(t, leaf), beforeScans)
+	switch {
+	case foreignKeyBefore042Down && foreignKeyAfter042Down && foreignKeyAtV25 && foreignKeyAtV24 && foreignKeyAfterReapply:
+		// The foreign key survived the complete down/up lifecycle.
+	case foreignKeyBefore042Down && !foreignKeyAfter042Down && !foreignKeyAtV25 && !foreignKeyAtV24 && foreignKeyAfterReapply:
+		t.Skipf("known production defect F157-bugs-1: migration 042 down drops the 001-owned scan_log_api_key_id_fkey (before 042 down=%t, after 042 down=%t, at v25=%t, at v24=%t, after reapply=%t)", foreignKeyBefore042Down, foreignKeyAfter042Down, foreignKeyAtV25, foreignKeyAtV24, foreignKeyAfterReapply)
+	default:
+		t.Fatalf("unexpected scan_log_api_key_id_fkey lifecycle (before 042 down=%t, after 042 down=%t, at v25=%t, at v24=%t, after reapply=%t)", foreignKeyBefore042Down, foreignKeyAfter042Down, foreignKeyAtV25, foreignKeyAtV24, foreignKeyAfterReapply)
+	}
+}
+
+func f153F158Migration025(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	t.Run("populated_upgrade_catalog_tombstone_plan_down_twice_and_reapply", func(t *testing.T) {
+		f153F158Migration025PopulatedUpgradeCatalogTombstonePlanDownTwiceAndReapply(t, database, instance)
+	})
+
+	t.Run("up_collision_and_down_dependency_failures_are_atomic_and_recoverable", func(t *testing.T) {
+		f153F158Migration025UpCollisionAndDownDependencyFailuresAreAtomicAndRecoverable(t, database, instance)
+	})
+
+	t.Run("descending_043_to_025_preserves_v024_contract_and_reapplies", func(t *testing.T) {
+		f153F158Migration025Descending043To025PreservesV024ContractAndReapplies(t, database, instance)
 	})
 }
 
@@ -647,24 +702,7 @@ func f153F158AssertEnrichmentCandidatesAndPlans(t *testing.T, leaf f153F158Leaf)
 	}
 	f153F158Exec(t, leaf, `SET enable_seqscan=off`)
 	for _, tt := range tests {
-		var got []string
-		rows, err := leaf.conn.QueryContext(leaf.ctx, tt.query)
-		if err != nil {
-			t.Fatalf("query %s: %v", tt.label, err)
-		}
-		for rows.Next() {
-			var value string
-			if err := rows.Scan(&value); err != nil {
-				ioutils.CloseSilently(rows)
-				t.Fatalf("scan %s: %v", tt.label, err)
-			}
-			got = append(got, value)
-		}
-		if err := rows.Err(); err != nil {
-			ioutils.CloseSilently(rows)
-			t.Fatalf("iterate %s: %v", tt.label, err)
-		}
-		ioutils.CloseSilently(rows)
+		got := f153F158QueryStrings(t, leaf, tt.query, tt.label)
 		if !reflect.DeepEqual(got, tt.want) {
 			t.Fatalf("%s = %v, want %v", tt.label, got, tt.want)
 		}
@@ -677,6 +715,29 @@ func f153F158AssertEnrichmentCandidatesAndPlans(t *testing.T, leaf f153F158Leaf)
 		}
 	}
 	f153F158Exec(t, leaf, `RESET enable_seqscan`)
+}
+
+func f153F158QueryStrings(t *testing.T, leaf f153F158Leaf, query, label string) []string {
+	t.Helper()
+	var got []string
+	rows, err := leaf.conn.QueryContext(leaf.ctx, query)
+	if err != nil {
+		t.Fatalf("query %s: %v", label, err)
+	}
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			ioutils.CloseSilently(rows)
+			t.Fatalf("scan %s: %v", label, err)
+		}
+		got = append(got, value)
+	}
+	if err := rows.Err(); err != nil {
+		ioutils.CloseSilently(rows)
+		t.Fatalf("iterate %s: %v", label, err)
+	}
+	ioutils.CloseSilently(rows)
+	return got
 }
 
 func f153F158AssertDeletedAtCatalog(t *testing.T, leaf f153F158Leaf) {

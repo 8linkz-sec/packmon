@@ -54,324 +54,389 @@ func TestF143F148MigrationContractsAgainstPostgres(t *testing.T) {
 	database.SetMaxOpenConns(6)
 
 	t.Run("migration_018", func(t *testing.T) {
-		t.Run("empty_backfill_catalog_defaults_and_rejections", func(t *testing.T) {
-			leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f143_018_empty", 2*time.Minute)
-			f143F148ApplyThrough(t, leaf, 17)
-			before := f143F148DatabaseClock(t, leaf)
-			up := f143F148Apply(t, leaf, 18, MigrationDirectionUp)
-			after := f143F148DatabaseClock(t, leaf)
-			f143F148AssertCleanMetadata(t, leaf, up)
-			f143F148AssertTotals(t, leaf, 0, 0, before, after)
-			f143F148AssertTotalsCatalog(t, leaf)
-			f143F148Exec(t, leaf, `DELETE FROM scan_log_totals`)
-			beforeDefault := f143F148DatabaseClock(t, leaf)
-			f143F148Exec(t, leaf, `INSERT INTO scan_log_totals DEFAULT VALUES`)
-			afterDefault := f143F148DatabaseClock(t, leaf)
-			f143F148AssertTotals(t, leaf, 0, 0, beforeDefault, afterDefault)
-
-			f143F148ExpectSQLState(t, f143F148ExecError(leaf, `INSERT INTO scan_log_totals(id) VALUES(FALSE)`), "23514")
-			f143F148ExpectSQLState(t, f143F148ExecError(leaf, `INSERT INTO scan_log_totals(id) VALUES(NULL)`), "23502")
-			f143F148ExpectSQLState(t, f143F148ExecError(leaf, `INSERT INTO scan_log_totals DEFAULT VALUES`), "23505")
-			f143F148ExpectSQLState(t, f143F148ExecError(leaf, `UPDATE scan_log_totals SET packages_scanned=-1`), "23514")
-			f143F148ExpectSQLState(t, f143F148ExecError(leaf, `UPDATE scan_log_totals SET findings=-1`), "23514")
-			f143F148ExpectSQLState(t, f143F148ExecError(leaf, `UPDATE scan_log_totals SET packages_scanned=NULL`), "23502")
-			f143F148ExpectSQLState(t, f143F148ExecError(leaf, `UPDATE scan_log_totals SET findings=NULL`), "23502")
-			f143F148ExpectSQLState(t, f143F148ExecError(leaf, `UPDATE scan_log_totals SET updated_at=NULL`), "23502")
-			f143F148AssertTotals(t, leaf, 0, 0, beforeDefault, afterDefault)
-		})
-
-		t.Run("populated_bigint_backfill_down_repeat_reapply_and_preservation", func(t *testing.T) {
-			leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f144_018_populated", 2*time.Minute)
-			f143F148ApplyThrough(t, leaf, 17)
-			f143F148SeedScans(t, leaf)
-			beforeRows := f143F148ScanSnapshot(t, leaf)
-			beforeClock := f143F148DatabaseClock(t, leaf)
-			f143F148Apply(t, leaf, 18, MigrationDirectionUp)
-			afterClock := f143F148DatabaseClock(t, leaf)
-			f143F148AssertTotals(t, leaf, 4294967417, 4294967335, beforeClock, afterClock)
-			f143F148AssertEqual(t, "scan rows after 018 up", f143F148ScanSnapshot(t, leaf), beforeRows)
-
-			f143F148Apply(t, leaf, 18, MigrationDirectionDown)
-			f143F148AssertRelationAbsent(t, leaf, "scan_log_totals")
-			f143F148AssertEqual(t, "scan rows after 018 down", f143F148ScanSnapshot(t, leaf), beforeRows)
-			f143F148Apply(t, leaf, 18, MigrationDirectionDown)
-			f143F148AssertRelationAbsent(t, leaf, "scan_log_totals")
-			f143F148AssertEqual(t, "scan rows after repeated 018 down", f143F148ScanSnapshot(t, leaf), beforeRows)
-
-			beforeClock = f143F148DatabaseClock(t, leaf)
-			f143F148Apply(t, leaf, 18, MigrationDirectionUp)
-			afterClock = f143F148DatabaseClock(t, leaf)
-			f143F148AssertTotals(t, leaf, 4294967417, 4294967335, beforeClock, afterClock)
-			f143F148AssertEqual(t, "scan rows after 018 reapply", f143F148ScanSnapshot(t, leaf), beforeRows)
-		})
-
-		t.Run("injected_up_and_down_failures_are_atomic_and_audited", func(t *testing.T) {
-			leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f144_018_failure", 2*time.Minute)
-			f143F148ApplyThrough(t, leaf, 17)
-			f143F148SeedScans(t, leaf)
-			beforeRows := f143F148ScanSnapshot(t, leaf)
-
-			up := f143F148Embedded(t, 18, MigrationDirectionUp)
-			failedUp := f143F148WithFailure(up, "")
-			f143F148ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedUp), "P0001")
-			f143F148AssertRelationAbsent(t, leaf, "scan_log_totals")
-			f143F148AssertEqual(t, "scan rows after failed 018 up", f143F148ScanSnapshot(t, leaf), beforeRows)
-			f143F148AssertDirtyAndRunRefusal(t, leaf, failedUp)
-			f143F148ClearDirty(t, leaf, 18)
-			f143F148Apply(t, leaf, 18, MigrationDirectionUp)
-			beforeTotals := f143F148Snapshot(t, leaf, `SELECT * FROM scan_log_totals`)
-
-			down := f143F148Embedded(t, 18, MigrationDirectionDown)
-			failedDown := f143F148WithFailure(down, "")
-			f143F148ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedDown), "P0001")
-			f143F148AssertEqual(t, "totals after failed 018 down", f143F148Snapshot(t, leaf, `SELECT * FROM scan_log_totals`), beforeTotals)
-			f143F148AssertEqual(t, "scan rows after failed 018 down", f143F148ScanSnapshot(t, leaf), beforeRows)
-			f143F148AssertDirtyAndRunRefusal(t, leaf, failedDown)
-			f143F148ClearDirty(t, leaf, 18)
-			f143F148Apply(t, leaf, 18, MigrationDirectionDown)
-			f143F148AssertRelationAbsent(t, leaf, "scan_log_totals")
-			f143F148AssertEvents(t, leaf, 18, []f143F148Event{
-				{failedUp.name, migrationChecksum(failedUp.sql), false, true},
-				{up.name, migrationChecksum(up.sql), true, false},
-				{failedDown.name, migrationChecksum(failedDown.sql), false, true},
-				{down.name, migrationChecksum(down.sql), true, false},
-			})
-		})
+		f143F148Migration018(t, database, instance)
 	})
 
 	t.Run("migration_019", func(t *testing.T) {
-		t.Run("legacy_absent_index_create_repeat_plan_and_preserve", func(t *testing.T) {
-			leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f146_019_create", 2*time.Minute)
-			f143F148ApplyThrough(t, leaf, 18)
-			f143F148SeedVulnerabilitySources(t, leaf)
-			f143F148Exec(t, leaf, `DROP INDEX idx_vuln_sources_source_vuln_id`)
-			beforeRows := f143F148VulnerabilitySourceSnapshot(t, leaf)
-			f143F148Apply(t, leaf, 19, MigrationDirectionUp)
-			first := f143F148AssertIndex(t, leaf, "idx_vuln_sources_source_vuln_id", "vulnerability_sources", []string{"source", "vulnerability_id"}, []string{"text_ops", "text_ops"}, "(raw_json IS NOT NULL)")
-			f143F148AssertEqual(t, "vulnerability sources after 019 up", f143F148VulnerabilitySourceSnapshot(t, leaf), beforeRows)
-			f143F148Apply(t, leaf, 19, MigrationDirectionUp)
-			second := f143F148AssertIndex(t, leaf, "idx_vuln_sources_source_vuln_id", "vulnerability_sources", []string{"source", "vulnerability_id"}, []string{"text_ops", "text_ops"}, "(raw_json IS NOT NULL)")
-			if first.oid != second.oid || first.definition != second.definition {
-				t.Fatalf("019 repeated up replaced or changed index: first=%+v second=%+v", first, second)
-			}
-			f143F148AssertEqual(t, "vulnerability sources after repeated 019 up", f143F148VulnerabilitySourceSnapshot(t, leaf), beforeRows)
-			f143F148Exec(t, leaf, `ANALYZE vulnerability_sources`)
-			f143F148AssertPlanUsesIndex(t, leaf, `SELECT vulnerability_id FROM vulnerability_sources WHERE source='ghsa' AND raw_json IS NOT NULL`, "idx_vuln_sources_source_vuln_id")
-			var ids []string
-			rows, err := leaf.conn.QueryContext(leaf.ctx, `SELECT vulnerability_id FROM vulnerability_sources WHERE source='ghsa' AND raw_json IS NOT NULL ORDER BY vulnerability_id`)
-			if err != nil {
-				t.Fatalf("query representative GHSA sources: %v", err)
-			}
-			defer ioutils.CloseSilently(rows)
-			for rows.Next() {
-				var id string
-				if err := rows.Scan(&id); err != nil {
-					t.Fatalf("scan representative GHSA source: %v", err)
-				}
-				ids = append(ids, id)
-			}
-			if err := rows.Err(); err != nil {
-				t.Fatalf("iterate representative GHSA sources: %v", err)
-			}
-			if !reflect.DeepEqual(ids, []string{"GHSA-F143-0001", "GHSA-F143-0002"}) {
-				t.Fatalf("representative GHSA IDs = %#v", ids)
-			}
-		})
-
-		t.Run("baseline_and_legacy_down_repeat_reapply_preserve", func(t *testing.T) {
-			for _, fixture := range []struct {
-				name       string
-				dropBefore bool
-			}{
-				{name: "baseline"},
-				{name: "legacy_repaired", dropBefore: true},
-			} {
-				leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f145_019_"+fixture.name, 2*time.Minute)
-				f143F148ApplyThrough(t, leaf, 18)
-				f143F148SeedVulnerabilitySources(t, leaf)
-				if fixture.dropBefore {
-					f143F148Exec(t, leaf, `DROP INDEX idx_vuln_sources_source_vuln_id`)
-				}
-				f143F148Apply(t, leaf, 19, MigrationDirectionUp)
-				beforeRows := f143F148VulnerabilitySourceSnapshot(t, leaf)
-				beforeIndex := f143F148AssertIndex(t, leaf, "idx_vuln_sources_source_vuln_id", "vulnerability_sources", []string{"source", "vulnerability_id"}, []string{"text_ops", "text_ops"}, "(raw_json IS NOT NULL)")
-				f143F148Apply(t, leaf, 19, MigrationDirectionDown)
-				f143F148Apply(t, leaf, 19, MigrationDirectionDown)
-				afterDown := f143F148AssertIndex(t, leaf, "idx_vuln_sources_source_vuln_id", "vulnerability_sources", []string{"source", "vulnerability_id"}, []string{"text_ops", "text_ops"}, "(raw_json IS NOT NULL)")
-				f143F148AssertEqual(t, fixture.name+" vulnerability sources after 019 downs", f143F148VulnerabilitySourceSnapshot(t, leaf), beforeRows)
-				f143F148Apply(t, leaf, 19, MigrationDirectionUp)
-				afterUp := f143F148AssertIndex(t, leaf, "idx_vuln_sources_source_vuln_id", "vulnerability_sources", []string{"source", "vulnerability_id"}, []string{"text_ops", "text_ops"}, "(raw_json IS NOT NULL)")
-				if beforeIndex.oid != afterDown.oid || beforeIndex.oid != afterUp.oid {
-					t.Fatalf("%s 019 down/up replaced retained index: before=%d down=%d up=%d", fixture.name, beforeIndex.oid, afterDown.oid, afterUp.oid)
-				}
-			}
-		})
-
-		t.Run("injected_up_and_down_failures_are_atomic_and_audited", func(t *testing.T) {
-			leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f146_019_failure", 2*time.Minute)
-			f143F148ApplyThrough(t, leaf, 18)
-			f143F148SeedVulnerabilitySources(t, leaf)
-			f143F148Exec(t, leaf, `DROP INDEX idx_vuln_sources_source_vuln_id`)
-			beforeRows := f143F148VulnerabilitySourceSnapshot(t, leaf)
-			up := f143F148Embedded(t, 19, MigrationDirectionUp)
-			failedUp := f143F148WithFailure(up, "")
-			f143F148ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedUp), "P0001")
-			f143F148AssertRelationAbsent(t, leaf, "idx_vuln_sources_source_vuln_id")
-			f143F148AssertEqual(t, "vulnerability sources after failed 019 up", f143F148VulnerabilitySourceSnapshot(t, leaf), beforeRows)
-			f143F148AssertDirtyAndRunRefusal(t, leaf, failedUp)
-			f143F148ClearDirty(t, leaf, 19)
-			f143F148Apply(t, leaf, 19, MigrationDirectionUp)
-			beforeIndex := f143F148AssertIndex(t, leaf, "idx_vuln_sources_source_vuln_id", "vulnerability_sources", []string{"source", "vulnerability_id"}, []string{"text_ops", "text_ops"}, "(raw_json IS NOT NULL)")
-
-			down := f143F148Embedded(t, 19, MigrationDirectionDown)
-			failedDown := f143F148WithFailure(down, `DROP INDEX idx_vuln_sources_source_vuln_id;`)
-			f143F148ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedDown), "P0001")
-			afterFailure := f143F148AssertIndex(t, leaf, "idx_vuln_sources_source_vuln_id", "vulnerability_sources", []string{"source", "vulnerability_id"}, []string{"text_ops", "text_ops"}, "(raw_json IS NOT NULL)")
-			if afterFailure.oid != beforeIndex.oid {
-				t.Fatalf("failed 019 down replaced index OID: before=%d after=%d", beforeIndex.oid, afterFailure.oid)
-			}
-			f143F148AssertEqual(t, "vulnerability sources after failed 019 down", f143F148VulnerabilitySourceSnapshot(t, leaf), beforeRows)
-			f143F148AssertDirtyAndRunRefusal(t, leaf, failedDown)
-			f143F148ClearDirty(t, leaf, 19)
-			f143F148Apply(t, leaf, 19, MigrationDirectionDown)
-			f143F148AssertEvents(t, leaf, 19, []f143F148Event{
-				{failedUp.name, migrationChecksum(failedUp.sql), false, true},
-				{up.name, migrationChecksum(up.sql), true, false},
-				{failedDown.name, migrationChecksum(failedDown.sql), false, true},
-				{down.name, migrationChecksum(down.sql), true, false},
-			})
-		})
+		f143F148Migration019(t, database, instance)
 	})
 
 	t.Run("migration_020", func(t *testing.T) {
-		t.Run("legacy_absent_index_create_repeat_plan_and_preserve", func(t *testing.T) {
-			leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f148_020_create", 2*time.Minute)
-			f143F148ApplyThrough(t, leaf, 19)
-			f143F148SeedLifecycleMap(t, leaf)
-			f143F148Exec(t, leaf, `DROP INDEX idx_lifecycle_package_map_product_slug`)
-			beforeRows := f143F148LifecycleSnapshot(t, leaf)
-			f143F148Apply(t, leaf, 20, MigrationDirectionUp)
-			first := f143F148AssertIndex(t, leaf, "idx_lifecycle_package_map_product_slug", "lifecycle_package_map", []string{"product_slug"}, []string{"text_ops"}, "")
-			f143F148AssertEqual(t, "lifecycle mappings after 020 up", f143F148LifecycleSnapshot(t, leaf), beforeRows)
-			f143F148Apply(t, leaf, 20, MigrationDirectionUp)
-			second := f143F148AssertIndex(t, leaf, "idx_lifecycle_package_map_product_slug", "lifecycle_package_map", []string{"product_slug"}, []string{"text_ops"}, "")
-			if first.oid != second.oid || first.definition != second.definition {
-				t.Fatalf("020 repeated up replaced or changed index: first=%+v second=%+v", first, second)
-			}
-			f143F148AssertEqual(t, "lifecycle mappings after repeated 020 up", f143F148LifecycleSnapshot(t, leaf), beforeRows)
-			f143F148AssertPlanUsesIndex(t, leaf, `DELETE FROM lifecycle_package_map WHERE product_slug='python'`, "idx_lifecycle_package_map_product_slug")
-			var count int
-			if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FROM lifecycle_package_map WHERE product_slug='python'`).Scan(&count); err != nil {
-				t.Fatalf("count representative lifecycle mappings: %v", err)
-			}
-			if count != 2 {
-				t.Fatalf("representative lifecycle mapping count = %d, want 2", count)
-			}
-		})
-
-		t.Run("baseline_and_legacy_down_repeat_reapply_preserve", func(t *testing.T) {
-			for _, fixture := range []struct {
-				name       string
-				dropBefore bool
-			}{
-				{name: "baseline"},
-				{name: "legacy_repaired", dropBefore: true},
-			} {
-				leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f147_020_"+fixture.name, 2*time.Minute)
-				f143F148ApplyThrough(t, leaf, 19)
-				f143F148SeedLifecycleMap(t, leaf)
-				if fixture.dropBefore {
-					f143F148Exec(t, leaf, `DROP INDEX idx_lifecycle_package_map_product_slug`)
-				}
-				f143F148Apply(t, leaf, 20, MigrationDirectionUp)
-				beforeRows := f143F148LifecycleSnapshot(t, leaf)
-				beforeIndex := f143F148AssertIndex(t, leaf, "idx_lifecycle_package_map_product_slug", "lifecycle_package_map", []string{"product_slug"}, []string{"text_ops"}, "")
-				f143F148Apply(t, leaf, 20, MigrationDirectionDown)
-				f143F148Apply(t, leaf, 20, MigrationDirectionDown)
-				afterDown := f143F148AssertIndex(t, leaf, "idx_lifecycle_package_map_product_slug", "lifecycle_package_map", []string{"product_slug"}, []string{"text_ops"}, "")
-				f143F148AssertEqual(t, fixture.name+" lifecycle mappings after 020 downs", f143F148LifecycleSnapshot(t, leaf), beforeRows)
-				f143F148Apply(t, leaf, 20, MigrationDirectionUp)
-				afterUp := f143F148AssertIndex(t, leaf, "idx_lifecycle_package_map_product_slug", "lifecycle_package_map", []string{"product_slug"}, []string{"text_ops"}, "")
-				if beforeIndex.oid != afterDown.oid || beforeIndex.oid != afterUp.oid {
-					t.Fatalf("%s 020 down/up replaced retained index: before=%d down=%d up=%d", fixture.name, beforeIndex.oid, afterDown.oid, afterUp.oid)
-				}
-			}
-		})
-
-		t.Run("injected_up_and_down_failures_are_atomic_and_audited", func(t *testing.T) {
-			leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f148_020_failure", 2*time.Minute)
-			f143F148ApplyThrough(t, leaf, 19)
-			f143F148SeedLifecycleMap(t, leaf)
-			f143F148Exec(t, leaf, `DROP INDEX idx_lifecycle_package_map_product_slug`)
-			beforeRows := f143F148LifecycleSnapshot(t, leaf)
-			up := f143F148Embedded(t, 20, MigrationDirectionUp)
-			failedUp := f143F148WithFailure(up, "")
-			f143F148ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedUp), "P0001")
-			f143F148AssertRelationAbsent(t, leaf, "idx_lifecycle_package_map_product_slug")
-			f143F148AssertEqual(t, "lifecycle mappings after failed 020 up", f143F148LifecycleSnapshot(t, leaf), beforeRows)
-			f143F148AssertDirtyAndRunRefusal(t, leaf, failedUp)
-			f143F148ClearDirty(t, leaf, 20)
-			f143F148Apply(t, leaf, 20, MigrationDirectionUp)
-			beforeIndex := f143F148AssertIndex(t, leaf, "idx_lifecycle_package_map_product_slug", "lifecycle_package_map", []string{"product_slug"}, []string{"text_ops"}, "")
-
-			down := f143F148Embedded(t, 20, MigrationDirectionDown)
-			failedDown := f143F148WithFailure(down, `DROP INDEX idx_lifecycle_package_map_product_slug;`)
-			f143F148ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedDown), "P0001")
-			afterFailure := f143F148AssertIndex(t, leaf, "idx_lifecycle_package_map_product_slug", "lifecycle_package_map", []string{"product_slug"}, []string{"text_ops"}, "")
-			if afterFailure.oid != beforeIndex.oid {
-				t.Fatalf("failed 020 down replaced index OID: before=%d after=%d", beforeIndex.oid, afterFailure.oid)
-			}
-			f143F148AssertEqual(t, "lifecycle mappings after failed 020 down", f143F148LifecycleSnapshot(t, leaf), beforeRows)
-			f143F148AssertDirtyAndRunRefusal(t, leaf, failedDown)
-			f143F148ClearDirty(t, leaf, 20)
-			f143F148Apply(t, leaf, 20, MigrationDirectionDown)
-			f143F148AssertEvents(t, leaf, 20, []f143F148Event{
-				{failedUp.name, migrationChecksum(failedUp.sql), false, true},
-				{up.name, migrationChecksum(up.sql), true, false},
-				{failedDown.name, migrationChecksum(failedDown.sql), false, true},
-				{down.name, migrationChecksum(down.sql), true, false},
-			})
-		})
+		f143F148Migration020(t, database, instance)
 	})
 
 	t.Run("descending_043_through_018_and_reapply", func(t *testing.T) {
-		leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f143_148_descending", 4*time.Minute)
-		f143F148ApplyThrough(t, leaf, 17)
-		f143F148SeedScans(t, leaf)
-		beforeRows := f143F148BaseScanSnapshot(t, leaf)
-		for version := 18; version <= 43; version++ {
-			f143F148Apply(t, leaf, version, MigrationDirectionUp)
-		}
-		f143F148AssertRelationKind(t, leaf, "scan_log_totals", "v")
-		f143F148AssertTotalsValues(t, leaf, 4294967417, 4294967335)
-
-		for version := 43; version >= 18; version-- {
-			down := f143F148Apply(t, leaf, version, MigrationDirectionDown)
-			f143F148DeleteSuccessfulVersion(t, leaf, down)
-			if version == 43 {
-				f143F148AssertRelationKind(t, leaf, "scan_log_totals", "r")
-				f143F148AssertTotalsValues(t, leaf, 4294967417, 4294967335)
-			}
-		}
-		f143F148AssertRelationAbsent(t, leaf, "scan_log_totals")
-		f143F148AssertEqual(t, "scan rows after descending 043 through 018", f143F148BaseScanSnapshot(t, leaf), beforeRows)
-
-		for version := 18; version <= 43; version++ {
-			f143F148Apply(t, leaf, version, MigrationDirectionUp)
-		}
-		f143F148AssertRelationKind(t, leaf, "scan_log_totals", "v")
-		f143F148AssertTotalsValues(t, leaf, 4294967417, 4294967335)
-		f143F148AssertEqual(t, "scan rows after 018 through 043 reapply", f143F148BaseScanSnapshot(t, leaf), beforeRows)
-		for _, version := range []int{18, 19, 20} {
-			up := f143F148Embedded(t, version, MigrationDirectionUp)
-			down := f143F148Embedded(t, version, MigrationDirectionDown)
-			f143F148AssertEvents(t, leaf, version, []f143F148Event{
-				{up.name, migrationChecksum(up.sql), true, false},
-				{down.name, migrationChecksum(down.sql), true, false},
-				{up.name, migrationChecksum(up.sql), true, false},
-			})
-		}
+		f143F148Descending043Through018AndReapply(t, database, instance)
 	})
+}
+
+func f143F148Migration018EmptyBackfillCatalogDefaultsAndRejections(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f143_018_empty", 2*time.Minute)
+	f143F148ApplyThrough(t, leaf, 17)
+	before := f143F148DatabaseClock(t, leaf)
+	up := f143F148Apply(t, leaf, 18, MigrationDirectionUp)
+	after := f143F148DatabaseClock(t, leaf)
+	f143F148AssertCleanMetadata(t, leaf, up)
+	f143F148AssertTotals(t, leaf, 0, 0, before, after)
+	f143F148AssertTotalsCatalog(t, leaf)
+	f143F148Exec(t, leaf, `DELETE FROM scan_log_totals`)
+	beforeDefault := f143F148DatabaseClock(t, leaf)
+	f143F148Exec(t, leaf, `INSERT INTO scan_log_totals DEFAULT VALUES`)
+	afterDefault := f143F148DatabaseClock(t, leaf)
+	f143F148AssertTotals(t, leaf, 0, 0, beforeDefault, afterDefault)
+
+	f143F148ExpectSQLState(t, f143F148ExecError(leaf, `INSERT INTO scan_log_totals(id) VALUES(FALSE)`), "23514")
+	f143F148ExpectSQLState(t, f143F148ExecError(leaf, `INSERT INTO scan_log_totals(id) VALUES(NULL)`), "23502")
+	f143F148ExpectSQLState(t, f143F148ExecError(leaf, `INSERT INTO scan_log_totals DEFAULT VALUES`), "23505")
+	f143F148ExpectSQLState(t, f143F148ExecError(leaf, `UPDATE scan_log_totals SET packages_scanned=-1`), "23514")
+	f143F148ExpectSQLState(t, f143F148ExecError(leaf, `UPDATE scan_log_totals SET findings=-1`), "23514")
+	f143F148ExpectSQLState(t, f143F148ExecError(leaf, `UPDATE scan_log_totals SET packages_scanned=NULL`), "23502")
+	f143F148ExpectSQLState(t, f143F148ExecError(leaf, `UPDATE scan_log_totals SET findings=NULL`), "23502")
+	f143F148ExpectSQLState(t, f143F148ExecError(leaf, `UPDATE scan_log_totals SET updated_at=NULL`), "23502")
+	f143F148AssertTotals(t, leaf, 0, 0, beforeDefault, afterDefault)
+}
+
+func f143F148Migration018PopulatedBigintBackfillDownRepeatReapplyAndPreservation(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f144_018_populated", 2*time.Minute)
+	f143F148ApplyThrough(t, leaf, 17)
+	f143F148SeedScans(t, leaf)
+	beforeRows := f143F148ScanSnapshot(t, leaf)
+	beforeClock := f143F148DatabaseClock(t, leaf)
+	f143F148Apply(t, leaf, 18, MigrationDirectionUp)
+	afterClock := f143F148DatabaseClock(t, leaf)
+	f143F148AssertTotals(t, leaf, 4294967417, 4294967335, beforeClock, afterClock)
+	f143F148AssertEqual(t, "scan rows after 018 up", f143F148ScanSnapshot(t, leaf), beforeRows)
+
+	f143F148Apply(t, leaf, 18, MigrationDirectionDown)
+	f143F148AssertRelationAbsent(t, leaf, "scan_log_totals")
+	f143F148AssertEqual(t, "scan rows after 018 down", f143F148ScanSnapshot(t, leaf), beforeRows)
+	f143F148Apply(t, leaf, 18, MigrationDirectionDown)
+	f143F148AssertRelationAbsent(t, leaf, "scan_log_totals")
+	f143F148AssertEqual(t, "scan rows after repeated 018 down", f143F148ScanSnapshot(t, leaf), beforeRows)
+
+	beforeClock = f143F148DatabaseClock(t, leaf)
+	f143F148Apply(t, leaf, 18, MigrationDirectionUp)
+	afterClock = f143F148DatabaseClock(t, leaf)
+	f143F148AssertTotals(t, leaf, 4294967417, 4294967335, beforeClock, afterClock)
+	f143F148AssertEqual(t, "scan rows after 018 reapply", f143F148ScanSnapshot(t, leaf), beforeRows)
+}
+
+func f143F148Migration018InjectedUpAndDownFailuresAreAtomicAndAudited(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f144_018_failure", 2*time.Minute)
+	f143F148ApplyThrough(t, leaf, 17)
+	f143F148SeedScans(t, leaf)
+	beforeRows := f143F148ScanSnapshot(t, leaf)
+
+	up := f143F148Embedded(t, 18, MigrationDirectionUp)
+	failedUp := f143F148WithFailure(up, "")
+	f143F148ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedUp), "P0001")
+	f143F148AssertRelationAbsent(t, leaf, "scan_log_totals")
+	f143F148AssertEqual(t, "scan rows after failed 018 up", f143F148ScanSnapshot(t, leaf), beforeRows)
+	f143F148AssertDirtyAndRunRefusal(t, leaf, failedUp)
+	f143F148ClearDirty(t, leaf, 18)
+	f143F148Apply(t, leaf, 18, MigrationDirectionUp)
+	beforeTotals := f143F148Snapshot(t, leaf, `SELECT * FROM scan_log_totals`)
+
+	down := f143F148Embedded(t, 18, MigrationDirectionDown)
+	failedDown := f143F148WithFailure(down, "")
+	f143F148ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedDown), "P0001")
+	f143F148AssertEqual(t, "totals after failed 018 down", f143F148Snapshot(t, leaf, `SELECT * FROM scan_log_totals`), beforeTotals)
+	f143F148AssertEqual(t, "scan rows after failed 018 down", f143F148ScanSnapshot(t, leaf), beforeRows)
+	f143F148AssertDirtyAndRunRefusal(t, leaf, failedDown)
+	f143F148ClearDirty(t, leaf, 18)
+	f143F148Apply(t, leaf, 18, MigrationDirectionDown)
+	f143F148AssertRelationAbsent(t, leaf, "scan_log_totals")
+	f143F148AssertEvents(t, leaf, 18, []f143F148Event{
+		{failedUp.name, migrationChecksum(failedUp.sql), false, true},
+		{up.name, migrationChecksum(up.sql), true, false},
+		{failedDown.name, migrationChecksum(failedDown.sql), false, true},
+		{down.name, migrationChecksum(down.sql), true, false},
+	})
+}
+
+func f143F148Migration018(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	t.Run("empty_backfill_catalog_defaults_and_rejections", func(t *testing.T) {
+		f143F148Migration018EmptyBackfillCatalogDefaultsAndRejections(t, database, instance)
+	})
+
+	t.Run("populated_bigint_backfill_down_repeat_reapply_and_preservation", func(t *testing.T) {
+		f143F148Migration018PopulatedBigintBackfillDownRepeatReapplyAndPreservation(t, database, instance)
+	})
+
+	t.Run("injected_up_and_down_failures_are_atomic_and_audited", func(t *testing.T) {
+		f143F148Migration018InjectedUpAndDownFailuresAreAtomicAndAudited(t, database, instance)
+	})
+}
+
+func f143F148Migration019LegacyAbsentIndexCreateRepeatPlanAndPreserve(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f146_019_create", 2*time.Minute)
+	f143F148ApplyThrough(t, leaf, 18)
+	f143F148SeedVulnerabilitySources(t, leaf)
+	f143F148Exec(t, leaf, `DROP INDEX idx_vuln_sources_source_vuln_id`)
+	beforeRows := f143F148VulnerabilitySourceSnapshot(t, leaf)
+	f143F148Apply(t, leaf, 19, MigrationDirectionUp)
+	first := f143F148AssertIndex(t, leaf, "idx_vuln_sources_source_vuln_id", "vulnerability_sources", []string{"source", "vulnerability_id"}, []string{"text_ops", "text_ops"}, "(raw_json IS NOT NULL)")
+	f143F148AssertEqual(t, "vulnerability sources after 019 up", f143F148VulnerabilitySourceSnapshot(t, leaf), beforeRows)
+	f143F148Apply(t, leaf, 19, MigrationDirectionUp)
+	second := f143F148AssertIndex(t, leaf, "idx_vuln_sources_source_vuln_id", "vulnerability_sources", []string{"source", "vulnerability_id"}, []string{"text_ops", "text_ops"}, "(raw_json IS NOT NULL)")
+	if first.oid != second.oid || first.definition != second.definition {
+		t.Fatalf("019 repeated up replaced or changed index: first=%+v second=%+v", first, second)
+	}
+	f143F148AssertEqual(t, "vulnerability sources after repeated 019 up", f143F148VulnerabilitySourceSnapshot(t, leaf), beforeRows)
+	f143F148Exec(t, leaf, `ANALYZE vulnerability_sources`)
+	f143F148AssertPlanUsesIndex(t, leaf, `SELECT vulnerability_id FROM vulnerability_sources WHERE source='ghsa' AND raw_json IS NOT NULL`, "idx_vuln_sources_source_vuln_id")
+	var ids []string
+	rows, err := leaf.conn.QueryContext(leaf.ctx, `SELECT vulnerability_id FROM vulnerability_sources WHERE source='ghsa' AND raw_json IS NOT NULL ORDER BY vulnerability_id`)
+	if err != nil {
+		t.Fatalf("query representative GHSA sources: %v", err)
+	}
+	defer ioutils.CloseSilently(rows)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("scan representative GHSA source: %v", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate representative GHSA sources: %v", err)
+	}
+	if !reflect.DeepEqual(ids, []string{"GHSA-F143-0001", "GHSA-F143-0002"}) {
+		t.Fatalf("representative GHSA IDs = %#v", ids)
+	}
+}
+
+func f143F148Migration019BaselineAndLegacyDownRepeatReapplyPreserve(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	for _, fixture := range []struct {
+		name       string
+		dropBefore bool
+	}{
+		{name: "baseline"},
+		{name: "legacy_repaired", dropBefore: true},
+	} {
+		leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f145_019_"+fixture.name, 2*time.Minute)
+		f143F148ApplyThrough(t, leaf, 18)
+		f143F148SeedVulnerabilitySources(t, leaf)
+		if fixture.dropBefore {
+			f143F148Exec(t, leaf, `DROP INDEX idx_vuln_sources_source_vuln_id`)
+		}
+		f143F148Apply(t, leaf, 19, MigrationDirectionUp)
+		beforeRows := f143F148VulnerabilitySourceSnapshot(t, leaf)
+		beforeIndex := f143F148AssertIndex(t, leaf, "idx_vuln_sources_source_vuln_id", "vulnerability_sources", []string{"source", "vulnerability_id"}, []string{"text_ops", "text_ops"}, "(raw_json IS NOT NULL)")
+		f143F148Apply(t, leaf, 19, MigrationDirectionDown)
+		f143F148Apply(t, leaf, 19, MigrationDirectionDown)
+		afterDown := f143F148AssertIndex(t, leaf, "idx_vuln_sources_source_vuln_id", "vulnerability_sources", []string{"source", "vulnerability_id"}, []string{"text_ops", "text_ops"}, "(raw_json IS NOT NULL)")
+		f143F148AssertEqual(t, fixture.name+" vulnerability sources after 019 downs", f143F148VulnerabilitySourceSnapshot(t, leaf), beforeRows)
+		f143F148Apply(t, leaf, 19, MigrationDirectionUp)
+		afterUp := f143F148AssertIndex(t, leaf, "idx_vuln_sources_source_vuln_id", "vulnerability_sources", []string{"source", "vulnerability_id"}, []string{"text_ops", "text_ops"}, "(raw_json IS NOT NULL)")
+		if beforeIndex.oid != afterDown.oid || beforeIndex.oid != afterUp.oid {
+			t.Fatalf("%s 019 down/up replaced retained index: before=%d down=%d up=%d", fixture.name, beforeIndex.oid, afterDown.oid, afterUp.oid)
+		}
+	}
+}
+
+func f143F148Migration019InjectedUpAndDownFailuresAreAtomicAndAudited(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f146_019_failure", 2*time.Minute)
+	f143F148ApplyThrough(t, leaf, 18)
+	f143F148SeedVulnerabilitySources(t, leaf)
+	f143F148Exec(t, leaf, `DROP INDEX idx_vuln_sources_source_vuln_id`)
+	beforeRows := f143F148VulnerabilitySourceSnapshot(t, leaf)
+	up := f143F148Embedded(t, 19, MigrationDirectionUp)
+	failedUp := f143F148WithFailure(up, "")
+	f143F148ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedUp), "P0001")
+	f143F148AssertRelationAbsent(t, leaf, "idx_vuln_sources_source_vuln_id")
+	f143F148AssertEqual(t, "vulnerability sources after failed 019 up", f143F148VulnerabilitySourceSnapshot(t, leaf), beforeRows)
+	f143F148AssertDirtyAndRunRefusal(t, leaf, failedUp)
+	f143F148ClearDirty(t, leaf, 19)
+	f143F148Apply(t, leaf, 19, MigrationDirectionUp)
+	beforeIndex := f143F148AssertIndex(t, leaf, "idx_vuln_sources_source_vuln_id", "vulnerability_sources", []string{"source", "vulnerability_id"}, []string{"text_ops", "text_ops"}, "(raw_json IS NOT NULL)")
+
+	down := f143F148Embedded(t, 19, MigrationDirectionDown)
+	failedDown := f143F148WithFailure(down, `DROP INDEX idx_vuln_sources_source_vuln_id;`)
+	f143F148ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedDown), "P0001")
+	afterFailure := f143F148AssertIndex(t, leaf, "idx_vuln_sources_source_vuln_id", "vulnerability_sources", []string{"source", "vulnerability_id"}, []string{"text_ops", "text_ops"}, "(raw_json IS NOT NULL)")
+	if afterFailure.oid != beforeIndex.oid {
+		t.Fatalf("failed 019 down replaced index OID: before=%d after=%d", beforeIndex.oid, afterFailure.oid)
+	}
+	f143F148AssertEqual(t, "vulnerability sources after failed 019 down", f143F148VulnerabilitySourceSnapshot(t, leaf), beforeRows)
+	f143F148AssertDirtyAndRunRefusal(t, leaf, failedDown)
+	f143F148ClearDirty(t, leaf, 19)
+	f143F148Apply(t, leaf, 19, MigrationDirectionDown)
+	f143F148AssertEvents(t, leaf, 19, []f143F148Event{
+		{failedUp.name, migrationChecksum(failedUp.sql), false, true},
+		{up.name, migrationChecksum(up.sql), true, false},
+		{failedDown.name, migrationChecksum(failedDown.sql), false, true},
+		{down.name, migrationChecksum(down.sql), true, false},
+	})
+}
+
+func f143F148Migration019(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	t.Run("legacy_absent_index_create_repeat_plan_and_preserve", func(t *testing.T) {
+		f143F148Migration019LegacyAbsentIndexCreateRepeatPlanAndPreserve(t, database, instance)
+	})
+
+	t.Run("baseline_and_legacy_down_repeat_reapply_preserve", func(t *testing.T) {
+		f143F148Migration019BaselineAndLegacyDownRepeatReapplyPreserve(t, database, instance)
+	})
+
+	t.Run("injected_up_and_down_failures_are_atomic_and_audited", func(t *testing.T) {
+		f143F148Migration019InjectedUpAndDownFailuresAreAtomicAndAudited(t, database, instance)
+	})
+}
+
+func f143F148Migration020LegacyAbsentIndexCreateRepeatPlanAndPreserve(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f148_020_create", 2*time.Minute)
+	f143F148ApplyThrough(t, leaf, 19)
+	f143F148SeedLifecycleMap(t, leaf)
+	f143F148Exec(t, leaf, `DROP INDEX idx_lifecycle_package_map_product_slug`)
+	beforeRows := f143F148LifecycleSnapshot(t, leaf)
+	f143F148Apply(t, leaf, 20, MigrationDirectionUp)
+	first := f143F148AssertIndex(t, leaf, "idx_lifecycle_package_map_product_slug", "lifecycle_package_map", []string{"product_slug"}, []string{"text_ops"}, "")
+	f143F148AssertEqual(t, "lifecycle mappings after 020 up", f143F148LifecycleSnapshot(t, leaf), beforeRows)
+	f143F148Apply(t, leaf, 20, MigrationDirectionUp)
+	second := f143F148AssertIndex(t, leaf, "idx_lifecycle_package_map_product_slug", "lifecycle_package_map", []string{"product_slug"}, []string{"text_ops"}, "")
+	if first.oid != second.oid || first.definition != second.definition {
+		t.Fatalf("020 repeated up replaced or changed index: first=%+v second=%+v", first, second)
+	}
+	f143F148AssertEqual(t, "lifecycle mappings after repeated 020 up", f143F148LifecycleSnapshot(t, leaf), beforeRows)
+	f143F148AssertPlanUsesIndex(t, leaf, `DELETE FROM lifecycle_package_map WHERE product_slug='python'`, "idx_lifecycle_package_map_product_slug")
+	var count int
+	if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FROM lifecycle_package_map WHERE product_slug='python'`).Scan(&count); err != nil {
+		t.Fatalf("count representative lifecycle mappings: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("representative lifecycle mapping count = %d, want 2", count)
+	}
+}
+
+func f143F148Migration020BaselineAndLegacyDownRepeatReapplyPreserve(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	for _, fixture := range []struct {
+		name       string
+		dropBefore bool
+	}{
+		{name: "baseline"},
+		{name: "legacy_repaired", dropBefore: true},
+	} {
+		leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f147_020_"+fixture.name, 2*time.Minute)
+		f143F148ApplyThrough(t, leaf, 19)
+		f143F148SeedLifecycleMap(t, leaf)
+		if fixture.dropBefore {
+			f143F148Exec(t, leaf, `DROP INDEX idx_lifecycle_package_map_product_slug`)
+		}
+		f143F148Apply(t, leaf, 20, MigrationDirectionUp)
+		beforeRows := f143F148LifecycleSnapshot(t, leaf)
+		beforeIndex := f143F148AssertIndex(t, leaf, "idx_lifecycle_package_map_product_slug", "lifecycle_package_map", []string{"product_slug"}, []string{"text_ops"}, "")
+		f143F148Apply(t, leaf, 20, MigrationDirectionDown)
+		f143F148Apply(t, leaf, 20, MigrationDirectionDown)
+		afterDown := f143F148AssertIndex(t, leaf, "idx_lifecycle_package_map_product_slug", "lifecycle_package_map", []string{"product_slug"}, []string{"text_ops"}, "")
+		f143F148AssertEqual(t, fixture.name+" lifecycle mappings after 020 downs", f143F148LifecycleSnapshot(t, leaf), beforeRows)
+		f143F148Apply(t, leaf, 20, MigrationDirectionUp)
+		afterUp := f143F148AssertIndex(t, leaf, "idx_lifecycle_package_map_product_slug", "lifecycle_package_map", []string{"product_slug"}, []string{"text_ops"}, "")
+		if beforeIndex.oid != afterDown.oid || beforeIndex.oid != afterUp.oid {
+			t.Fatalf("%s 020 down/up replaced retained index: before=%d down=%d up=%d", fixture.name, beforeIndex.oid, afterDown.oid, afterUp.oid)
+		}
+	}
+}
+
+func f143F148Migration020InjectedUpAndDownFailuresAreAtomicAndAudited(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f148_020_failure", 2*time.Minute)
+	f143F148ApplyThrough(t, leaf, 19)
+	f143F148SeedLifecycleMap(t, leaf)
+	f143F148Exec(t, leaf, `DROP INDEX idx_lifecycle_package_map_product_slug`)
+	beforeRows := f143F148LifecycleSnapshot(t, leaf)
+	up := f143F148Embedded(t, 20, MigrationDirectionUp)
+	failedUp := f143F148WithFailure(up, "")
+	f143F148ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedUp), "P0001")
+	f143F148AssertRelationAbsent(t, leaf, "idx_lifecycle_package_map_product_slug")
+	f143F148AssertEqual(t, "lifecycle mappings after failed 020 up", f143F148LifecycleSnapshot(t, leaf), beforeRows)
+	f143F148AssertDirtyAndRunRefusal(t, leaf, failedUp)
+	f143F148ClearDirty(t, leaf, 20)
+	f143F148Apply(t, leaf, 20, MigrationDirectionUp)
+	beforeIndex := f143F148AssertIndex(t, leaf, "idx_lifecycle_package_map_product_slug", "lifecycle_package_map", []string{"product_slug"}, []string{"text_ops"}, "")
+
+	down := f143F148Embedded(t, 20, MigrationDirectionDown)
+	failedDown := f143F148WithFailure(down, `DROP INDEX idx_lifecycle_package_map_product_slug;`)
+	f143F148ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, failedDown), "P0001")
+	afterFailure := f143F148AssertIndex(t, leaf, "idx_lifecycle_package_map_product_slug", "lifecycle_package_map", []string{"product_slug"}, []string{"text_ops"}, "")
+	if afterFailure.oid != beforeIndex.oid {
+		t.Fatalf("failed 020 down replaced index OID: before=%d after=%d", beforeIndex.oid, afterFailure.oid)
+	}
+	f143F148AssertEqual(t, "lifecycle mappings after failed 020 down", f143F148LifecycleSnapshot(t, leaf), beforeRows)
+	f143F148AssertDirtyAndRunRefusal(t, leaf, failedDown)
+	f143F148ClearDirty(t, leaf, 20)
+	f143F148Apply(t, leaf, 20, MigrationDirectionDown)
+	f143F148AssertEvents(t, leaf, 20, []f143F148Event{
+		{failedUp.name, migrationChecksum(failedUp.sql), false, true},
+		{up.name, migrationChecksum(up.sql), true, false},
+		{failedDown.name, migrationChecksum(failedDown.sql), false, true},
+		{down.name, migrationChecksum(down.sql), true, false},
+	})
+}
+
+func f143F148Migration020(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	t.Run("legacy_absent_index_create_repeat_plan_and_preserve", func(t *testing.T) {
+		f143F148Migration020LegacyAbsentIndexCreateRepeatPlanAndPreserve(t, database, instance)
+	})
+
+	t.Run("baseline_and_legacy_down_repeat_reapply_preserve", func(t *testing.T) {
+		f143F148Migration020BaselineAndLegacyDownRepeatReapplyPreserve(t, database, instance)
+	})
+
+	t.Run("injected_up_and_down_failures_are_atomic_and_audited", func(t *testing.T) {
+		f143F148Migration020InjectedUpAndDownFailuresAreAtomicAndAudited(t, database, instance)
+	})
+}
+
+func f143F148Descending043Through018AndReapply(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f143F148PrepareLeaf(t, database, instance.dsn, "f143_148_descending", 4*time.Minute)
+	f143F148ApplyThrough(t, leaf, 17)
+	f143F148SeedScans(t, leaf)
+	beforeRows := f143F148BaseScanSnapshot(t, leaf)
+	for version := 18; version <= 43; version++ {
+		f143F148Apply(t, leaf, version, MigrationDirectionUp)
+	}
+	f143F148AssertRelationKind(t, leaf, "scan_log_totals", "v")
+	f143F148AssertTotalsValues(t, leaf, 4294967417, 4294967335)
+
+	for version := 43; version >= 18; version-- {
+		down := f143F148Apply(t, leaf, version, MigrationDirectionDown)
+		f143F148DeleteSuccessfulVersion(t, leaf, down)
+		if version == 43 {
+			f143F148AssertRelationKind(t, leaf, "scan_log_totals", "r")
+			f143F148AssertTotalsValues(t, leaf, 4294967417, 4294967335)
+		}
+	}
+	f143F148AssertRelationAbsent(t, leaf, "scan_log_totals")
+	f143F148AssertEqual(t, "scan rows after descending 043 through 018", f143F148BaseScanSnapshot(t, leaf), beforeRows)
+
+	for version := 18; version <= 43; version++ {
+		f143F148Apply(t, leaf, version, MigrationDirectionUp)
+	}
+	f143F148AssertRelationKind(t, leaf, "scan_log_totals", "v")
+	f143F148AssertTotalsValues(t, leaf, 4294967417, 4294967335)
+	f143F148AssertEqual(t, "scan rows after 018 through 043 reapply", f143F148BaseScanSnapshot(t, leaf), beforeRows)
+	for _, version := range []int{18, 19, 20} {
+		up := f143F148Embedded(t, version, MigrationDirectionUp)
+		down := f143F148Embedded(t, version, MigrationDirectionDown)
+		f143F148AssertEvents(t, leaf, version, []f143F148Event{
+			{up.name, migrationChecksum(up.sql), true, false},
+			{down.name, migrationChecksum(down.sql), true, false},
+			{up.name, migrationChecksum(up.sql), true, false},
+		})
+	}
 }
 
 func f143F148PrepareLeaf(t *testing.T, database *sql.DB, baseDSN, schema string, timeout time.Duration) f143F148Leaf {

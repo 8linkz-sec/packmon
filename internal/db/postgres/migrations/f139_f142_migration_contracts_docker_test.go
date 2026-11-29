@@ -41,270 +41,312 @@ func TestF139F142MigrationContractsAgainstPostgres(t *testing.T) {
 	database.SetMaxOpenConns(4)
 
 	t.Run("populated_forward_reverse_repeat_and_reapply", func(t *testing.T) {
-		leaf := f139F142PrepareLeaf(t, database, instance.dsn)
-		f139F142ApplyThrough(t, leaf, 15)
-		f139F142SeedLegacyAudit(t, leaf)
-		f139F142SeedQueue(t, leaf)
-		auditBefore := f139F142AuditSnapshot(t, leaf, false)
-		queueBefore := f139F142QueueSnapshot(t, leaf)
-
-		up16 := f139F142Apply(t, leaf, 16, MigrationDirectionUp)
-		f139F142AssertCleanMetadata(t, leaf, up16)
-		f139F142AssertDigestColumns(t, leaf, true)
-		f139F142AssertIndex(t, leaf, "idx_admin_audit_digest", "admin_audit_log", "row_digest")
-		if got := f139F142AuditSnapshot(t, leaf, false); got != auditBefore {
-			t.Fatalf("016 up changed legacy audit fields\ngot:  %s\nwant: %s", got, auditBefore)
-		}
-		var previousDigest, rowDigest string
-		if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT previous_digest,row_digest FROM admin_audit_log WHERE id=1601`).Scan(&previousDigest, &rowDigest); err != nil {
-			t.Fatalf("read legacy digest defaults: %v", err)
-		}
-		if previousDigest != "" || rowDigest != "" {
-			t.Fatalf("legacy digest defaults = previous:%q row:%q, want empty strings", previousDigest, rowDigest)
-		}
-		_, err := leaf.conn.ExecContext(leaf.ctx, `UPDATE admin_audit_log SET row_digest=NULL WHERE id=1601`)
-		f139F142ExpectSQLState(t, err, "23502")
-
-		packmondb.ClearAdminAuditDigestHMACKey()
-		t.Cleanup(packmondb.ClearAdminAuditDigestHMACKey)
-		key := make([]byte, 32)
-		for i := range key {
-			key[i] = byte(i + 1)
-		}
-		packmondb.SetAdminAuditDigestHMACKey(key)
-		clear(key)
-		store := f139F142OpenStore(t, leaf)
-		if err := store.InsertAdminAuditLog(leaf.ctx, &packmondb.AdminAuditEntry{Action: "f140.first", Details: json.RawMessage(`{"step":"first"}`), IP: "192.0.2.16", CorrelationID: "f140-correlation-1"}); err != nil {
-			t.Fatalf("InsertAdminAuditLog(first) error = %v", err)
-		}
-		if err := store.InsertAdminAuditLog(leaf.ctx, &packmondb.AdminAuditEntry{Action: "f140.second", Details: json.RawMessage(`{"step":"second"}`), IP: "192.0.2.17", CorrelationID: "f140-correlation-2"}); err != nil {
-			t.Fatalf("InsertAdminAuditLog(second) error = %v", err)
-		}
-		audits, err := store.ListAdminAuditLogPage(leaf.ctx, 10, 0)
-		if err != nil {
-			t.Fatalf("ListAdminAuditLogPage() error = %v", err)
-		}
-		if len(audits) != 3 || audits[0].ID != 1603 || audits[0].Action != "f140.second" || audits[1].ID != 1602 || audits[1].Action != "f140.first" || audits[2].ID != 1601 || audits[2].Action != "f140.legacy" {
-			t.Fatalf("audit order/sequence = %+v, want IDs 1603,1602,1601 with second,first,legacy", audits)
-		}
-		if audits[0].IntegrityStatus != packmondb.AdminAuditIntegrityVerified || audits[1].IntegrityStatus != packmondb.AdminAuditIntegrityVerified || audits[2].IntegrityStatus != packmondb.AdminAuditIntegrityLegacy {
-			t.Fatalf("audit integrity statuses = [%q %q %q], want verified,verified,legacy", audits[0].IntegrityStatus, audits[1].IntegrityStatus, audits[2].IntegrityStatus)
-		}
-		if !strings.HasPrefix(audits[0].RowDigest, "hmac-sha256:") || !strings.HasPrefix(audits[1].RowDigest, "hmac-sha256:") || audits[1].PreviousDigest != "" || audits[0].PreviousDigest != audits[1].RowDigest {
-			t.Fatalf("audit HMAC chain = newest(previous=%q,row=%q) older(previous=%q,row=%q)", audits[0].PreviousDigest, audits[0].RowDigest, audits[1].PreviousDigest, audits[1].RowDigest)
-		}
-		if !audits[0].CreatedAt.After(audits[2].CreatedAt) || !audits[1].CreatedAt.After(audits[2].CreatedAt) || audits[0].CreatedAt.Before(audits[1].CreatedAt) {
-			t.Fatalf("audit times = newest:%v older:%v legacy:%v, want chronological sequence", audits[0].CreatedAt, audits[1].CreatedAt, audits[2].CreatedAt)
-		}
-		if err := store.Close(); err != nil {
-			t.Fatalf("Close(audit store) error = %v", err)
-		}
-
-		up17 := f139F142Apply(t, leaf, 17, MigrationDirectionUp)
-		f139F142AssertCleanMetadata(t, leaf, up17)
-		f139F142AssertQueueIndexes(t, leaf, true)
-		if got := f139F142QueueSnapshot(t, leaf); got != queueBefore {
-			t.Fatalf("017 up changed queue rows\ngot:  %s\nwant: %s", got, queueBefore)
-		}
-		f139F142AssertQueueListing(t, leaf)
-		f139F142AssertQueuePlans(t, leaf)
-
-		f139F142ApplyDownAndDeleteVersion(t, leaf, 17)
-		f139F142AssertQueueIndexes(t, leaf, false)
-		f139F142AssertRelationExists(t, leaf, "idx_queue_priority")
-		if got := f139F142QueueSnapshot(t, leaf); got != queueBefore {
-			t.Fatalf("017 down changed queue rows\ngot:  %s\nwant: %s", got, queueBefore)
-		}
-		f139F142ApplyDownAndDeleteVersion(t, leaf, 17)
-		f139F142AssertQueueIndexes(t, leaf, false)
-		f139F142Apply(t, leaf, 17, MigrationDirectionUp)
-		f139F142AssertQueueIndexes(t, leaf, true)
-
-		auditWithDigests := f139F142AuditSnapshot(t, leaf, false)
-		f139F142ApplyDownAndDeleteVersion(t, leaf, 17)
-		f139F142ApplyDownAndDeleteVersion(t, leaf, 16)
-		f139F142AssertDigestColumns(t, leaf, false)
-		f139F142AssertRelationAbsent(t, leaf, "idx_admin_audit_digest")
-		if got := f139F142AuditSnapshot(t, leaf, false); got != auditWithDigests {
-			t.Fatalf("016 down changed surviving audit fields\ngot:  %s\nwant: %s", got, auditWithDigests)
-		}
-		f139F142ApplyDownAndDeleteVersion(t, leaf, 16)
-		f139F142Apply(t, leaf, 16, MigrationDirectionUp)
-		f139F142Apply(t, leaf, 17, MigrationDirectionUp)
-		f139F142AssertDigestColumns(t, leaf, true)
-		f139F142AssertQueueIndexes(t, leaf, true)
-		var nonEmptyDigests int
-		if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FROM admin_audit_log WHERE previous_digest<>'' OR row_digest<>''`).Scan(&nonEmptyDigests); err != nil {
-			t.Fatalf("count digests after 016 reapply: %v", err)
-		}
-		if nonEmptyDigests != 0 {
-			t.Fatalf("non-empty digests after 016 down/up = %d, want discarded chain values to remain discarded", nonEmptyDigests)
-		}
-		store = f139F142OpenStore(t, leaf)
-		audits, err = store.ListAdminAuditLogPage(leaf.ctx, 10, 0)
-		if err != nil {
-			t.Fatalf("ListAdminAuditLogPage(after reapply) error = %v", err)
-		}
-		for _, audit := range audits {
-			if audit.IntegrityStatus != packmondb.AdminAuditIntegrityLegacy {
-				t.Fatalf("audit %d integrity after 016 down/up = %q, want legacy", audit.ID, audit.IntegrityStatus)
-			}
-		}
-		if err := store.Close(); err != nil {
-			t.Fatalf("Close(reapplied store) error = %v", err)
-		}
-
-		for version := 18; version <= 43; version++ {
-			f139F142Apply(t, leaf, version, MigrationDirectionUp)
-		}
-		f139F142AssertRelationAbsent(t, leaf, "idx_admin_audit_digest")
-		f139F142AssertDigestColumns(t, leaf, true)
-		f139F142AssertQueueIndexes(t, leaf, true)
+		f139F142PopulatedForwardReverseRepeatAndReapply(t, database, instance)
 	})
 
 	t.Run("migration_016_up_collision_is_atomic_dirty_and_recoverable", func(t *testing.T) {
-		leaf := f139F142PrepareLeaf(t, database, instance.dsn)
-		f139F142ApplyThrough(t, leaf, 15)
-		f139F142SeedLegacyAudit(t, leaf)
-		before := f139F142AuditSnapshot(t, leaf, false)
-		f139F142Exec(t, leaf, `CREATE TABLE idx_admin_audit_digest(id integer)`)
-
-		up := f139F142Embedded(t, 16, MigrationDirectionUp)
-		err := applyMigration(leaf.ctx, leaf.conn, up)
-		if err == nil || !strings.Contains(err.Error(), "idx_admin_audit_digest") {
-			t.Fatalf("016 up collision error = %v, want idx_admin_audit_digest conflict", err)
-		}
-		f139F142AssertDigestColumns(t, leaf, false)
-		f139F142AssertRelationKind(t, leaf, "idx_admin_audit_digest", "r")
-		if got := f139F142AuditSnapshot(t, leaf, false); got != before {
-			t.Fatalf("failed transactional 016 up changed audit rows\ngot:  %s\nwant: %s", got, before)
-		}
-		f139F142AssertDirtyMetadata(t, leaf, up)
-		f139F142AssertEvents(t, leaf, 16, []f139F142MigrationEvent{{up.name, migrationChecksum(up.sql), false, true}})
-		f139F142AssertRunRefusesDirty(t, leaf, 16)
-
-		f139F142ClearDirty(t, leaf, 16)
-		f139F142Exec(t, leaf, `DROP TABLE idx_admin_audit_digest`)
-		f139F142Apply(t, leaf, 16, MigrationDirectionUp)
-		f139F142AssertDigestColumns(t, leaf, true)
-		f139F142AssertIndex(t, leaf, "idx_admin_audit_digest", "admin_audit_log", "row_digest")
-		f139F142AssertEvents(t, leaf, 16, []f139F142MigrationEvent{
-			{up.name, migrationChecksum(up.sql), false, true},
-			{up.name, migrationChecksum(up.sql), true, false},
-		})
+		f139F142Migration016UpCollisionIsAtomicDirtyAndRecoverable(t, database, instance)
 	})
 
 	t.Run("migration_016_down_dependency_is_atomic_dirty_and_recoverable", func(t *testing.T) {
-		leaf := f139F142PrepareLeaf(t, database, instance.dsn)
-		f139F142ApplyThrough(t, leaf, 16)
-		f139F142SeedAuditAfter16(t, leaf)
-		before := f139F142AuditSnapshot(t, leaf, true)
-		f139F142Exec(t, leaf, `CREATE VIEW f139_f142_digest_dependency AS SELECT id,previous_digest,row_digest FROM admin_audit_log`)
-
-		down := f139F142Embedded(t, 16, MigrationDirectionDown)
-		err := applyMigration(leaf.ctx, leaf.conn, down)
-		if err == nil || !strings.Contains(err.Error(), "depend") {
-			t.Fatalf("016 down dependency error = %v, want dependent-view failure", err)
-		}
-		f139F142AssertDigestColumns(t, leaf, true)
-		f139F142AssertIndex(t, leaf, "idx_admin_audit_digest", "admin_audit_log", "row_digest")
-		if got := f139F142AuditSnapshot(t, leaf, true); got != before {
-			t.Fatalf("failed transactional 016 down changed audit rows\ngot:  %s\nwant: %s", got, before)
-		}
-		f139F142AssertDirtyMetadata(t, leaf, down)
-		up := f139F142Embedded(t, 16, MigrationDirectionUp)
-		f139F142AssertEvents(t, leaf, 16, []f139F142MigrationEvent{
-			{up.name, migrationChecksum(up.sql), true, false},
-			{down.name, migrationChecksum(down.sql), false, true},
-		})
-		f139F142AssertRunRefusesDirty(t, leaf, 16)
-
-		f139F142ClearDirty(t, leaf, 16)
-		f139F142Exec(t, leaf, `DROP VIEW f139_f142_digest_dependency`)
-		f139F142Apply(t, leaf, 16, MigrationDirectionDown)
-		f139F142AssertDigestColumns(t, leaf, false)
-		f139F142AssertRelationAbsent(t, leaf, "idx_admin_audit_digest")
-		f139F142AssertEvents(t, leaf, 16, []f139F142MigrationEvent{
-			{up.name, migrationChecksum(up.sql), true, false},
-			{down.name, migrationChecksum(down.sql), false, true},
-			{down.name, migrationChecksum(down.sql), true, false},
-		})
-		f139F142DeleteSuccessfulDownVersion(t, leaf, down)
-		f139F142Apply(t, leaf, 16, MigrationDirectionUp)
-		f139F142AssertDigestColumns(t, leaf, true)
+		f139F142Migration016DownDependencyIsAtomicDirtyAndRecoverable(t, database, instance)
 	})
 
 	t.Run("migration_017_up_collision_is_atomic_dirty_and_recoverable", func(t *testing.T) {
-		leaf := f139F142PrepareLeaf(t, database, instance.dsn)
-		f139F142ApplyThrough(t, leaf, 16)
-		f139F142SeedQueue(t, leaf)
-		before := f139F142QueueSnapshot(t, leaf)
-		f139F142Exec(t, leaf, `CREATE TABLE idx_queue_listing_status_requested_at(id integer)`)
-
-		up := f139F142Embedded(t, 17, MigrationDirectionUp)
-		err := applyMigration(leaf.ctx, leaf.conn, up)
-		if err == nil || !strings.Contains(err.Error(), "idx_queue_listing_status_requested_at") {
-			t.Fatalf("017 up second-index collision error = %v, want status index conflict", err)
-		}
-		f139F142AssertRelationAbsent(t, leaf, "idx_queue_listing_requested_at")
-		f139F142AssertRelationKind(t, leaf, "idx_queue_listing_status_requested_at", "r")
-		if got := f139F142QueueSnapshot(t, leaf); got != before {
-			t.Fatalf("failed transactional 017 up changed queue rows\ngot:  %s\nwant: %s", got, before)
-		}
-		f139F142AssertDirtyMetadata(t, leaf, up)
-		f139F142AssertEvents(t, leaf, 17, []f139F142MigrationEvent{{up.name, migrationChecksum(up.sql), false, true}})
-		f139F142AssertRunRefusesDirty(t, leaf, 17)
-
-		f139F142ClearDirty(t, leaf, 17)
-		f139F142Exec(t, leaf, `DROP TABLE idx_queue_listing_status_requested_at`)
-		f139F142Apply(t, leaf, 17, MigrationDirectionUp)
-		f139F142AssertQueueIndexes(t, leaf, true)
-		f139F142AssertEvents(t, leaf, 17, []f139F142MigrationEvent{
-			{up.name, migrationChecksum(up.sql), false, true},
-			{up.name, migrationChecksum(up.sql), true, false},
-		})
+		f139F142Migration017UpCollisionIsAtomicDirtyAndRecoverable(t, database, instance)
 	})
 
 	t.Run("migration_017_down_second_drop_collision_is_atomic_dirty_and_recoverable", func(t *testing.T) {
-		leaf := f139F142PrepareLeaf(t, database, instance.dsn)
-		f139F142ApplyThrough(t, leaf, 17)
-		f139F142SeedQueue(t, leaf)
-		before := f139F142QueueSnapshot(t, leaf)
-		f139F142Exec(t, leaf, `DROP INDEX idx_queue_listing_requested_at`)
-		f139F142Exec(t, leaf, `CREATE TABLE idx_queue_listing_requested_at(id integer)`)
-
-		down := f139F142Embedded(t, 17, MigrationDirectionDown)
-		err := applyMigration(leaf.ctx, leaf.conn, down)
-		if err == nil || !strings.Contains(err.Error(), "idx_queue_listing_requested_at") {
-			t.Fatalf("017 down second-drop collision error = %v, want requested index conflict", err)
-		}
-		f139F142AssertIndex(t, leaf, "idx_queue_listing_status_requested_at", "refresh_queue", "status,requested_at DESC,id DESC")
-		f139F142AssertRelationKind(t, leaf, "idx_queue_listing_requested_at", "r")
-		if got := f139F142QueueSnapshot(t, leaf); got != before {
-			t.Fatalf("failed transactional 017 down changed queue rows\ngot:  %s\nwant: %s", got, before)
-		}
-		f139F142AssertDirtyMetadata(t, leaf, down)
-		up := f139F142Embedded(t, 17, MigrationDirectionUp)
-		f139F142AssertEvents(t, leaf, 17, []f139F142MigrationEvent{
-			{up.name, migrationChecksum(up.sql), true, false},
-			{down.name, migrationChecksum(down.sql), false, true},
-		})
-		f139F142AssertRunRefusesDirty(t, leaf, 17)
-
-		f139F142ClearDirty(t, leaf, 17)
-		f139F142Exec(t, leaf, `DROP TABLE idx_queue_listing_requested_at`)
-		f139F142Exec(t, leaf, `CREATE INDEX idx_queue_listing_requested_at ON refresh_queue(requested_at DESC,id DESC)`)
-		f139F142Apply(t, leaf, 17, MigrationDirectionDown)
-		f139F142AssertQueueIndexes(t, leaf, false)
-		f139F142AssertEvents(t, leaf, 17, []f139F142MigrationEvent{
-			{up.name, migrationChecksum(up.sql), true, false},
-			{down.name, migrationChecksum(down.sql), false, true},
-			{down.name, migrationChecksum(down.sql), true, false},
-		})
-		f139F142DeleteSuccessfulDownVersion(t, leaf, down)
-		f139F142Apply(t, leaf, 17, MigrationDirectionUp)
-		f139F142AssertQueueIndexes(t, leaf, true)
+		f139F142Migration017DownSecondDropCollisionIsAtomicDirtyAndRecoverable(t, database, instance)
 	})
+}
+
+func f139F142PopulatedForwardReverseRepeatAndReapply(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f139F142PrepareLeaf(t, database, instance.dsn)
+	f139F142ApplyThrough(t, leaf, 15)
+	f139F142SeedLegacyAudit(t, leaf)
+	f139F142SeedQueue(t, leaf)
+	auditBefore := f139F142AuditSnapshot(t, leaf, false)
+	queueBefore := f139F142QueueSnapshot(t, leaf)
+
+	f139F142Assert016LegacyColumns(t, leaf, auditBefore)
+	f139F142Assert016AuditChain(t, leaf)
+	f139F142Assert017QueueRoundTrip(t, leaf, queueBefore)
+	f139F142Assert016ReapplyAndLaterVersions(t, leaf)
+}
+
+func f139F142Assert016LegacyColumns(t *testing.T, leaf f139F142Leaf, auditBefore string) {
+	t.Helper()
+	up16 := f139F142Apply(t, leaf, 16, MigrationDirectionUp)
+	f139F142AssertCleanMetadata(t, leaf, up16)
+	f139F142AssertDigestColumns(t, leaf, true)
+	f139F142AssertIndex(t, leaf, "idx_admin_audit_digest", "admin_audit_log", "row_digest")
+	if got := f139F142AuditSnapshot(t, leaf, false); got != auditBefore {
+		t.Fatalf("016 up changed legacy audit fields\ngot:  %s\nwant: %s", got, auditBefore)
+	}
+	var previousDigest, rowDigest string
+	if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT previous_digest,row_digest FROM admin_audit_log WHERE id=1601`).Scan(&previousDigest, &rowDigest); err != nil {
+		t.Fatalf("read legacy digest defaults: %v", err)
+	}
+	if previousDigest != "" || rowDigest != "" {
+		t.Fatalf("legacy digest defaults = previous:%q row:%q, want empty strings", previousDigest, rowDigest)
+	}
+	_, err := leaf.conn.ExecContext(leaf.ctx, `UPDATE admin_audit_log SET row_digest=NULL WHERE id=1601`)
+	f139F142ExpectSQLState(t, err, "23502")
+}
+
+func f139F142Assert016AuditChain(t *testing.T, leaf f139F142Leaf) {
+	t.Helper()
+	packmondb.ClearAdminAuditDigestHMACKey()
+	t.Cleanup(packmondb.ClearAdminAuditDigestHMACKey)
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	packmondb.SetAdminAuditDigestHMACKey(key)
+	clear(key)
+	store := f139F142OpenStore(t, leaf)
+	if err := store.InsertAdminAuditLog(leaf.ctx, &packmondb.AdminAuditEntry{Action: "f140.first", Details: json.RawMessage(`{"step":"first"}`), IP: "192.0.2.16", CorrelationID: "f140-correlation-1"}); err != nil {
+		t.Fatalf("InsertAdminAuditLog(first) error = %v", err)
+	}
+	if err := store.InsertAdminAuditLog(leaf.ctx, &packmondb.AdminAuditEntry{Action: "f140.second", Details: json.RawMessage(`{"step":"second"}`), IP: "192.0.2.17", CorrelationID: "f140-correlation-2"}); err != nil {
+		t.Fatalf("InsertAdminAuditLog(second) error = %v", err)
+	}
+	audits, err := store.ListAdminAuditLogPage(leaf.ctx, 10, 0)
+	if err != nil {
+		t.Fatalf("ListAdminAuditLogPage() error = %v", err)
+	}
+	if len(audits) != 3 || audits[0].ID != 1603 || audits[0].Action != "f140.second" || audits[1].ID != 1602 || audits[1].Action != "f140.first" || audits[2].ID != 1601 || audits[2].Action != "f140.legacy" {
+		t.Fatalf("audit order/sequence = %+v, want IDs 1603,1602,1601 with second,first,legacy", audits)
+	}
+	if audits[0].IntegrityStatus != packmondb.AdminAuditIntegrityVerified || audits[1].IntegrityStatus != packmondb.AdminAuditIntegrityVerified || audits[2].IntegrityStatus != packmondb.AdminAuditIntegrityLegacy {
+		t.Fatalf("audit integrity statuses = [%q %q %q], want verified,verified,legacy", audits[0].IntegrityStatus, audits[1].IntegrityStatus, audits[2].IntegrityStatus)
+	}
+	if !strings.HasPrefix(audits[0].RowDigest, "hmac-sha256:") || !strings.HasPrefix(audits[1].RowDigest, "hmac-sha256:") || audits[1].PreviousDigest != "" || audits[0].PreviousDigest != audits[1].RowDigest {
+		t.Fatalf("audit HMAC chain = newest(previous=%q,row=%q) older(previous=%q,row=%q)", audits[0].PreviousDigest, audits[0].RowDigest, audits[1].PreviousDigest, audits[1].RowDigest)
+	}
+	if !audits[0].CreatedAt.After(audits[2].CreatedAt) || !audits[1].CreatedAt.After(audits[2].CreatedAt) || audits[0].CreatedAt.Before(audits[1].CreatedAt) {
+		t.Fatalf("audit times = newest:%v older:%v legacy:%v, want chronological sequence", audits[0].CreatedAt, audits[1].CreatedAt, audits[2].CreatedAt)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close(audit store) error = %v", err)
+	}
+}
+
+func f139F142Assert017QueueRoundTrip(t *testing.T, leaf f139F142Leaf, queueBefore string) {
+	t.Helper()
+	up17 := f139F142Apply(t, leaf, 17, MigrationDirectionUp)
+	f139F142AssertCleanMetadata(t, leaf, up17)
+	f139F142AssertQueueIndexes(t, leaf, true)
+	if got := f139F142QueueSnapshot(t, leaf); got != queueBefore {
+		t.Fatalf("017 up changed queue rows\ngot:  %s\nwant: %s", got, queueBefore)
+	}
+	f139F142AssertQueueListing(t, leaf)
+	f139F142AssertQueuePlans(t, leaf)
+
+	f139F142ApplyDownAndDeleteVersion(t, leaf, 17)
+	f139F142AssertQueueIndexes(t, leaf, false)
+	f139F142AssertRelationExists(t, leaf, "idx_queue_priority")
+	if got := f139F142QueueSnapshot(t, leaf); got != queueBefore {
+		t.Fatalf("017 down changed queue rows\ngot:  %s\nwant: %s", got, queueBefore)
+	}
+	f139F142ApplyDownAndDeleteVersion(t, leaf, 17)
+	f139F142AssertQueueIndexes(t, leaf, false)
+	f139F142Apply(t, leaf, 17, MigrationDirectionUp)
+	f139F142AssertQueueIndexes(t, leaf, true)
+}
+
+func f139F142Assert016ReapplyAndLaterVersions(t *testing.T, leaf f139F142Leaf) {
+	t.Helper()
+	auditWithDigests := f139F142AuditSnapshot(t, leaf, false)
+	f139F142ApplyDownAndDeleteVersion(t, leaf, 17)
+	f139F142ApplyDownAndDeleteVersion(t, leaf, 16)
+	f139F142AssertDigestColumns(t, leaf, false)
+	f139F142AssertRelationAbsent(t, leaf, "idx_admin_audit_digest")
+	if got := f139F142AuditSnapshot(t, leaf, false); got != auditWithDigests {
+		t.Fatalf("016 down changed surviving audit fields\ngot:  %s\nwant: %s", got, auditWithDigests)
+	}
+	f139F142ApplyDownAndDeleteVersion(t, leaf, 16)
+	f139F142Apply(t, leaf, 16, MigrationDirectionUp)
+	f139F142Apply(t, leaf, 17, MigrationDirectionUp)
+	f139F142AssertDigestColumns(t, leaf, true)
+	f139F142AssertQueueIndexes(t, leaf, true)
+	var nonEmptyDigests int
+	if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FROM admin_audit_log WHERE previous_digest<>'' OR row_digest<>''`).Scan(&nonEmptyDigests); err != nil {
+		t.Fatalf("count digests after 016 reapply: %v", err)
+	}
+	if nonEmptyDigests != 0 {
+		t.Fatalf("non-empty digests after 016 down/up = %d, want discarded chain values to remain discarded", nonEmptyDigests)
+	}
+	store := f139F142OpenStore(t, leaf)
+	audits, err := store.ListAdminAuditLogPage(leaf.ctx, 10, 0)
+	if err != nil {
+		t.Fatalf("ListAdminAuditLogPage(after reapply) error = %v", err)
+	}
+	for _, audit := range audits {
+		if audit.IntegrityStatus != packmondb.AdminAuditIntegrityLegacy {
+			t.Fatalf("audit %d integrity after 016 down/up = %q, want legacy", audit.ID, audit.IntegrityStatus)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close(reapplied store) error = %v", err)
+	}
+
+	for version := 18; version <= 43; version++ {
+		f139F142Apply(t, leaf, version, MigrationDirectionUp)
+	}
+	f139F142AssertRelationAbsent(t, leaf, "idx_admin_audit_digest")
+	f139F142AssertDigestColumns(t, leaf, true)
+	f139F142AssertQueueIndexes(t, leaf, true)
+}
+
+func f139F142Migration016UpCollisionIsAtomicDirtyAndRecoverable(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f139F142PrepareLeaf(t, database, instance.dsn)
+	f139F142ApplyThrough(t, leaf, 15)
+	f139F142SeedLegacyAudit(t, leaf)
+	before := f139F142AuditSnapshot(t, leaf, false)
+	f139F142Exec(t, leaf, `CREATE TABLE idx_admin_audit_digest(id integer)`)
+
+	up := f139F142Embedded(t, 16, MigrationDirectionUp)
+	err := applyMigration(leaf.ctx, leaf.conn, up)
+	if err == nil || !strings.Contains(err.Error(), "idx_admin_audit_digest") {
+		t.Fatalf("016 up collision error = %v, want idx_admin_audit_digest conflict", err)
+	}
+	f139F142AssertDigestColumns(t, leaf, false)
+	f139F142AssertRelationKind(t, leaf, "idx_admin_audit_digest", "r")
+	if got := f139F142AuditSnapshot(t, leaf, false); got != before {
+		t.Fatalf("failed transactional 016 up changed audit rows\ngot:  %s\nwant: %s", got, before)
+	}
+	f139F142AssertDirtyMetadata(t, leaf, up)
+	f139F142AssertEvents(t, leaf, 16, []f139F142MigrationEvent{{up.name, migrationChecksum(up.sql), false, true}})
+	f139F142AssertRunRefusesDirty(t, leaf, 16)
+
+	f139F142ClearDirty(t, leaf, 16)
+	f139F142Exec(t, leaf, `DROP TABLE idx_admin_audit_digest`)
+	f139F142Apply(t, leaf, 16, MigrationDirectionUp)
+	f139F142AssertDigestColumns(t, leaf, true)
+	f139F142AssertIndex(t, leaf, "idx_admin_audit_digest", "admin_audit_log", "row_digest")
+	f139F142AssertEvents(t, leaf, 16, []f139F142MigrationEvent{
+		{up.name, migrationChecksum(up.sql), false, true},
+		{up.name, migrationChecksum(up.sql), true, false},
+	})
+}
+
+func f139F142Migration016DownDependencyIsAtomicDirtyAndRecoverable(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f139F142PrepareLeaf(t, database, instance.dsn)
+	f139F142ApplyThrough(t, leaf, 16)
+	f139F142SeedAuditAfter16(t, leaf)
+	before := f139F142AuditSnapshot(t, leaf, true)
+	f139F142Exec(t, leaf, `CREATE VIEW f139_f142_digest_dependency AS SELECT id,previous_digest,row_digest FROM admin_audit_log`)
+
+	down := f139F142Embedded(t, 16, MigrationDirectionDown)
+	err := applyMigration(leaf.ctx, leaf.conn, down)
+	if err == nil || !strings.Contains(err.Error(), "depend") {
+		t.Fatalf("016 down dependency error = %v, want dependent-view failure", err)
+	}
+	f139F142AssertDigestColumns(t, leaf, true)
+	f139F142AssertIndex(t, leaf, "idx_admin_audit_digest", "admin_audit_log", "row_digest")
+	if got := f139F142AuditSnapshot(t, leaf, true); got != before {
+		t.Fatalf("failed transactional 016 down changed audit rows\ngot:  %s\nwant: %s", got, before)
+	}
+	f139F142AssertDirtyMetadata(t, leaf, down)
+	up := f139F142Embedded(t, 16, MigrationDirectionUp)
+	f139F142AssertEvents(t, leaf, 16, []f139F142MigrationEvent{
+		{up.name, migrationChecksum(up.sql), true, false},
+		{down.name, migrationChecksum(down.sql), false, true},
+	})
+	f139F142AssertRunRefusesDirty(t, leaf, 16)
+
+	f139F142ClearDirty(t, leaf, 16)
+	f139F142Exec(t, leaf, `DROP VIEW f139_f142_digest_dependency`)
+	f139F142Apply(t, leaf, 16, MigrationDirectionDown)
+	f139F142AssertDigestColumns(t, leaf, false)
+	f139F142AssertRelationAbsent(t, leaf, "idx_admin_audit_digest")
+	f139F142AssertEvents(t, leaf, 16, []f139F142MigrationEvent{
+		{up.name, migrationChecksum(up.sql), true, false},
+		{down.name, migrationChecksum(down.sql), false, true},
+		{down.name, migrationChecksum(down.sql), true, false},
+	})
+	f139F142DeleteSuccessfulDownVersion(t, leaf, down)
+	f139F142Apply(t, leaf, 16, MigrationDirectionUp)
+	f139F142AssertDigestColumns(t, leaf, true)
+}
+
+func f139F142Migration017UpCollisionIsAtomicDirtyAndRecoverable(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f139F142PrepareLeaf(t, database, instance.dsn)
+	f139F142ApplyThrough(t, leaf, 16)
+	f139F142SeedQueue(t, leaf)
+	before := f139F142QueueSnapshot(t, leaf)
+	f139F142Exec(t, leaf, `CREATE TABLE idx_queue_listing_status_requested_at(id integer)`)
+
+	up := f139F142Embedded(t, 17, MigrationDirectionUp)
+	err := applyMigration(leaf.ctx, leaf.conn, up)
+	if err == nil || !strings.Contains(err.Error(), "idx_queue_listing_status_requested_at") {
+		t.Fatalf("017 up second-index collision error = %v, want status index conflict", err)
+	}
+	f139F142AssertRelationAbsent(t, leaf, "idx_queue_listing_requested_at")
+	f139F142AssertRelationKind(t, leaf, "idx_queue_listing_status_requested_at", "r")
+	if got := f139F142QueueSnapshot(t, leaf); got != before {
+		t.Fatalf("failed transactional 017 up changed queue rows\ngot:  %s\nwant: %s", got, before)
+	}
+	f139F142AssertDirtyMetadata(t, leaf, up)
+	f139F142AssertEvents(t, leaf, 17, []f139F142MigrationEvent{{up.name, migrationChecksum(up.sql), false, true}})
+	f139F142AssertRunRefusesDirty(t, leaf, 17)
+
+	f139F142ClearDirty(t, leaf, 17)
+	f139F142Exec(t, leaf, `DROP TABLE idx_queue_listing_status_requested_at`)
+	f139F142Apply(t, leaf, 17, MigrationDirectionUp)
+	f139F142AssertQueueIndexes(t, leaf, true)
+	f139F142AssertEvents(t, leaf, 17, []f139F142MigrationEvent{
+		{up.name, migrationChecksum(up.sql), false, true},
+		{up.name, migrationChecksum(up.sql), true, false},
+	})
+}
+
+func f139F142Migration017DownSecondDropCollisionIsAtomicDirtyAndRecoverable(t *testing.T, database *sql.DB, instance migrationPostgresInstance) {
+	t.Helper()
+	leaf := f139F142PrepareLeaf(t, database, instance.dsn)
+	f139F142ApplyThrough(t, leaf, 17)
+	f139F142SeedQueue(t, leaf)
+	before := f139F142QueueSnapshot(t, leaf)
+	f139F142Exec(t, leaf, `DROP INDEX idx_queue_listing_requested_at`)
+	f139F142Exec(t, leaf, `CREATE TABLE idx_queue_listing_requested_at(id integer)`)
+
+	down := f139F142Embedded(t, 17, MigrationDirectionDown)
+	err := applyMigration(leaf.ctx, leaf.conn, down)
+	if err == nil || !strings.Contains(err.Error(), "idx_queue_listing_requested_at") {
+		t.Fatalf("017 down second-drop collision error = %v, want requested index conflict", err)
+	}
+	f139F142AssertIndex(t, leaf, "idx_queue_listing_status_requested_at", "refresh_queue", "status,requested_at DESC,id DESC")
+	f139F142AssertRelationKind(t, leaf, "idx_queue_listing_requested_at", "r")
+	if got := f139F142QueueSnapshot(t, leaf); got != before {
+		t.Fatalf("failed transactional 017 down changed queue rows\ngot:  %s\nwant: %s", got, before)
+	}
+	f139F142AssertDirtyMetadata(t, leaf, down)
+	up := f139F142Embedded(t, 17, MigrationDirectionUp)
+	f139F142AssertEvents(t, leaf, 17, []f139F142MigrationEvent{
+		{up.name, migrationChecksum(up.sql), true, false},
+		{down.name, migrationChecksum(down.sql), false, true},
+	})
+	f139F142AssertRunRefusesDirty(t, leaf, 17)
+
+	f139F142ClearDirty(t, leaf, 17)
+	f139F142Exec(t, leaf, `DROP TABLE idx_queue_listing_requested_at`)
+	f139F142Exec(t, leaf, `CREATE INDEX idx_queue_listing_requested_at ON refresh_queue(requested_at DESC,id DESC)`)
+	f139F142Apply(t, leaf, 17, MigrationDirectionDown)
+	f139F142AssertQueueIndexes(t, leaf, false)
+	f139F142AssertEvents(t, leaf, 17, []f139F142MigrationEvent{
+		{up.name, migrationChecksum(up.sql), true, false},
+		{down.name, migrationChecksum(down.sql), false, true},
+		{down.name, migrationChecksum(down.sql), true, false},
+	})
+	f139F142DeleteSuccessfulDownVersion(t, leaf, down)
+	f139F142Apply(t, leaf, 17, MigrationDirectionUp)
+	f139F142AssertQueueIndexes(t, leaf, true)
 }
 
 func f139F142PrepareLeaf(t *testing.T, database *sql.DB, dsn string) f139F142Leaf {
