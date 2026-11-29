@@ -165,69 +165,7 @@ func TestF075DuplicateTopLevelMembersAreRejectedAcrossCapabilities(t *testing.T)
 		for duplicate, body := range tt.body {
 			for _, capability := range []string{"buffered", "streaming"} {
 				t.Run(tt.feed+"/duplicate_"+duplicate+"/"+capability, func(t *testing.T) {
-					var store FeedImportStore
-					switch {
-					case tt.feed == "epss" && capability == "buffered":
-						store = &stubStore{epssEntries: []db.EPSSEntry{{CVEID: "CVE-2026-7000", Score: 0.7, Percentile: 0.9}}}
-					case tt.feed == "epss":
-						store = &f075AtomicEPSSStore{snapshot: []db.EPSSEntry{{CVEID: "CVE-2026-7000", Score: 0.7, Percentile: 0.9}}}
-					case capability == "buffered":
-						store = &stubStore{vulnCheckEntries: []db.VulnCheckEntry{{CVEID: "CVE-2026-7001", ExploitExists: true}}}
-					default:
-						store = &atomicFailingVulnCheckStore{committed: []db.VulnCheckEntry{{CVEID: "CVE-2026-7001", ExploitExists: true}}}
-					}
-
-					h := newTestFeedImportHandler(store)
-					req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/"+tt.feed+"/import", strings.NewReader(body))
-					req.SetPathValue("feed", tt.feed)
-					req.Header.Set("Content-Type", "application/json")
-					rr := httptest.NewRecorder()
-
-					h.HandleImport(rr, req)
-
-					if rr.Code != http.StatusBadRequest {
-						t.Fatalf("status = %d, want 400: %s", rr.Code, rr.Body.String())
-					}
-					var response errorJSON
-					if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
-						t.Fatalf("decode error response: %v", err)
-					}
-					if response.Error != "invalid JSON body: json body contains duplicate top-level field" {
-						t.Fatalf("error = %q, want controlled duplicate-field error", response.Error)
-					}
-
-					switch got := store.(type) {
-					case *stubStore:
-						if tt.feed == "epss" {
-							want := []db.EPSSEntry{{CVEID: "CVE-2026-7000", Score: 0.7, Percentile: 0.9}}
-							if !reflect.DeepEqual(got.epssEntries, want) || got.epssReplaceCalls != 0 {
-								t.Fatalf("buffered EPSS state = %+v calls=%d, want original state and no import", got.epssEntries, got.epssReplaceCalls)
-							}
-						} else {
-							want := []db.VulnCheckEntry{{CVEID: "CVE-2026-7001", ExploitExists: true}}
-							if !reflect.DeepEqual(got.vulnCheckEntries, want) {
-								t.Fatalf("buffered VulnCheck state = %+v, want original state", got.vulnCheckEntries)
-							}
-						}
-						if len(got.auditEntries) != 0 {
-							t.Fatalf("buffered audit entries = %d, want 0", len(got.auditEntries))
-						}
-						assertSingleRejectedFeedStatus(t, got.upsertedStatuses, tt.feed)
-					case *f075AtomicEPSSStore:
-						want := []db.EPSSEntry{{CVEID: "CVE-2026-7000", Score: 0.7, Percentile: 0.9}}
-						if !reflect.DeepEqual(got.snapshot, want) || !reflect.DeepEqual(got.batchSizes, []int{1}) || got.statusWrites != 0 || got.auditWrites != 0 {
-							t.Fatalf("streaming EPSS state = %+v batches=%v status=%d audit=%d, want original state, one staged batch, no commit", got.snapshot, got.batchSizes, got.statusWrites, got.auditWrites)
-						}
-						assertSingleRejectedFeedStatus(t, got.upsertedStatuses, tt.feed)
-					case *atomicFailingVulnCheckStore:
-						want := []db.VulnCheckEntry{{CVEID: "CVE-2026-7001", ExploitExists: true}}
-						if !reflect.DeepEqual(got.committed, want) || !reflect.DeepEqual(got.streamBatchSizes, []int{1}) || len(got.auditEntries) != 0 {
-							t.Fatalf("streaming VulnCheck state = %+v batches=%v audit=%d, want original state, one staged batch, no audit", got.committed, got.streamBatchSizes, len(got.auditEntries))
-						}
-						assertSingleRejectedFeedStatus(t, got.upsertedStatuses, tt.feed)
-					default:
-						t.Fatalf("unexpected test store type %T", store)
-					}
+					assertF075DuplicateTopLevelMemberRejected(t, tt.feed, body, capability)
 				})
 			}
 		}
@@ -399,43 +337,7 @@ func TestF075VulnCheckOmittedAndEmptyEntriesRemainAtomicNoOps(t *testing.T) {
 	for _, body := range []string{`{}`, `{"entries":[]}`} {
 		for _, capability := range []string{"buffered", "streaming"} {
 			t.Run(body+"/"+capability, func(t *testing.T) {
-				seed := []db.VulnCheckEntry{{CVEID: "CVE-2026-7003", ExploitExists: true}}
-				var store FeedImportStore
-				if capability == "buffered" {
-					store = &stubStore{vulnCheckEntries: append([]db.VulnCheckEntry(nil), seed...)}
-				} else {
-					store = &atomicFailingVulnCheckStore{committed: append([]db.VulnCheckEntry(nil), seed...)}
-				}
-
-				h := newTestFeedImportHandler(store)
-				resp, total, err := h.importVulnCheckRequest(context.Background(), "vulncheck", f075EPSSRequest(strings.NewReader(body)), func(int, int) db.AdminAuditEntry {
-					return db.AdminAuditEntry{Action: "feed_import"}
-				})
-				if err != nil {
-					t.Fatalf("empty import error = %v", err)
-				}
-				if resp == nil || resp.Imported != 0 || resp.EntriesTotal != 0 || total != 0 {
-					t.Fatalf("response/total = %+v/%d, want zero-entry success", resp, total)
-				}
-
-				switch got := store.(type) {
-				case *stubStore:
-					if !reflect.DeepEqual(got.vulnCheckEntries, seed) {
-						t.Fatalf("buffered import changed entries: %+v", got.vulnCheckEntries)
-					}
-					if len(got.upsertedStatuses) != 0 || len(got.auditEntries) != 1 {
-						t.Fatalf("buffered status/audit writes = %d/%d, want 0/1", len(got.upsertedStatuses), len(got.auditEntries))
-					}
-				case *atomicFailingVulnCheckStore:
-					if !reflect.DeepEqual(got.committed, seed) || len(got.streamBatchSizes) != 0 {
-						t.Fatalf("streaming import changed entries: committed=%+v batches=%v", got.committed, got.streamBatchSizes)
-					}
-					if len(got.upsertedStatuses) != 0 || len(got.auditEntries) != 1 {
-						t.Fatalf("streaming status/audit writes = %d/%d, want 0/1", len(got.upsertedStatuses), len(got.auditEntries))
-					}
-				default:
-					t.Fatalf("unexpected test store type %T", store)
-				}
+				assertF075EmptyVulnCheckNoOp(t, body, capability)
 			})
 		}
 	}
@@ -445,53 +347,7 @@ func TestF075VulnCheckNullShapesAreRejectedAtomically(t *testing.T) {
 	for _, body := range []string{`null`, `{"entries":null}`} {
 		for _, capability := range []string{"buffered", "streaming"} {
 			t.Run(body+"/"+capability, func(t *testing.T) {
-				seed := []db.VulnCheckEntry{{CVEID: "CVE-2026-7003", ExploitExists: true}}
-				var store FeedImportStore
-				if capability == "buffered" {
-					store = &stubStore{vulnCheckEntries: append([]db.VulnCheckEntry(nil), seed...)}
-				} else {
-					store = &atomicFailingVulnCheckStore{committed: append([]db.VulnCheckEntry(nil), seed...)}
-				}
-
-				h := newTestFeedImportHandler(store)
-				req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/vulncheck/import", strings.NewReader(body))
-				req.SetPathValue("feed", "vulncheck")
-				req.Header.Set("Content-Type", "application/json")
-				rr := httptest.NewRecorder()
-
-				h.HandleImport(rr, req)
-
-				if rr.Code != http.StatusBadRequest {
-					t.Fatalf("null import status = %d, want 400: %s", rr.Code, rr.Body.String())
-				}
-				var response errorJSON
-				if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
-					t.Fatalf("decode error response: %v", err)
-				}
-				if response.Error != "invalid JSON body: json body has invalid field type" {
-					t.Fatalf("error = %q, want controlled invalid-type error", response.Error)
-				}
-
-				switch got := store.(type) {
-				case *stubStore:
-					if !reflect.DeepEqual(got.vulnCheckEntries, seed) {
-						t.Fatalf("buffered null import changed entries: %+v", got.vulnCheckEntries)
-					}
-					if len(got.auditEntries) != 0 {
-						t.Fatalf("buffered audit entries = %d, want 0", len(got.auditEntries))
-					}
-					assertSingleRejectedFeedStatus(t, got.upsertedStatuses, "vulncheck")
-				case *atomicFailingVulnCheckStore:
-					if !reflect.DeepEqual(got.committed, seed) || len(got.streamBatchSizes) != 0 {
-						t.Fatalf("streaming null import changed entries: committed=%+v batches=%v", got.committed, got.streamBatchSizes)
-					}
-					if len(got.auditEntries) != 0 {
-						t.Fatalf("streaming audit entries = %d, want 0", len(got.auditEntries))
-					}
-					assertSingleRejectedFeedStatus(t, got.upsertedStatuses, "vulncheck")
-				default:
-					t.Fatalf("unexpected test store type %T", store)
-				}
+				assertF075NullVulnCheckRejected(t, body, capability)
 			})
 		}
 	}
@@ -1194,4 +1050,178 @@ func TestF077PopulatedFourDatasetResponsePreservesWireFields(t *testing.T) {
 	if !reflect.DeepEqual(actual, want) {
 		t.Fatalf("populated sync wire response mismatch\nactual: %s\nwant:   %s", actualJSON, wantJSON)
 	}
+}
+
+func assertF075EmptyVulnCheckNoOp(t *testing.T, body, capability string) {
+	t.Helper()
+	seed := []db.VulnCheckEntry{{CVEID: "CVE-2026-7003", ExploitExists: true}}
+	var store FeedImportStore
+	if capability == "buffered" {
+		store = &stubStore{vulnCheckEntries: append([]db.VulnCheckEntry(nil), seed...)}
+	} else {
+		store = &atomicFailingVulnCheckStore{committed: append([]db.VulnCheckEntry(nil), seed...)}
+	}
+
+	h := newTestFeedImportHandler(store)
+	resp, total, err := h.importVulnCheckRequest(context.Background(), "vulncheck", f075EPSSRequest(strings.NewReader(body)), func(int, int) db.AdminAuditEntry {
+		return db.AdminAuditEntry{Action: "feed_import"}
+	})
+	if err != nil {
+		t.Fatalf("empty import error = %v", err)
+	}
+	if resp == nil || resp.Imported != 0 || resp.EntriesTotal != 0 || total != 0 {
+		t.Fatalf("response/total = %+v/%d, want zero-entry success", resp, total)
+	}
+
+	assertF075EmptyVulnCheckStore(t, store, seed)
+}
+
+func assertF075NullVulnCheckRejected(t *testing.T, body, capability string) {
+	t.Helper()
+	seed := []db.VulnCheckEntry{{CVEID: "CVE-2026-7003", ExploitExists: true}}
+	var store FeedImportStore
+	if capability == "buffered" {
+		store = &stubStore{vulnCheckEntries: append([]db.VulnCheckEntry(nil), seed...)}
+	} else {
+		store = &atomicFailingVulnCheckStore{committed: append([]db.VulnCheckEntry(nil), seed...)}
+	}
+
+	h := newTestFeedImportHandler(store)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/vulncheck/import", strings.NewReader(body))
+	req.SetPathValue("feed", "vulncheck")
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+
+	h.HandleImport(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("null import status = %d, want 400: %s", rr.Code, rr.Body.String())
+	}
+	var response errorJSON
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode error response: %v", err)
+	}
+	if response.Error != "invalid JSON body: json body has invalid field type" {
+		t.Fatalf("error = %q, want controlled invalid-type error", response.Error)
+	}
+
+	switch got := store.(type) {
+	case *stubStore:
+		if !reflect.DeepEqual(got.vulnCheckEntries, seed) {
+			t.Fatalf("buffered null import changed entries: %+v", got.vulnCheckEntries)
+		}
+		if len(got.auditEntries) != 0 {
+			t.Fatalf("buffered audit entries = %d, want 0", len(got.auditEntries))
+		}
+		assertSingleRejectedFeedStatus(t, got.upsertedStatuses, "vulncheck")
+	case *atomicFailingVulnCheckStore:
+		if !reflect.DeepEqual(got.committed, seed) || len(got.streamBatchSizes) != 0 {
+			t.Fatalf("streaming null import changed entries: committed=%+v batches=%v", got.committed, got.streamBatchSizes)
+		}
+		if len(got.auditEntries) != 0 {
+			t.Fatalf("streaming audit entries = %d, want 0", len(got.auditEntries))
+		}
+		assertSingleRejectedFeedStatus(t, got.upsertedStatuses, "vulncheck")
+	default:
+		t.Fatalf("unexpected test store type %T", store)
+	}
+}
+
+func assertF075EmptyVulnCheckStore(t *testing.T, store FeedImportStore, seed []db.VulnCheckEntry) {
+	t.Helper()
+	switch got := store.(type) {
+	case *stubStore:
+		if !reflect.DeepEqual(got.vulnCheckEntries, seed) {
+			t.Fatalf("buffered import changed entries: %+v", got.vulnCheckEntries)
+		}
+		if len(got.upsertedStatuses) != 0 || len(got.auditEntries) != 1 {
+			t.Fatalf("buffered status/audit writes = %d/%d, want 0/1", len(got.upsertedStatuses), len(got.auditEntries))
+		}
+	case *atomicFailingVulnCheckStore:
+		if !reflect.DeepEqual(got.committed, seed) || len(got.streamBatchSizes) != 0 {
+			t.Fatalf("streaming import changed entries: committed=%+v batches=%v", got.committed, got.streamBatchSizes)
+		}
+		if len(got.upsertedStatuses) != 0 || len(got.auditEntries) != 1 {
+			t.Fatalf("streaming status/audit writes = %d/%d, want 0/1", len(got.upsertedStatuses), len(got.auditEntries))
+		}
+	default:
+		t.Fatalf("unexpected test store type %T", store)
+	}
+}
+
+func assertF075DuplicateTopLevelMemberRejected(t *testing.T, feed, body, capability string) {
+	t.Helper()
+	var store FeedImportStore
+	switch {
+	case feed == "epss" && capability == "buffered":
+		store = &stubStore{epssEntries: []db.EPSSEntry{{CVEID: "CVE-2026-7000", Score: 0.7, Percentile: 0.9}}}
+	case feed == "epss":
+		store = &f075AtomicEPSSStore{snapshot: []db.EPSSEntry{{CVEID: "CVE-2026-7000", Score: 0.7, Percentile: 0.9}}}
+	case capability == "buffered":
+		store = &stubStore{vulnCheckEntries: []db.VulnCheckEntry{{CVEID: "CVE-2026-7001", ExploitExists: true}}}
+	default:
+		store = &atomicFailingVulnCheckStore{committed: []db.VulnCheckEntry{{CVEID: "CVE-2026-7001", ExploitExists: true}}}
+	}
+
+	h := newTestFeedImportHandler(store)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/"+feed+"/import", strings.NewReader(body))
+	req.SetPathValue("feed", feed)
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+
+	h.HandleImport(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", rr.Code, rr.Body.String())
+	}
+	var response errorJSON
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode error response: %v", err)
+	}
+	if response.Error != "invalid JSON body: json body contains duplicate top-level field" {
+		t.Fatalf("error = %q, want controlled duplicate-field error", response.Error)
+	}
+
+	assertF075DuplicateTopLevelStoreUnchanged(t, store, feed)
+}
+
+func assertF075DuplicateTopLevelStoreUnchanged(t *testing.T, store FeedImportStore, feed string) {
+	t.Helper()
+	switch got := store.(type) {
+	case *stubStore:
+		assertF075DuplicateBufferedStoreUnchanged(t, got, feed)
+	case *f075AtomicEPSSStore:
+		want := []db.EPSSEntry{{CVEID: "CVE-2026-7000", Score: 0.7, Percentile: 0.9}}
+		if !reflect.DeepEqual(got.snapshot, want) || !reflect.DeepEqual(got.batchSizes, []int{1}) || got.statusWrites != 0 || got.auditWrites != 0 {
+			t.Fatalf("streaming EPSS state = %+v batches=%v status=%d audit=%d, want original state, one staged batch, no commit", got.snapshot, got.batchSizes, got.statusWrites, got.auditWrites)
+		}
+		assertSingleRejectedFeedStatus(t, got.upsertedStatuses, feed)
+	case *atomicFailingVulnCheckStore:
+		want := []db.VulnCheckEntry{{CVEID: "CVE-2026-7001", ExploitExists: true}}
+		if !reflect.DeepEqual(got.committed, want) || !reflect.DeepEqual(got.streamBatchSizes, []int{1}) || len(got.auditEntries) != 0 {
+			t.Fatalf("streaming VulnCheck state = %+v batches=%v audit=%d, want original state, one staged batch, no audit", got.committed, got.streamBatchSizes, len(got.auditEntries))
+		}
+		assertSingleRejectedFeedStatus(t, got.upsertedStatuses, feed)
+	default:
+		t.Fatalf("unexpected test store type %T", store)
+	}
+}
+
+func assertF075DuplicateBufferedStoreUnchanged(t *testing.T, got *stubStore, feed string) {
+	t.Helper()
+	if feed == "epss" {
+		want := []db.EPSSEntry{{CVEID: "CVE-2026-7000", Score: 0.7, Percentile: 0.9}}
+		if !reflect.DeepEqual(got.epssEntries, want) || got.epssReplaceCalls != 0 {
+			t.Fatalf("buffered EPSS state = %+v calls=%d, want original state and no import", got.epssEntries, got.epssReplaceCalls)
+		}
+	} else {
+		want := []db.VulnCheckEntry{{CVEID: "CVE-2026-7001", ExploitExists: true}}
+		if !reflect.DeepEqual(got.vulnCheckEntries, want) {
+			t.Fatalf("buffered VulnCheck state = %+v, want original state", got.vulnCheckEntries)
+		}
+	}
+	if len(got.auditEntries) != 0 {
+		t.Fatalf("buffered audit entries = %d, want 0", len(got.auditEntries))
+	}
+	assertSingleRejectedFeedStatus(t, got.upsertedStatuses, feed)
 }
