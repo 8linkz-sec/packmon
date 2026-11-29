@@ -329,17 +329,7 @@ func (h *AdminHandler) processLogin(w http.ResponseWriter, r *http.Request) {
 
 	// Check rate limit before doing any work.
 	if h.isLockedOut(ip) {
-		telemetry.Default().IncAuthLoginFailures()
-		if claim, ok := h.claimLockoutAudit(ip); ok {
-			h.logger.Warn("login attempt from locked out principal", h.adminLogAttrs(r, "client_ip", ip)...)
-			if !h.requireAudit(w, r, "login_lockout", map[string]string{
-				"reason": "too many failed attempts",
-			}) {
-				h.releaseLockoutAudit(claim)
-				return
-			}
-		}
-		h.showLoginForm(w, r, "Too many failed login attempts. Please try again later.")
+		h.handleLockedOutLogin(w, r, ip)
 		return
 	}
 
@@ -407,7 +397,24 @@ func (h *AdminHandler) processLogin(w http.ResponseWriter, r *http.Request) {
 		h.showLoginForm(w, r, "Invalid username or password.")
 		return
 	}
+	h.completeSuccessfulLogin(w, r, adminAuth, ip, nextPath)
+}
 
+func (h *AdminHandler) handleLockedOutLogin(w http.ResponseWriter, r *http.Request, ip string) {
+	telemetry.Default().IncAuthLoginFailures()
+	if claim, ok := h.claimLockoutAudit(ip); ok {
+		h.logger.Warn("login attempt from locked out principal", h.adminLogAttrs(r, "client_ip", ip)...)
+		if !h.requireAudit(w, r, "login_lockout", map[string]string{
+			"reason": "too many failed attempts",
+		}) {
+			h.releaseLockoutAudit(claim)
+			return
+		}
+	}
+	h.showLoginForm(w, r, "Too many failed login attempts. Please try again later.")
+}
+
+func (h *AdminHandler) completeSuccessfulLogin(w http.ResponseWriter, r *http.Request, adminAuth *db.AdminAuth, ip, nextPath string) {
 	// Create the authenticated session before recording login success. The
 	// cookie remains buffered in the response headers until the handler writes
 	// its response, so an audit failure can revoke the exact new session and

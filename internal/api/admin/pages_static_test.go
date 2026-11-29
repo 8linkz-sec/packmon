@@ -152,18 +152,7 @@ func TestAdminSettingsHandlersUseMessageCatalogForFlashText(t *testing.T) {
 		wants := wants
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
-
-			//nolint:gosec // G304: path built by the test itself, not from request data.
-			src, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read %s: %v", path, err)
-			}
-			text := string(src)
-			for _, want := range wants {
-				if !strings.Contains(text, want) {
-					t.Fatalf("%s missing settings message catalog marker %q", path, want)
-				}
-			}
+			assertAdminCatalogMarkers(t, path, wants, true, "settings")
 		})
 	}
 	for path, forbidden := range map[string][]string{
@@ -191,18 +180,7 @@ func TestAdminSettingsHandlersUseMessageCatalogForFlashText(t *testing.T) {
 		forbidden := forbidden
 		t.Run(path+"_forbidden_literals", func(t *testing.T) {
 			t.Parallel()
-
-			//nolint:gosec // G304: path built by the test itself, not from request data.
-			src, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read %s: %v", path, err)
-			}
-			text := string(src)
-			for _, blocked := range forbidden {
-				if strings.Contains(text, blocked) {
-					t.Fatalf("%s still hardcodes settings handler text %q", path, blocked)
-				}
-			}
+			assertAdminCatalogMarkers(t, path, forbidden, false, "settings")
 		})
 	}
 }
@@ -258,18 +236,7 @@ func TestAdminFeedHandlersUseMessageCatalogForFlashText(t *testing.T) {
 		wants := wants
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
-
-			//nolint:gosec // G304: path built by the test itself, not from request data.
-			src, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read %s: %v", path, err)
-			}
-			text := string(src)
-			for _, want := range wants {
-				if !strings.Contains(text, want) {
-					t.Fatalf("%s missing feed message catalog marker %q", path, want)
-				}
-			}
+			assertAdminCatalogMarkers(t, path, wants, true, "feed")
 		})
 	}
 	for path, forbidden := range map[string][]string{
@@ -305,19 +272,26 @@ func TestAdminFeedHandlersUseMessageCatalogForFlashText(t *testing.T) {
 		forbidden := forbidden
 		t.Run(path+"_forbidden_literals", func(t *testing.T) {
 			t.Parallel()
-
-			//nolint:gosec // G304: path built by the test itself, not from request data.
-			src, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read %s: %v", path, err)
-			}
-			text := string(src)
-			for _, blocked := range forbidden {
-				if strings.Contains(text, blocked) {
-					t.Fatalf("%s still hardcodes feed handler text %q", path, blocked)
-				}
-			}
+			assertAdminCatalogMarkers(t, path, forbidden, false, "feed")
 		})
+	}
+}
+
+func assertAdminCatalogMarkers(t *testing.T, path string, markers []string, wantPresent bool, area string) {
+	t.Helper()
+	//nolint:gosec // G304: path built by the test itself, not from request data.
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	text := string(src)
+	for _, marker := range markers {
+		if wantPresent && !strings.Contains(text, marker) {
+			t.Fatalf("%s missing %s message catalog marker %q", path, area, marker)
+		}
+		if !wantPresent && strings.Contains(text, marker) {
+			t.Fatalf("%s still hardcodes %s handler text %q", path, area, marker)
+		}
 	}
 }
 
@@ -587,6 +561,11 @@ func TestAdminQueueMutationsRequireAuditedStoreBoundary(t *testing.T) {
 		}
 	}
 
+	assertQueueHandlersUseAuditedStoreBoundary(t)
+}
+
+func assertQueueHandlersUseAuditedStoreBoundary(t *testing.T) {
+	t.Helper()
 	funcs := parseAdminFunctions(t, "queue_pages.go")
 	for _, fnName := range []string{
 		"HandleQueuePurge",
@@ -847,24 +826,28 @@ func parseAdminInterfaces(t *testing.T, paths ...string) map[string]*ast.Interfa
 		if err != nil {
 			t.Fatalf("parse %s: %v", path, err)
 		}
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.TYPE {
+		collectAdminInterfaces(interfaces, file)
+	}
+	return interfaces
+}
+
+func collectAdminInterfaces(interfaces map[string]*ast.InterfaceType, file *ast.File) {
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			typeSpec, ok := spec.(*ast.TypeSpec)
+			if !ok {
 				continue
 			}
-			for _, spec := range gen.Specs {
-				typeSpec, ok := spec.(*ast.TypeSpec)
-				if !ok {
-					continue
-				}
-				iface, ok := typeSpec.Type.(*ast.InterfaceType)
-				if ok {
-					interfaces[typeSpec.Name.Name] = iface
-				}
+			iface, ok := typeSpec.Type.(*ast.InterfaceType)
+			if ok {
+				interfaces[typeSpec.Name.Name] = iface
 			}
 		}
 	}
-	return interfaces
 }
 
 func adminLoggerCallsByMessage(t *testing.T, path string) map[string][]*ast.CallExpr {

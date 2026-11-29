@@ -1224,6 +1224,19 @@ type streamImportEntriesOptions struct {
 	rejectNullContainers bool
 }
 
+type streamImportObjectConfig[Raw, Normalized any] struct {
+	options   streamImportEntriesOptions
+	batchSize int
+	normalize func([]Raw, int) ([]Normalized, error)
+	emit      func([]Normalized) error
+}
+
+type streamImportObjectState struct {
+	statusInput  *feedSyncStatusInput
+	entriesTotal int
+	seenFields   map[string]struct{}
+}
+
 func streamImportEntriesObject[Raw, Normalized any](r *http.Request, bodyName string, options streamImportEntriesOptions, batchSize int, normalize func([]Raw, int) ([]Normalized, error), emit func([]Normalized) error) (*feedSyncStatusInput, int, error) {
 	if batchSize <= 0 {
 		return nil, 0, errors.New("feed import stream batch size is not configured")
@@ -1251,59 +1264,64 @@ func streamImportEntriesObject[Raw, Normalized any](r *http.Request, bodyName st
 		return nil, 0, feedImportControlledDecodeError(bodyName, feedImportInvalidFieldTypeMessage)
 	}
 
-	var statusInput *feedSyncStatusInput
-	entriesTotal := 0
-	seenFields := make(map[string]struct{}, 2)
+	return streamImportObjectFields(dec, bodyName, streamImportObjectConfig[Raw, Normalized]{options, batchSize, normalize, emit})
+}
+
+func streamImportObjectFields[Raw, Normalized any](dec *json.Decoder, bodyName string, cfg streamImportObjectConfig[Raw, Normalized]) (*feedSyncStatusInput, int, error) {
+	state := streamImportObjectState{seenFields: make(map[string]struct{}, 2)}
 	for dec.More() {
 		keyToken, err := dec.Token()
 		if err != nil {
-			return nil, entriesTotal, feedImportJSONDecodeError(bodyName, err)
+			return nil, state.entriesTotal, feedImportJSONDecodeError(bodyName, err)
 		}
 		key, ok := keyToken.(string)
 		if !ok {
-			return nil, entriesTotal, feedImportControlledDecodeError(bodyName, feedImportMalformedJSONMessage)
+			return nil, state.entriesTotal, feedImportControlledDecodeError(bodyName, feedImportMalformedJSONMessage)
 		}
-		switch key {
-		case "entries":
-			if _, seen := seenFields[key]; seen {
-				return statusInput, entriesTotal, feedImportControlledDecodeError(bodyName, "json body contains duplicate top-level field")
-			}
-			seenFields[key] = struct{}{}
-			count, err := streamImportEntriesArray(dec, bodyName, options, entriesTotal, batchSize, normalize, emit)
-			entriesTotal += count
-			if err != nil {
-				return statusInput, entriesTotal, err
-			}
-		case "status":
-			if _, seen := seenFields[key]; seen {
-				return statusInput, entriesTotal, feedImportControlledDecodeError(bodyName, "json body contains duplicate top-level field")
-			}
-			seenFields[key] = struct{}{}
-			var input *feedSyncStatusInput
-			if err := dec.Decode(&input); err != nil {
-				return nil, entriesTotal, feedImportJSONDecodeError(bodyName, err)
-			}
-			if err := validateImportStatusInput(input); err != nil {
-				return nil, entriesTotal, err
-			}
-			statusInput = input
-		default:
-			return nil, entriesTotal, feedImportControlledDecodeError(bodyName, "json body contains unknown field")
+		statusInput, err := processStreamImportObjectField(dec, bodyName, key, cfg, &state)
+		if err != nil {
+			return statusInput, state.entriesTotal, err
 		}
 	}
 
 	closeToken, err := dec.Token()
 	if err != nil {
-		return nil, entriesTotal, feedImportJSONDecodeError(bodyName, err)
+		return nil, state.entriesTotal, feedImportJSONDecodeError(bodyName, err)
 	}
 	closeDelim, ok := closeToken.(json.Delim)
 	if !ok || closeDelim != '}' {
-		return nil, entriesTotal, feedImportControlledDecodeError(bodyName, feedImportMalformedJSONMessage)
+		return nil, state.entriesTotal, feedImportControlledDecodeError(bodyName, feedImportMalformedJSONMessage)
 	}
 	if err := requireNoTrailingImportJSON(dec, bodyName); err != nil {
-		return nil, entriesTotal, err
+		return nil, state.entriesTotal, err
 	}
-	return statusInput, entriesTotal, nil
+	return state.statusInput, state.entriesTotal, nil
+}
+
+func processStreamImportObjectField[Raw, Normalized any](dec *json.Decoder, bodyName, key string, cfg streamImportObjectConfig[Raw, Normalized], state *streamImportObjectState) (*feedSyncStatusInput, error) {
+	switch key {
+	case "entries", "status":
+		if _, seen := state.seenFields[key]; seen {
+			return state.statusInput, feedImportControlledDecodeError(bodyName, "json body contains duplicate top-level field")
+		}
+		state.seenFields[key] = struct{}{}
+	default:
+		return nil, feedImportControlledDecodeError(bodyName, "json body contains unknown field")
+	}
+	if key == "entries" {
+		count, err := streamImportEntriesArray(dec, bodyName, cfg.options, state.entriesTotal, cfg.batchSize, cfg.normalize, cfg.emit)
+		state.entriesTotal += count
+		return state.statusInput, err
+	}
+	var input *feedSyncStatusInput
+	if err := dec.Decode(&input); err != nil {
+		return nil, feedImportJSONDecodeError(bodyName, err)
+	}
+	if err := validateImportStatusInput(input); err != nil {
+		return nil, err
+	}
+	state.statusInput = input
+	return input, nil
 }
 
 func streamImportEntriesArray[Raw, Normalized any](dec *json.Decoder, bodyName string, options streamImportEntriesOptions, offset, batchSize int, normalize func([]Raw, int) ([]Normalized, error), emit func([]Normalized) error) (int, error) {
