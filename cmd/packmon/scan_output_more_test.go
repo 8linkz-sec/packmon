@@ -405,64 +405,11 @@ func TestRunSingleScanRemotePostsPackagesAndSendsWebhook(t *testing.T) {
 	}
 
 	checkRequests := make(chan domain.ScanRequest, 1)
-	checkServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/check" {
-			http.NotFound(w, r)
-			return
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer remote-key" {
-			http.Error(w, "bad auth", http.StatusUnauthorized)
-			return
-		}
-		var req domain.ScanRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		checkRequests <- req
-		if err := writeJSONResponseForTest(w, domain.ScanResult{
-			ScanID:          "remote-scan",
-			Mode:            "remote",
-			ScannedAt:       time.Now().UTC(),
-			PackagesScanned: len(req.Packages),
-			FindingsCount:   1,
-			Summary: domain.ScanSummary{
-				BySeverity: map[string]int{"HIGH": 1},
-				ByType:     map[string]int{"vulnerability": 1},
-				BySource:   map[string]int{"osv": 1},
-			},
-			Findings: []domain.Finding{{
-				Name:       "prod",
-				Version:    "1.0.0",
-				Ecosystem:  domain.EcosystemNPM,
-				Type:       domain.FindingTypeVulnerability,
-				Severity:   domain.SeverityHigh,
-				AdvisoryID: "GHSA-remote",
-				Title:      "remote finding",
-				Source:     "osv",
-			}},
-			FeedStatus:   "healthy",
-			FeedVersions: map[string]string{"osv": time.Now().UTC().Format(time.RFC3339)},
-		}); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-		}
-	}))
+	checkServer := newRemoteScanCheckServer(checkRequests)
 	defer checkServer.Close()
 
 	webhookRequests := make(chan domain.WebhookEnvelope, 1)
-	webhookServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("X-Packmon-Signature"); !strings.HasPrefix(got, "sha256=") {
-			http.Error(w, "missing signature", http.StatusBadRequest)
-			return
-		}
-		var envelope domain.WebhookEnvelope
-		if err := json.NewDecoder(r.Body).Decode(&envelope); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		webhookRequests <- envelope
-		w.WriteHeader(http.StatusAccepted)
-	}))
+	webhookServer := newRemoteScanWebhookServer(webhookRequests)
 	defer webhookServer.Close()
 
 	output := captureStdout(t, func() {
@@ -491,6 +438,14 @@ func TestRunSingleScanRemotePostsPackagesAndSendsWebhook(t *testing.T) {
 		t.Fatalf("remote scan table output missing finding:\n%s", output)
 	}
 
+	assertRemoteScanRequests(t, checkRequests, webhookRequests)
+	if gitMetadataCalls != 1 {
+		t.Fatalf("git metadata calls = %d, want one shared probe for scanner, history, and webhook", gitMetadataCalls)
+	}
+}
+
+func assertRemoteScanRequests(t *testing.T, checkRequests <-chan domain.ScanRequest, webhookRequests <-chan domain.WebhookEnvelope) {
+	t.Helper()
 	select {
 	case req := <-checkRequests:
 		if len(req.Packages) != 2 {
@@ -514,9 +469,67 @@ func TestRunSingleScanRemotePostsPackagesAndSendsWebhook(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("webhook request was not received")
 	}
-	if gitMetadataCalls != 1 {
-		t.Fatalf("git metadata calls = %d, want one shared probe for scanner, history, and webhook", gitMetadataCalls)
-	}
+}
+
+func newRemoteScanCheckServer(requests chan<- domain.ScanRequest) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/check" {
+			http.NotFound(w, r)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer remote-key" {
+			http.Error(w, "bad auth", http.StatusUnauthorized)
+			return
+		}
+		var req domain.ScanRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		requests <- req
+		if err := writeJSONResponseForTest(w, domain.ScanResult{
+			ScanID:          "remote-scan",
+			Mode:            "remote",
+			ScannedAt:       time.Now().UTC(),
+			PackagesScanned: len(req.Packages),
+			FindingsCount:   1,
+			Summary: domain.ScanSummary{
+				BySeverity: map[string]int{"HIGH": 1},
+				ByType:     map[string]int{"vulnerability": 1},
+				BySource:   map[string]int{"osv": 1},
+			},
+			Findings: []domain.Finding{{
+				Name:       "prod",
+				Version:    "1.0.0",
+				Ecosystem:  domain.EcosystemNPM,
+				Type:       domain.FindingTypeVulnerability,
+				Severity:   domain.SeverityHigh,
+				AdvisoryID: "GHSA-remote",
+				Title:      "remote finding",
+				Source:     "osv",
+			}},
+			FeedStatus:   "healthy",
+			FeedVersions: map[string]string{"osv": time.Now().UTC().Format(time.RFC3339)},
+		}); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+	}))
+}
+
+func newRemoteScanWebhookServer(requests chan<- domain.WebhookEnvelope) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("X-Packmon-Signature"); !strings.HasPrefix(got, "sha256=") {
+			http.Error(w, "missing signature", http.StatusBadRequest)
+			return
+		}
+		var envelope domain.WebhookEnvelope
+		if err := json.NewDecoder(r.Body).Decode(&envelope); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		requests <- envelope
+		w.WriteHeader(http.StatusAccepted)
+	}))
 }
 
 func TestRunSingleScanQuietSuppressesRoutineWebhookLogs(t *testing.T) {

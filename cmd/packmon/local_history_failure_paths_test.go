@@ -87,81 +87,91 @@ func TestScanRepoMetadataFallsBackToLocalAtFilesystemRoot(t *testing.T) {
 	}
 }
 
+type partialGitMetadataCase struct {
+	name       string
+	failProbe  string
+	wantBranch string
+	wantCommit string
+}
+
 func TestScanRepoMetadataPreservesAvailablePartialGitMetadata(t *testing.T) {
-	t.Run("detached HEAD preserves exact commit", func(t *testing.T) {
-		if _, err := exec.LookPath("git"); err != nil {
-			t.Skip("git not available")
-		}
+	t.Run("detached HEAD preserves exact commit", assertDetachedScanRepoMetadata)
 
-		repoDir := filepath.Join(t.TempDir(), "detached-repo")
-		if err := os.MkdirAll(repoDir, 0o750); err != nil {
-			t.Fatalf("create repository: %v", err)
-		}
-		runLocalHistoryGit(t, repoDir, "init")
-		runLocalHistoryGit(t, repoDir, "commit", "--allow-empty", "-m", "initial")
-		wantCommit := localHistoryGitOutput(t, repoDir, "rev-parse", "HEAD")
-		runLocalHistoryGit(t, repoDir, "checkout", "--detach", "HEAD")
-
-		repoName, branch, commit := scanRepoMetadata(repoDir)
-		if repoName != "detached-repo" || branch != "" || commit != wantCommit {
-			t.Fatalf("scanRepoMetadata(detached) = %q, %q, %q; want detached-repo, empty branch, %q", repoName, branch, commit, wantCommit)
-		}
-	})
-
-	for _, test := range []struct {
-		name       string
-		failProbe  string
-		wantBranch string
-		wantCommit string
-	}{
+	for _, test := range []partialGitMetadataCase{
 		{name: "branch failure preserves commit", failProbe: "branch", wantCommit: "0123456789abcdef0123456789abcdef01234567"},
 		{name: "commit failure preserves branch", failProbe: "commit", wantBranch: "main"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			scanDir := filepath.Join(t.TempDir(), "scan")
-			gitRoot := filepath.Join(t.TempDir(), "repository")
-			if err := os.MkdirAll(scanDir, 0o750); err != nil {
-				t.Fatalf("create scan directory: %v", err)
-			}
-
-			original := gitCommandOutput
-			t.Cleanup(func() { gitCommandOutput = original })
-			probeErr := errors.New("probe failed")
-			var calls [][]string
-			gitCommandOutput = func(_ context.Context, args ...string) ([]byte, error) {
-				calls = append(calls, append([]string(nil), args...))
-				switch len(calls) {
-				case 1:
-					return []byte(gitRoot + "\n"), nil
-				case 2:
-					if test.failProbe == "branch" {
-						return nil, probeErr
-					}
-					return []byte("main\n"), nil
-				case 3:
-					if test.failProbe == "commit" {
-						return nil, probeErr
-					}
-					return []byte(test.wantCommit + "\n"), nil
-				default:
-					t.Fatalf("unexpected git call %d: %v", len(calls), args)
-					return nil, nil
-				}
-			}
-
-			repoName, branch, commit := scanRepoMetadata(scanDir)
-			if repoName != "repository" || branch != test.wantBranch || commit != test.wantCommit {
-				t.Fatalf("scanRepoMetadata(partial) = %q, %q, %q; want repository, %q, %q", repoName, branch, commit, test.wantBranch, test.wantCommit)
-			}
-			wantCalls := [][]string{
-				{"-C", scanDir, "rev-parse", "--show-toplevel"},
-				{"-C", gitRoot, "branch", "--show-current"},
-				{"-C", gitRoot, "rev-parse", "HEAD"},
-			}
-			if !reflect.DeepEqual(calls, wantCalls) {
-				t.Fatalf("git calls = %#v, want %#v", calls, wantCalls)
-			}
+			assertPartialGitMetadata(t, test)
 		})
+	}
+}
+
+func assertDetachedScanRepoMetadata(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	repoDir := filepath.Join(t.TempDir(), "detached-repo")
+	if err := os.MkdirAll(repoDir, 0o750); err != nil {
+		t.Fatalf("create repository: %v", err)
+	}
+	runLocalHistoryGit(t, repoDir, "init")
+	runLocalHistoryGit(t, repoDir, "commit", "--allow-empty", "-m", "initial")
+	wantCommit := localHistoryGitOutput(t, repoDir, "rev-parse", "HEAD")
+	runLocalHistoryGit(t, repoDir, "checkout", "--detach", "HEAD")
+
+	repoName, branch, commit := scanRepoMetadata(repoDir)
+	if repoName != "detached-repo" || branch != "" || commit != wantCommit {
+		t.Fatalf("scanRepoMetadata(detached) = %q, %q, %q; want detached-repo, empty branch, %q", repoName, branch, commit, wantCommit)
+	}
+}
+
+func assertPartialGitMetadata(t *testing.T, test partialGitMetadataCase) {
+	t.Helper()
+	scanDir := filepath.Join(t.TempDir(), "scan")
+	gitRoot := filepath.Join(t.TempDir(), "repository")
+	if err := os.MkdirAll(scanDir, 0o750); err != nil {
+		t.Fatalf("create scan directory: %v", err)
+	}
+
+	original := gitCommandOutput
+	t.Cleanup(func() { gitCommandOutput = original })
+	probeErr := errors.New("probe failed")
+	var calls [][]string
+	gitCommandOutput = func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, append([]string(nil), args...))
+		switch len(calls) {
+		case 1:
+			return []byte(gitRoot + "\n"), nil
+		case 2:
+			if test.failProbe == "branch" {
+				return nil, probeErr
+			}
+			return []byte("main\n"), nil
+		case 3:
+			if test.failProbe == "commit" {
+				return nil, probeErr
+			}
+			return []byte(test.wantCommit + "\n"), nil
+		default:
+			t.Fatalf("unexpected git call %d: %v", len(calls), args)
+			return nil, nil
+		}
+	}
+
+	repoName, branch, commit := scanRepoMetadata(scanDir)
+	if repoName != "repository" || branch != test.wantBranch || commit != test.wantCommit {
+		t.Fatalf("scanRepoMetadata(partial) = %q, %q, %q; want repository, %q, %q", repoName, branch, commit, test.wantBranch, test.wantCommit)
+	}
+	wantCalls := [][]string{
+		{"-C", scanDir, "rev-parse", "--show-toplevel"},
+		{"-C", gitRoot, "branch", "--show-current"},
+		{"-C", gitRoot, "rev-parse", "HEAD"},
+	}
+	if !reflect.DeepEqual(calls, wantCalls) {
+		t.Fatalf("git calls = %#v, want %#v", calls, wantCalls)
 	}
 }
 

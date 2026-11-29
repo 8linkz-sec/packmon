@@ -31,6 +31,16 @@ type cliHTMLReportLayoutMeasurement struct {
 	TableScrollWidth float64 `json:"tableScrollWidth"`
 }
 
+type cliHTMLLayoutCase struct {
+	name             string
+	path             string
+	wantHeadingWrap  bool
+	wantMetaWrap     bool
+	wantMobile       bool
+	wantTableVisible bool
+	wantTableScroll  bool
+}
+
 func TestGeneratedHTMLReportsReflowAtNarrowViewportWithEnlargedText(t *testing.T) {
 	browser := findRequiredCLIHTMLReportBrowser(t)
 
@@ -68,15 +78,7 @@ func TestGeneratedHTMLReportsReflowAtNarrowViewportWithEnlargedText(t *testing.T
 		t.Fatalf("write outdated report: %v", err)
 	}
 
-	tests := []struct {
-		name             string
-		path             string
-		wantHeadingWrap  bool
-		wantMetaWrap     bool
-		wantMobile       bool
-		wantTableVisible bool
-		wantTableScroll  bool
-	}{
+	tests := []cliHTMLLayoutCase{
 		{
 			name:             "list-all keeps its wide table in an internal scroll region",
 			path:             listAllPath,
@@ -95,35 +97,40 @@ func TestGeneratedHTMLReportsReflowAtNarrowViewportWithEnlargedText(t *testing.T
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			measurement := measureCLIHTMLReportLayout(t, browser, tt.path)
-			if measurement.ViewportWidth > 360 || measurement.ViewportWidth < 320 {
-				t.Fatalf("viewport width = %.1f, want narrow browser viewport near 360px", measurement.ViewportWidth)
-			}
-			if measurement.DocumentWidth > measurement.ViewportWidth+1 {
-				t.Fatalf("document width %.1f exceeds viewport width %.1f", measurement.DocumentWidth, measurement.ViewportWidth)
-			}
-			if measurement.WrapperLeft < -1 || measurement.WrapperRight > measurement.ViewportWidth+1 {
-				t.Fatalf("wrapper bounds = [%.1f, %.1f], viewport width %.1f", measurement.WrapperLeft, measurement.WrapperRight, measurement.ViewportWidth)
-			}
-			if measurement.HeadingBottom > measurement.MetaTop+1 {
-				t.Fatalf("heading bottom %.1f overlaps metadata top %.1f", measurement.HeadingBottom, measurement.MetaTop)
-			}
-			if tt.wantHeadingWrap && measurement.HeadingLines < 2 {
-				t.Fatalf("heading lines = %.1f, want actual multi-line wrapping", measurement.HeadingLines)
-			}
-			if tt.wantMetaWrap && measurement.MetaLines < 2 {
-				t.Fatalf("metadata lines = %.1f, want actual multi-line wrapping", measurement.MetaLines)
-			}
-			if got := measurement.MobileDisplay != "none"; got != tt.wantMobile {
-				t.Fatalf("mobile-list visible = %t (display %q), want %t", got, measurement.MobileDisplay, tt.wantMobile)
-			}
-			if got := measurement.TableDisplay != "none"; got != tt.wantTableVisible {
-				t.Fatalf("table-scroll visible = %t (display %q), want %t", got, measurement.TableDisplay, tt.wantTableVisible)
-			}
-			if tt.wantTableScroll && measurement.TableScrollWidth <= measurement.TableClientWidth+1 {
-				t.Fatalf("table scroll width %.1f, client width %.1f; want internal horizontal scrolling", measurement.TableScrollWidth, measurement.TableClientWidth)
-			}
+			assertCLIHTMLReportLayout(t, browser, tt)
 		})
+	}
+}
+
+func assertCLIHTMLReportLayout(t *testing.T, browser string, tt cliHTMLLayoutCase) {
+	t.Helper()
+	measurement := measureCLIHTMLReportLayout(t, browser, tt.path)
+	if measurement.ViewportWidth > 360 || measurement.ViewportWidth < 320 {
+		t.Fatalf("viewport width = %.1f, want narrow browser viewport near 360px", measurement.ViewportWidth)
+	}
+	if measurement.DocumentWidth > measurement.ViewportWidth+1 {
+		t.Fatalf("document width %.1f exceeds viewport width %.1f", measurement.DocumentWidth, measurement.ViewportWidth)
+	}
+	if measurement.WrapperLeft < -1 || measurement.WrapperRight > measurement.ViewportWidth+1 {
+		t.Fatalf("wrapper bounds = [%.1f, %.1f], viewport width %.1f", measurement.WrapperLeft, measurement.WrapperRight, measurement.ViewportWidth)
+	}
+	if measurement.HeadingBottom > measurement.MetaTop+1 {
+		t.Fatalf("heading bottom %.1f overlaps metadata top %.1f", measurement.HeadingBottom, measurement.MetaTop)
+	}
+	if tt.wantHeadingWrap && measurement.HeadingLines < 2 {
+		t.Fatalf("heading lines = %.1f, want actual multi-line wrapping", measurement.HeadingLines)
+	}
+	if tt.wantMetaWrap && measurement.MetaLines < 2 {
+		t.Fatalf("metadata lines = %.1f, want actual multi-line wrapping", measurement.MetaLines)
+	}
+	if got := measurement.MobileDisplay != "none"; got != tt.wantMobile {
+		t.Fatalf("mobile-list visible = %t (display %q), want %t", got, measurement.MobileDisplay, tt.wantMobile)
+	}
+	if got := measurement.TableDisplay != "none"; got != tt.wantTableVisible {
+		t.Fatalf("table-scroll visible = %t (display %q), want %t", got, measurement.TableDisplay, tt.wantTableVisible)
+	}
+	if tt.wantTableScroll && measurement.TableScrollWidth <= measurement.TableClientWidth+1 {
+		t.Fatalf("table scroll width %.1f, client width %.1f; want internal horizontal scrolling", measurement.TableScrollWidth, measurement.TableClientWidth)
 	}
 }
 

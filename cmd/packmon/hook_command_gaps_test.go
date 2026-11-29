@@ -86,15 +86,17 @@ func TestHookDefaultsFromConfigUsesTopLevelFallback(t *testing.T) {
 	}
 }
 
+type hookInstallFailureCase struct {
+	name          string
+	config        string
+	args          []string
+	hook          []byte
+	wantOutput    string
+	wantHookExist bool
+}
+
 func TestHookInstallOperationalFailuresPreserveHooks(t *testing.T) {
-	cases := []struct {
-		name          string
-		config        string
-		args          []string
-		hook          []byte
-		wantOutput    string
-		wantHookExist bool
-	}{
+	cases := []hookInstallFailureCase{
 		{
 			name:       "malformed config",
 			config:     "hook: [broken\n",
@@ -117,194 +119,211 @@ func TestHookInstallOperationalFailuresPreserveHooks(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			hooksDir := filepath.Join(root, ".git", "hooks")
-			if err := os.MkdirAll(hooksDir, 0o750); err != nil {
-				t.Fatalf("create hooks fixture: %v", err)
-			}
-			if tc.config != "" {
-				if err := os.WriteFile(filepath.Join(root, defaultCLIConfigFile), []byte(tc.config), 0o600); err != nil {
-					t.Fatalf("write config: %v", err)
-				}
-			}
-			hookPath := filepath.Join(hooksDir, "pre-push")
-			if tc.hook != nil {
-				if err := os.WriteFile(hookPath, tc.hook, 0o700); err != nil { //nolint:gosec // G306: git hooks must be executable.
-					t.Fatalf("write custom hook: %v", err)
-				}
-			}
-
-			output, exitCode := runHookInstallExitHelper(t, root, tc.args)
-			if exitCode != ExitOperational {
-				t.Fatalf("hook install exit code = %d, want %d; output=%s", exitCode, ExitOperational, output)
-			}
-			if !strings.Contains(output, tc.wantOutput) {
-				t.Fatalf("hook install output = %q, want %q", output, tc.wantOutput)
-			}
-			data, err := os.ReadFile(hookPath) // #nosec G304 -- test reads the fixture it created.
-			if tc.wantHookExist {
-				if err != nil {
-					t.Fatalf("read preserved hook: %v", err)
-				}
-				if string(data) != string(tc.hook) {
-					t.Fatalf("hook changed after operational failure: got %q, want %q", data, tc.hook)
-				}
-			} else if !os.IsNotExist(err) {
-				t.Fatalf("hook exists after configuration failure or stat error = %v", err)
-			}
+			assertHookInstallOperationalFailure(t, tc)
 		})
 	}
 }
 
+func assertHookInstallOperationalFailure(t *testing.T, tc hookInstallFailureCase) {
+	t.Helper()
+	root := t.TempDir()
+	hooksDir := filepath.Join(root, ".git", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o750); err != nil {
+		t.Fatalf("create hooks fixture: %v", err)
+	}
+	if tc.config != "" {
+		if err := os.WriteFile(filepath.Join(root, defaultCLIConfigFile), []byte(tc.config), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+	}
+	hookPath := filepath.Join(hooksDir, "pre-push")
+	if tc.hook != nil {
+		if err := os.WriteFile(hookPath, tc.hook, 0o700); err != nil { //nolint:gosec // G306: git hooks must be executable.
+			t.Fatalf("write custom hook: %v", err)
+		}
+	}
+
+	output, exitCode := runHookInstallExitHelper(t, root, tc.args)
+	if exitCode != ExitOperational {
+		t.Fatalf("hook install exit code = %d, want %d; output=%s", exitCode, ExitOperational, output)
+	}
+	if !strings.Contains(output, tc.wantOutput) {
+		t.Fatalf("hook install output = %q, want %q", output, tc.wantOutput)
+	}
+	data, err := os.ReadFile(hookPath) // #nosec G304 -- test reads the fixture it created.
+	if tc.wantHookExist {
+		if err != nil {
+			t.Fatalf("read preserved hook: %v", err)
+		}
+		if string(data) != string(tc.hook) {
+			t.Fatalf("hook changed after operational failure: got %q, want %q", data, tc.hook)
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("hook exists after configuration failure or stat error = %v", err)
+	}
+}
+
 func TestHookInstallReportsFilesystemFailures(t *testing.T) {
-	t.Run("hooks_directory_is_a_file", func(t *testing.T) {
-		root := t.TempDir()
-		gitDir := filepath.Join(root, ".git")
-		if err := os.Mkdir(gitDir, 0o750); err != nil {
-			t.Fatalf("create git directory: %v", err)
-		}
-		hooksPath := filepath.Join(gitDir, "hooks")
-		wantData := []byte("hooks path sentinel\n")
-		if err := os.WriteFile(hooksPath, wantData, 0o600); err != nil {
-			t.Fatalf("write hooks-path sentinel: %v", err)
-		}
-		before, err := os.Stat(hooksPath)
-		if err != nil {
-			t.Fatalf("stat hooks-path sentinel: %v", err)
-		}
+	t.Run("hooks_directory_is_a_file", assertHookInstallRejectsHooksDirectoryFile)
 
-		output, exitCode := runHookExitHelper(t, root, "install", "")
-		if exitCode != ExitOperational || !strings.Contains(output, "cannot create hooks directory") {
-			t.Fatalf("hook install result = exit %d, output %q; want operational hooks-directory error", exitCode, output)
-		}
-		if strings.Contains(output, "Installed packmon") {
-			t.Fatalf("hook install reported success after hooks-directory failure: %q", output)
-		}
-		gotData, readErr := os.ReadFile(hooksPath) // #nosec G304 -- test reads its fixed fixture path.
-		if readErr != nil {
-			t.Fatalf("read hooks-path sentinel after failure: %v", readErr)
-		}
-		after, statErr := os.Stat(hooksPath)
-		if statErr != nil {
-			t.Fatalf("stat hooks-path sentinel after failure: %v", statErr)
-		}
-		if string(gotData) != string(wantData) || after.Mode() != before.Mode() {
-			t.Fatalf("hooks-path sentinel changed: data=%q mode=%v, want data=%q mode=%v", gotData, after.Mode(), wantData, before.Mode())
+	t.Run("read_only_hooks_directory", assertHookInstallRejectsReadOnlyDirectory)
+
+	t.Run("existing_managed_symlink", assertHookInstallRejectsManagedSymlink)
+
+	t.Run("dangling_hook_symlink", assertHookInstallRejectsDanglingSymlink)
+}
+
+func assertHookInstallRejectsHooksDirectoryFile(t *testing.T) {
+	t.Helper()
+	root := t.TempDir()
+	gitDir := filepath.Join(root, ".git")
+	if err := os.Mkdir(gitDir, 0o750); err != nil {
+		t.Fatalf("create git directory: %v", err)
+	}
+	hooksPath := filepath.Join(gitDir, "hooks")
+	wantData := []byte("hooks path sentinel\n")
+	if err := os.WriteFile(hooksPath, wantData, 0o600); err != nil {
+		t.Fatalf("write hooks-path sentinel: %v", err)
+	}
+	before, err := os.Stat(hooksPath)
+	if err != nil {
+		t.Fatalf("stat hooks-path sentinel: %v", err)
+	}
+
+	output, exitCode := runHookExitHelper(t, root, "install", "")
+	if exitCode != ExitOperational || !strings.Contains(output, "cannot create hooks directory") {
+		t.Fatalf("hook install result = exit %d, output %q; want operational hooks-directory error", exitCode, output)
+	}
+	if strings.Contains(output, "Installed packmon") {
+		t.Fatalf("hook install reported success after hooks-directory failure: %q", output)
+	}
+	gotData, readErr := os.ReadFile(hooksPath) // #nosec G304 -- test reads its fixed fixture path.
+	if readErr != nil {
+		t.Fatalf("read hooks-path sentinel after failure: %v", readErr)
+	}
+	after, statErr := os.Stat(hooksPath)
+	if statErr != nil {
+		t.Fatalf("stat hooks-path sentinel after failure: %v", statErr)
+	}
+	if string(gotData) != string(wantData) || after.Mode() != before.Mode() {
+		t.Fatalf("hooks-path sentinel changed: data=%q mode=%v, want data=%q mode=%v", gotData, after.Mode(), wantData, before.Mode())
+	}
+}
+
+func assertHookInstallRejectsReadOnlyDirectory(t *testing.T) {
+	t.Helper()
+	requireNativeHookPermissionFailures(t)
+
+	root := t.TempDir()
+	hooksDir := filepath.Join(root, ".git", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o750); err != nil {
+		t.Fatalf("create hooks directory: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(hooksDir, 0o750); err != nil && !os.IsNotExist(err) { // #nosec G302 -- hooksDir is a directory and needs its search bit.
+			t.Errorf("restore hooks directory mode: %v", err)
 		}
 	})
+	if err := os.Chmod(hooksDir, 0o500); err != nil { // #nosec G302 -- read-only directory fixture; a directory needs its search bit.
+		t.Fatalf("make hooks directory read-only: %v", err)
+	}
+	probePath := filepath.Join(hooksDir, "permission-probe")
+	if err := os.WriteFile(probePath, []byte("probe"), 0o600); err == nil {
+		_ = os.Remove(probePath)
+		t.Fatal("read-only hooks directory still permits file creation")
+	} else if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("permission probe error = %v, want permission denied", err)
+	}
 
-	t.Run("read_only_hooks_directory", func(t *testing.T) {
-		requireNativeHookPermissionFailures(t)
+	output, exitCode := runHookExitHelper(t, root, "install", "")
+	if exitCode != ExitOperational || !strings.Contains(output, "cannot write hook file") {
+		t.Fatalf("hook install result = exit %d, output %q; want operational write error", exitCode, output)
+	}
+	if strings.Contains(output, "Installed packmon") {
+		t.Fatalf("hook install reported success after write failure: %q", output)
+	}
+	if _, err := os.Lstat(filepath.Join(hooksDir, "pre-push")); !os.IsNotExist(err) {
+		t.Fatalf("pre-push hook exists after denied write: %v", err)
+	}
+}
 
-		root := t.TempDir()
-		hooksDir := filepath.Join(root, ".git", "hooks")
-		if err := os.MkdirAll(hooksDir, 0o750); err != nil {
-			t.Fatalf("create hooks directory: %v", err)
-		}
-		t.Cleanup(func() {
-			if err := os.Chmod(hooksDir, 0o750); err != nil && !os.IsNotExist(err) { // #nosec G302 -- hooksDir is a directory and needs its search bit.
-				t.Errorf("restore hooks directory mode: %v", err)
-			}
-		})
-		if err := os.Chmod(hooksDir, 0o500); err != nil { // #nosec G302 -- read-only directory fixture; a directory needs its search bit.
-			t.Fatalf("make hooks directory read-only: %v", err)
-		}
-		probePath := filepath.Join(hooksDir, "permission-probe")
-		if err := os.WriteFile(probePath, []byte("probe"), 0o600); err == nil {
-			_ = os.Remove(probePath)
-			t.Fatal("read-only hooks directory still permits file creation")
-		} else if !errors.Is(err, os.ErrPermission) {
-			t.Fatalf("permission probe error = %v, want permission denied", err)
-		}
+func assertHookInstallRejectsManagedSymlink(t *testing.T) {
+	t.Helper()
+	root := t.TempDir()
+	hooksDir := filepath.Join(root, ".git", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o750); err != nil {
+		t.Fatalf("create hooks directory: %v", err)
+	}
+	externalPath := filepath.Join(t.TempDir(), "external-managed-hook")
+	wantData := []byte("#!/bin/sh\n" + hookMarker + "\necho external sentinel\n")
+	if err := os.WriteFile(externalPath, wantData, 0o700); err != nil { // #nosec G306 -- Git hook fixture must be executable.
+		t.Fatalf("write external managed hook: %v", err)
+	}
+	before, err := os.Stat(externalPath)
+	if err != nil {
+		t.Fatalf("stat external managed hook: %v", err)
+	}
+	hookPath := filepath.Join(hooksDir, "pre-push")
+	if err := os.Symlink(externalPath, hookPath); err != nil {
+		skipOrFailSymlink(t, err)
+	}
+	assertHookSymlinkTarget(t, hookPath, externalPath)
 
-		output, exitCode := runHookExitHelper(t, root, "install", "")
-		if exitCode != ExitOperational || !strings.Contains(output, "cannot write hook file") {
-			t.Fatalf("hook install result = exit %d, output %q; want operational write error", exitCode, output)
+	output, exitCode := runHookExitHelper(t, root, "install", "")
+	assertHookSymlinkTarget(t, hookPath, externalPath)
+	gotData, readErr := os.ReadFile(externalPath) // #nosec G304 -- test reads its fixed fixture path.
+	if readErr != nil {
+		t.Fatalf("read external managed hook after install: %v", readErr)
+	}
+	after, statErr := os.Stat(externalPath)
+	if statErr != nil {
+		t.Fatalf("stat external managed hook after install: %v", statErr)
+	}
+	const wantDiagnostic = "Error: refusing to install hook because the hook path is a symbolic link.\n"
+	if exitCode != ExitOperational || output != wantDiagnostic {
+		t.Fatalf("managed-hook symlink result = exit %d, output %q; want exit %d, output %q", exitCode, output, ExitOperational, wantDiagnostic)
+	}
+	for _, forbidden := range []string{"Installed packmon", hookPath, externalPath} {
+		if strings.Contains(output, forbidden) {
+			t.Fatalf("managed-hook symlink output %q contains forbidden value %q", output, forbidden)
 		}
-		if strings.Contains(output, "Installed packmon") {
-			t.Fatalf("hook install reported success after write failure: %q", output)
-		}
-		if _, err := os.Lstat(filepath.Join(hooksDir, "pre-push")); !os.IsNotExist(err) {
-			t.Fatalf("pre-push hook exists after denied write: %v", err)
-		}
-	})
+	}
+	if string(gotData) != string(wantData) || after.Mode() != before.Mode() {
+		t.Fatalf("rejected symlink changed external hook: data=%q mode=%v, want data=%q mode=%v", gotData, after.Mode(), wantData, before.Mode())
+	}
+}
 
-	t.Run("existing_managed_symlink", func(t *testing.T) {
-		root := t.TempDir()
-		hooksDir := filepath.Join(root, ".git", "hooks")
-		if err := os.MkdirAll(hooksDir, 0o750); err != nil {
-			t.Fatalf("create hooks directory: %v", err)
-		}
-		externalPath := filepath.Join(t.TempDir(), "external-managed-hook")
-		wantData := []byte("#!/bin/sh\n" + hookMarker + "\necho external sentinel\n")
-		if err := os.WriteFile(externalPath, wantData, 0o700); err != nil { // #nosec G306 -- Git hook fixture must be executable.
-			t.Fatalf("write external managed hook: %v", err)
-		}
-		before, err := os.Stat(externalPath)
-		if err != nil {
-			t.Fatalf("stat external managed hook: %v", err)
-		}
-		hookPath := filepath.Join(hooksDir, "pre-push")
-		if err := os.Symlink(externalPath, hookPath); err != nil {
-			skipOrFailSymlink(t, err)
-		}
-		assertHookSymlinkTarget(t, hookPath, externalPath)
+func assertHookInstallRejectsDanglingSymlink(t *testing.T) {
+	t.Helper()
+	root := t.TempDir()
+	hooksDir := filepath.Join(root, ".git", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o750); err != nil {
+		t.Fatalf("create hooks directory: %v", err)
+	}
+	externalPath := filepath.Join(t.TempDir(), "created-through-dangling-link")
+	hookPath := filepath.Join(hooksDir, "pre-push")
+	if err := os.Symlink(externalPath, hookPath); err != nil {
+		skipOrFailSymlink(t, err)
+	}
+	assertHookSymlinkTarget(t, hookPath, externalPath)
+	if _, err := os.Stat(externalPath); !os.IsNotExist(err) {
+		t.Fatalf("external dangling-link target exists before install: %v", err)
+	}
 
-		output, exitCode := runHookExitHelper(t, root, "install", "")
-		assertHookSymlinkTarget(t, hookPath, externalPath)
-		gotData, readErr := os.ReadFile(externalPath) // #nosec G304 -- test reads its fixed fixture path.
-		if readErr != nil {
-			t.Fatalf("read external managed hook after install: %v", readErr)
+	output, exitCode := runHookExitHelper(t, root, "install", "")
+	assertHookSymlinkTarget(t, hookPath, externalPath)
+	if _, err := os.Stat(externalPath); !os.IsNotExist(err) {
+		t.Fatalf("rejected dangling symlink created external target: %v", err)
+	}
+	const wantDiagnostic = "Error: refusing to install hook because the hook path is a symbolic link.\n"
+	if exitCode != ExitOperational || output != wantDiagnostic {
+		t.Fatalf("dangling hook symlink result = exit %d, output %q; want exit %d, output %q", exitCode, output, ExitOperational, wantDiagnostic)
+	}
+	for _, forbidden := range []string{"Installed packmon", hookPath, externalPath} {
+		if strings.Contains(output, forbidden) {
+			t.Fatalf("dangling hook symlink output %q contains forbidden value %q", output, forbidden)
 		}
-		after, statErr := os.Stat(externalPath)
-		if statErr != nil {
-			t.Fatalf("stat external managed hook after install: %v", statErr)
-		}
-		const wantDiagnostic = "Error: refusing to install hook because the hook path is a symbolic link.\n"
-		if exitCode != ExitOperational || output != wantDiagnostic {
-			t.Fatalf("managed-hook symlink result = exit %d, output %q; want exit %d, output %q", exitCode, output, ExitOperational, wantDiagnostic)
-		}
-		for _, forbidden := range []string{"Installed packmon", hookPath, externalPath} {
-			if strings.Contains(output, forbidden) {
-				t.Fatalf("managed-hook symlink output %q contains forbidden value %q", output, forbidden)
-			}
-		}
-		if string(gotData) != string(wantData) || after.Mode() != before.Mode() {
-			t.Fatalf("rejected symlink changed external hook: data=%q mode=%v, want data=%q mode=%v", gotData, after.Mode(), wantData, before.Mode())
-		}
-	})
-
-	t.Run("dangling_hook_symlink", func(t *testing.T) {
-		root := t.TempDir()
-		hooksDir := filepath.Join(root, ".git", "hooks")
-		if err := os.MkdirAll(hooksDir, 0o750); err != nil {
-			t.Fatalf("create hooks directory: %v", err)
-		}
-		externalPath := filepath.Join(t.TempDir(), "created-through-dangling-link")
-		hookPath := filepath.Join(hooksDir, "pre-push")
-		if err := os.Symlink(externalPath, hookPath); err != nil {
-			skipOrFailSymlink(t, err)
-		}
-		assertHookSymlinkTarget(t, hookPath, externalPath)
-		if _, err := os.Stat(externalPath); !os.IsNotExist(err) {
-			t.Fatalf("external dangling-link target exists before install: %v", err)
-		}
-
-		output, exitCode := runHookExitHelper(t, root, "install", "")
-		assertHookSymlinkTarget(t, hookPath, externalPath)
-		if _, err := os.Stat(externalPath); !os.IsNotExist(err) {
-			t.Fatalf("rejected dangling symlink created external target: %v", err)
-		}
-		const wantDiagnostic = "Error: refusing to install hook because the hook path is a symbolic link.\n"
-		if exitCode != ExitOperational || output != wantDiagnostic {
-			t.Fatalf("dangling hook symlink result = exit %d, output %q; want exit %d, output %q", exitCode, output, ExitOperational, wantDiagnostic)
-		}
-		for _, forbidden := range []string{"Installed packmon", hookPath, externalPath} {
-			if strings.Contains(output, forbidden) {
-				t.Fatalf("dangling hook symlink output %q contains forbidden value %q", output, forbidden)
-			}
-		}
-	})
+	}
 }
 
 func TestHookCommandsReportDeletedWorkingDirectory(t *testing.T) {
