@@ -72,26 +72,7 @@ func HandleScansWithOptions(store ScansStore, renderer *Renderer, logger *slog.L
 			dailyStatsLoadError = webMessage(webMessageKey("scans.error.activity"))
 		}
 
-		maxFindings := 0
-		totalScans := 0
-		for _, d := range daily {
-			if d.FindingsCount > maxFindings {
-				maxFindings = d.FindingsCount
-			}
-			totalScans += d.ScanCount
-		}
-
-		rows := make([]DailyStatRow, len(daily))
-		for i, d := range daily {
-			width := 0
-			if maxFindings > 0 {
-				width = (d.FindingsCount * 100) / maxFindings
-			}
-			if width < 2 && d.FindingsCount > 0 {
-				width = 2
-			}
-			rows[i] = DailyStatRow{DailyScanStats: d, BarWidth: width}
-		}
+		rows, totalScans := dailyScanRows(daily)
 
 		scanOffset := parseScansOffset(r.URL.Query().Get("offset"))
 		scans, err := store.ListRecentScans(ctx, recentScansPageSize+1, scanOffset)
@@ -127,6 +108,30 @@ func HandleScansWithOptions(store ScansStore, renderer *Renderer, logger *slog.L
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 		}
 	}
+}
+
+func dailyScanRows(daily []db.DailyScanStats) ([]DailyStatRow, int) {
+	maxFindings := 0
+	totalScans := 0
+	for _, d := range daily {
+		if d.FindingsCount > maxFindings {
+			maxFindings = d.FindingsCount
+		}
+		totalScans += d.ScanCount
+	}
+
+	rows := make([]DailyStatRow, len(daily))
+	for i, d := range daily {
+		width := 0
+		if maxFindings > 0 {
+			width = (d.FindingsCount * 100) / maxFindings
+		}
+		if width < 2 && d.FindingsCount > 0 {
+			width = 2
+		}
+		rows[i] = DailyStatRow{DailyScanStats: d, BarWidth: width}
+	}
+	return rows, totalScans
 }
 
 func parseScansOffset(raw string) int {

@@ -488,57 +488,32 @@ func packageFindingFallbackResourceLabel(f domain.Finding) string {
 
 	switch f.Type {
 	case domain.FindingTypeMalicious:
-		if source != "" {
-			return source + " malware report"
-		}
-		if target != "" {
-			return target + " malware report"
-		}
-		return "Malware report"
+		return packageFindingResourceLabel(source, target, " malware report", "Malware report")
 	case domain.FindingTypeSupplyChainRisk:
 		if label, ok := db.ReputationReadSourceLabel(f.Source); ok {
 			return label + " reputation report"
 		}
 		if strings.EqualFold(strings.TrimSpace(f.RiskType), "malware_history") {
-			if source != "" {
-				return source + " malware history report"
-			}
-			if target != "" {
-				return target + " malware history report"
-			}
-			return "Malware history report"
+			return packageFindingResourceLabel(source, target, " malware history report", "Malware history report")
 		}
-		if source != "" {
-			return source + " supply-chain report"
-		}
-		if target != "" {
-			return target + " supply-chain report"
-		}
-		return "Supply-chain risk report"
+		return packageFindingResourceLabel(source, target, " supply-chain report", "Supply-chain risk report")
 	case domain.FindingTypeLifecycle:
-		if source != "" {
-			return source + " lifecycle report"
-		}
-		if target != "" {
-			return target + " lifecycle report"
-		}
-		return "Lifecycle report"
+		return packageFindingResourceLabel(source, target, " lifecycle report", "Lifecycle report")
 	case domain.FindingTypeVulnerability:
-		if source != "" {
-			return source + advisoryLabelSuffix
-		}
-		if target != "" {
-			return target + advisoryLabelSuffix
-		}
+		return packageFindingResourceLabel(source, target, advisoryLabelSuffix, "Finding advisory")
 	}
 
+	return packageFindingResourceLabel(source, target, advisoryLabelSuffix, "Finding advisory")
+}
+
+func packageFindingResourceLabel(source, target, suffix, fallback string) string {
 	if source != "" {
-		return source + advisoryLabelSuffix
+		return source + suffix
 	}
 	if target != "" {
-		return target + advisoryLabelSuffix
+		return target + suffix
 	}
-	return "Finding advisory"
+	return fallback
 }
 
 func packageFindingAdvisorySourceLabel(id string) string {

@@ -37,6 +37,17 @@ type SearchData struct {
 	Error        string
 }
 
+type searchRequest struct {
+	query        string
+	searchQuery  string
+	severity     string
+	finding      string
+	searchError  string
+	page         int
+	queryLength  int
+	shouldSearch bool
+}
+
 type PackageSearchResultView struct {
 	PackageSearchResult
 	PackageQuery string
@@ -79,49 +90,24 @@ func (r PackageSearchResult) VulnerabilityIDItems() []VulnerabilityIDItem {
 func HandleSearch(store Store, renderer *Renderer, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "HX-Request")
-		query := strings.TrimSpace(r.URL.Query().Get("q"))
-		rawSeverity := r.URL.Query().Get("severity")
-		rawFinding := r.URL.Query().Get("finding")
-		severity := normalizeSearchSeverity(rawSeverity)
-		finding := normalizeSearchFindingType(rawFinding)
-		page := parseSearchPage(r.URL.Query().Get("page"))
-		offset := searchPageOffset(page)
+		input := parseSearchRequest(r)
+		offset := searchPageOffset(input.page)
 		ctx := r.Context()
 
 		var results []PackageSearchResult
-		var searchError string
 		var hasMore bool
-		searchQuery := query
-		queryLength := utf8.RuneCountInString(query)
-		queryTooLong := queryLength > maxSearchQueryLength
-		if queryTooLong {
-			searchError = webMessage(webMessageKey("search.error.query_too_long"), maxSearchQueryLength)
-			query = ""
-			searchQuery = ""
-		} else {
-			if searchQuery != "" && queryLength < minSearchQueryLength {
-				searchQuery = ""
-			}
-		}
-		if searchError == "" {
-			searchError = invalidSearchFilterError(rawSeverity, rawFinding)
-		}
-		if searchError == "" && !queryTooLong && query != "" && searchQuery == "" {
-			searchError = webMessage(webMessageKey("search.error.query_too_short"), minSearchQueryLength)
-		}
-		shouldSearch := searchQuery != "" || (query == "" && (severity != "" || finding != ""))
-		if !queryTooLong && searchError == "" && shouldSearch {
+		if input.shouldSearch {
 			var err error
 			results, err = store.SearchPackages(ctx, PackageSearchParams{
-				Query:       searchQuery,
-				Severity:    severity,
-				FindingType: finding,
+				Query:       input.searchQuery,
+				Severity:    input.severity,
+				FindingType: input.finding,
 				Limit:       searchResultLimit + 1,
 				Offset:      offset,
 			})
 			if err != nil {
-				logger.Error("search: query failed", requestLogAttrs(r, "error", err, "query_length", queryLength, "severity", severity, "finding", finding)...)
-				searchError = webMessage(webMessageKey("search.error.failed"))
+				logger.Error("search: query failed", requestLogAttrs(r, "error", err, "query_length", input.queryLength, "severity", input.severity, "finding", input.finding)...)
+				input.searchError = webMessage(webMessageKey("search.error.failed"))
 			} else if len(results) > searchResultLimit {
 				hasMore = true
 				results = results[:searchResultLimit]
@@ -130,48 +116,83 @@ func HandleSearch(store Store, renderer *Renderer, logger *slog.Logger) http.Han
 		}
 		startResult, endResult := searchResultWindow(offset, len(results))
 		prevURL := ""
-		if len(results) > 0 && page > 1 {
-			prevURL = searchPageURL(searchQuery, severity, finding, page-1)
+		if len(results) > 0 && input.page > 1 {
+			prevURL = searchPageURL(input.searchQuery, input.severity, input.finding, input.page-1)
 		}
 		nextURL := ""
 		if hasMore {
-			nextURL = searchPageURL(searchQuery, severity, finding, page+1)
+			nextURL = searchPageURL(input.searchQuery, input.severity, input.finding, input.page+1)
 		}
-		returnTo := searchPageURL(searchQuery, severity, finding, page)
-		resultViews := packageSearchResultViews(results, searchQuery, returnTo)
+		returnTo := searchPageURL(input.searchQuery, input.severity, input.finding, input.page)
+		resultViews := packageSearchResultViews(results, input.searchQuery, returnTo)
 
 		data := SearchData{
 			ActiveNav:    "search",
-			Query:        query,
-			AppliedQuery: searchQuery,
-			Severity:     severity,
-			Finding:      finding,
+			Query:        input.query,
+			AppliedQuery: input.searchQuery,
+			Severity:     input.severity,
+			Finding:      input.finding,
 			Results:      resultViews,
 			HasMore:      hasMore,
-			Page:         page,
+			Page:         input.page,
 			StartResult:  startResult,
 			EndResult:    endResult,
 			ResultLimit:  searchResultLimit,
 			PrevURL:      prevURL,
 			NextURL:      nextURL,
-			Error:        searchError,
+			Error:        input.searchError,
 		}
 
-		// HTMX partial response: only render the results block.
-		if r.Header.Get("HX-Request") == "true" {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			if err := renderer.RenderPartial(w, "search.html", "search-results", data); err != nil {
-				logger.Error("search: partial render failed", requestLogAttrs(r, "error", err)...)
-				http.Error(w, "internal server error", http.StatusInternalServerError)
-			}
-			return
-		}
+		renderSearch(w, r, renderer, logger, data)
+	}
+}
 
-		if err := renderer.Render(w, "search.html", data); err != nil {
-			logger.Error("search: render failed", requestLogAttrs(r, "error", err)...)
+func renderSearch(w http.ResponseWriter, r *http.Request, renderer *Renderer, logger *slog.Logger, data SearchData) {
+	// HTMX partial response: only render the results block.
+	if r.Header.Get("HX-Request") == "true" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if err := renderer.RenderPartial(w, "search.html", "search-results", data); err != nil {
+			logger.Error("search: partial render failed", requestLogAttrs(r, "error", err)...)
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 		}
+		return
 	}
+
+	if err := renderer.Render(w, "search.html", data); err != nil {
+		logger.Error("search: render failed", requestLogAttrs(r, "error", err)...)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+	}
+}
+
+func parseSearchRequest(r *http.Request) searchRequest {
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	rawSeverity := r.URL.Query().Get("severity")
+	rawFinding := r.URL.Query().Get("finding")
+	input := searchRequest{
+		query:       query,
+		searchQuery: query,
+		severity:    normalizeSearchSeverity(rawSeverity),
+		finding:     normalizeSearchFindingType(rawFinding),
+		page:        parseSearchPage(r.URL.Query().Get("page")),
+		queryLength: utf8.RuneCountInString(query),
+	}
+	queryTooLong := input.queryLength > maxSearchQueryLength
+	if queryTooLong {
+		input.searchError = webMessage(webMessageKey("search.error.query_too_long"), maxSearchQueryLength)
+		input.query = ""
+		input.searchQuery = ""
+	} else if input.searchQuery != "" && input.queryLength < minSearchQueryLength {
+		input.searchQuery = ""
+	}
+	if input.searchError == "" {
+		input.searchError = invalidSearchFilterError(rawSeverity, rawFinding)
+	}
+	if input.searchError == "" && !queryTooLong && input.query != "" && input.searchQuery == "" {
+		input.searchError = webMessage(webMessageKey("search.error.query_too_short"), minSearchQueryLength)
+	}
+	shouldSearch := input.searchQuery != "" || (input.query == "" && (input.severity != "" || input.finding != ""))
+	input.shouldSearch = !queryTooLong && input.searchError == "" && shouldSearch
+	return input
 }
 
 func packageSearchResultViews(results []PackageSearchResult, appliedQuery, returnTo string) []PackageSearchResultView {

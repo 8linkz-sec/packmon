@@ -67,19 +67,23 @@ func TestDashboardTemplatesUseSharedStatCardPartial(t *testing.T) {
 		"public dashboard": publicDashboard,
 		"admin dashboard":  adminDashboard,
 	} {
-		if got := strings.Count(source, `{{template "dashboard-stat-card"`); got != wantCardCalls[name] {
-			t.Fatalf("%s dashboard-stat-card calls = %d, want %d:\n%s", name, got, wantCardCalls[name], source)
-		}
+		assertDashboardStatCardUse(t, name, source, wantCardCalls[name], statLabels, statFields)
+	}
+}
 
-		for _, label := range statLabels {
-			if dashboardStatLabelPattern(label).MatchString(source) {
-				t.Fatalf("%s still copies shared stat label %q instead of using dashboard-stat-card:\n%s", name, label, source)
-			}
+func assertDashboardStatCardUse(t *testing.T, name, source string, wantCalls int, statLabels, statFields []string) {
+	t.Helper()
+	if got := strings.Count(source, `{{template "dashboard-stat-card"`); got != wantCalls {
+		t.Fatalf("%s dashboard-stat-card calls = %d, want %d:\n%s", name, got, wantCalls, source)
+	}
+	for _, label := range statLabels {
+		if dashboardStatLabelPattern(label).MatchString(source) {
+			t.Fatalf("%s still copies shared stat label %q instead of using dashboard-stat-card:\n%s", name, label, source)
 		}
-		for _, field := range statFields {
-			if strings.Contains(source, ".Stats."+field) {
-				t.Fatalf("%s still reads .Stats.%s instead of using dashboard-stat-card:\n%s", name, field, source)
-			}
+	}
+	for _, field := range statFields {
+		if strings.Contains(source, ".Stats."+field) {
+			t.Fatalf("%s still reads .Stats.%s instead of using dashboard-stat-card:\n%s", name, field, source)
 		}
 	}
 }

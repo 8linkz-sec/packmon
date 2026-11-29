@@ -167,25 +167,30 @@ func TestEnvExampleImageOverridesFollowPinPolicyAndMatchRuntimeDefaults(t *testi
 		},
 	}
 	for _, compose := range composeFiles {
-		gotCounts := make(map[string]int)
-		for _, match := range imageDefault.FindAllStringSubmatch(compose.text, -1) {
-			key, defaultValue := match[1], match[2]
-			gotCounts[key]++
-			if got := values[key]; got == "" {
-				t.Errorf("%s has image default for %s without an active non-empty .env.example assignment", compose.name, key)
-			} else if defaultValue != got {
-				t.Errorf("%s %s occurrence %d default = %q, want .env.example value %q", compose.name, key, gotCounts[key], defaultValue, got)
-			}
+		assertComposeImageDefaults(t, compose.name, compose.text, compose.want, values, imageDefault)
+	}
+}
+
+func assertComposeImageDefaults(t *testing.T, name, source string, want map[string]int, values map[string]string, imageDefault *regexp.Regexp) {
+	t.Helper()
+	gotCounts := make(map[string]int)
+	for _, match := range imageDefault.FindAllStringSubmatch(source, -1) {
+		key, defaultValue := match[1], match[2]
+		gotCounts[key]++
+		if got := values[key]; got == "" {
+			t.Errorf("%s has image default for %s without an active non-empty .env.example assignment", name, key)
+		} else if defaultValue != got {
+			t.Errorf("%s %s occurrence %d default = %q, want .env.example value %q", name, key, gotCounts[key], defaultValue, got)
 		}
-		for key, wantCount := range compose.want {
-			if gotCounts[key] != wantCount {
-				t.Errorf("%s has %d %s default occurrences, want %d", compose.name, gotCounts[key], key, wantCount)
-			}
-			delete(gotCounts, key)
+	}
+	for key, wantCount := range want {
+		if gotCounts[key] != wantCount {
+			t.Errorf("%s has %d %s default occurrences, want %d", name, gotCounts[key], key, wantCount)
 		}
-		for key, count := range gotCounts {
-			t.Errorf("%s has %d unexpected %s default occurrences", compose.name, count, key)
-		}
+		delete(gotCounts, key)
+	}
+	for key, count := range gotCounts {
+		t.Errorf("%s has %d unexpected %s default occurrences", name, count, key)
 	}
 }
 
@@ -272,38 +277,41 @@ func parseEnvTemplateAssignments(t *testing.T, text string) []envTemplateAssignm
 	validKey := regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 	var assignments []envTemplateAssignment
 	for index, raw := range strings.Split(text, "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" {
-			continue
+		if assignment, ok := parseEnvTemplateAssignmentLine(t, index, raw, validKey); ok {
+			assignments = append(assignments, assignment)
 		}
-		commented := strings.HasPrefix(line, "#")
-		if commented {
-			line = strings.TrimSpace(strings.TrimPrefix(line, "#"))
-			if !strings.Contains(line, "=") {
-				continue
-			}
-		}
-		key, value, ok := strings.Cut(line, "=")
-		key = strings.TrimSpace(key)
-		if commented && !validKey.MatchString(key) {
-			// Prose comments may use '=' (for example, to explain enum
-			// meanings). Only assignment-shaped comments belong to the
-			// template-key contract.
-			continue
-		}
-		if !ok || !validKey.MatchString(key) {
-			t.Errorf(".env.example:%d malformed assignment %q", index+1, raw)
-			continue
-		}
-		if strings.ContainsAny(key, " \t") {
-			t.Errorf(".env.example:%d assignment key contains whitespace: %q", index+1, raw)
-		}
-		assignments = append(assignments, envTemplateAssignment{
-			key:       key,
-			value:     strings.TrimSpace(value),
-			commented: commented,
-		})
 	}
 	slices.SortFunc(assignments, func(a, b envTemplateAssignment) int { return strings.Compare(a.key, b.key) })
 	return assignments
+}
+
+func parseEnvTemplateAssignmentLine(t *testing.T, index int, raw string, validKey *regexp.Regexp) (envTemplateAssignment, bool) {
+	t.Helper()
+	line := strings.TrimSpace(raw)
+	if line == "" {
+		return envTemplateAssignment{}, false
+	}
+	commented := strings.HasPrefix(line, "#")
+	if commented {
+		line = strings.TrimSpace(strings.TrimPrefix(line, "#"))
+		if !strings.Contains(line, "=") {
+			return envTemplateAssignment{}, false
+		}
+	}
+	key, value, ok := strings.Cut(line, "=")
+	key = strings.TrimSpace(key)
+	if commented && !validKey.MatchString(key) {
+		// Prose comments may use '=' (for example, to explain enum
+		// meanings). Only assignment-shaped comments belong to the
+		// template-key contract.
+		return envTemplateAssignment{}, false
+	}
+	if !ok || !validKey.MatchString(key) {
+		t.Errorf(".env.example:%d malformed assignment %q", index+1, raw)
+		return envTemplateAssignment{}, false
+	}
+	if strings.ContainsAny(key, " \t") {
+		t.Errorf(".env.example:%d assignment key contains whitespace: %q", index+1, raw)
+	}
+	return envTemplateAssignment{key: key, value: strings.TrimSpace(value), commented: commented}, true
 }
