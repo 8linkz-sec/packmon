@@ -785,20 +785,24 @@ func TestAdminRequestErrorLogsIncludeCorrelationID(t *testing.T) {
 	for path, messages := range targets {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
-
-			calls := adminLoggerCallsByMessage(t, path)
-			for _, msg := range messages {
-				matches := calls[msg]
-				if len(matches) == 0 {
-					t.Fatalf("%s missing admin log call %q", path, msg)
-				}
-				for _, call := range matches {
-					if !adminLogCallIncludesCorrelationID(call) {
-						t.Fatalf("%s log %q lacks request correlation ID", path, msg)
-					}
-				}
-			}
+			assertAdminRequestLogCorrelationIDs(t, path, messages)
 		})
+	}
+}
+
+func assertAdminRequestLogCorrelationIDs(t *testing.T, path string, messages []string) {
+	t.Helper()
+	calls := adminLoggerCallsByMessage(t, path)
+	for _, msg := range messages {
+		matches := calls[msg]
+		if len(matches) == 0 {
+			t.Fatalf("%s missing admin log call %q", path, msg)
+		}
+		for _, call := range matches {
+			if !adminLogCallIncludesCorrelationID(call) {
+				t.Fatalf("%s log %q lacks request correlation ID", path, msg)
+			}
+		}
 	}
 }
 

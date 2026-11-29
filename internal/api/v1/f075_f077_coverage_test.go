@@ -738,7 +738,21 @@ func TestF075NormalizationValidationBoundaries(t *testing.T) {
 	if got, err := normalizeEPSSImportEntriesBatch([]epssImportEntry{valid}, 0); err != nil || len(got) != 1 || got[0].CVEID != valid.CVEID {
 		t.Fatalf("valid EPSS normalization = %+v, %v", got, err)
 	}
+	assertInvalidImportUnitValues(t, valid)
 
+	maxDuration := maxImportStatusDurationMs
+	status, err := importStatusFromInput("epss", &feedSyncStatusInput{LastSyncDurationMs: &maxDuration}, 1, 1)
+	if err != nil || status == nil || status.LastSyncDuration == nil || *status.LastSyncDuration != time.Duration(maxDuration)*time.Millisecond {
+		t.Fatalf("maximum status duration = %+v, %v", status, err)
+	}
+	overflowDuration := maxImportStatusDurationMs + 1
+	if _, err := importStatusFromInput("epss", &feedSyncStatusInput{LastSyncDurationMs: &overflowDuration}, 1, 1); err == nil {
+		t.Fatal("overflowing status duration error = nil")
+	}
+}
+
+func assertInvalidImportUnitValues(t *testing.T, valid epssImportEntry) {
+	t.Helper()
 	invalidUnitValues := []float64{math.NaN(), math.Inf(1), math.Inf(-1), -0.01, 1.01}
 	for _, value := range invalidUnitValues {
 		entry := valid
@@ -757,15 +771,6 @@ func TestF075NormalizationValidationBoundaries(t *testing.T) {
 		if _, err := normalizeVulnCheckImportEntriesBatch([]vulnCheckImportEntry{{CVEID: "CVE-2026-7503", CVSSScore: &value}}, 0); err == nil {
 			t.Fatalf("VulnCheck CVSS %v error = nil", value)
 		}
-	}
-	maxDuration := maxImportStatusDurationMs
-	status, err := importStatusFromInput("epss", &feedSyncStatusInput{LastSyncDurationMs: &maxDuration}, 1, 1)
-	if err != nil || status == nil || status.LastSyncDuration == nil || *status.LastSyncDuration != time.Duration(maxDuration)*time.Millisecond {
-		t.Fatalf("maximum status duration = %+v, %v", status, err)
-	}
-	overflowDuration := maxImportStatusDurationMs + 1
-	if _, err := importStatusFromInput("epss", &feedSyncStatusInput{LastSyncDurationMs: &overflowDuration}, 1, 1); err == nil {
-		t.Fatal("overflowing status duration error = nil")
 	}
 }
 

@@ -591,37 +591,41 @@ func TestHandleFeedImportRequiresConfiguredSecret(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-
-			store := &stubStore{}
-			h := newTestFeedImportHandler(store)
-			h.ConfigureFeedImportSecret("import-secret", true)
-
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/socket/import", strings.NewReader(body))
-			req.SetPathValue("feed", "socket")
-			req.Header.Set("Content-Type", "application/json")
-			if tt.secret != "" {
-				req.Header.Set(HeaderFeedImportSecret, tt.secret)
-			}
-			rr := httptest.NewRecorder()
-
-			h.HandleImport(rr, req)
-
-			if rr.Code != tt.want {
-				t.Fatalf("status = %d, want %d: %s", rr.Code, tt.want, rr.Body.String())
-			}
-			if tt.want != http.StatusOK {
-				if len(store.upsertedMalicious) != 0 || len(store.auditEntries) != 0 {
-					t.Fatalf("unauthorized import mutated state: malicious=%+v audit=%+v", store.upsertedMalicious, store.auditEntries)
-				}
-				return
-			}
-			if len(store.upsertedMalicious) != 1 {
-				t.Fatalf("upserted malicious = %d, want 1", len(store.upsertedMalicious))
-			}
-			if len(store.auditEntries) != 1 {
-				t.Fatalf("audit entries = %d, want 1", len(store.auditEntries))
-			}
+			assertFeedImportRequiresSecret(t, body, tt.secret, tt.want)
 		})
+	}
+}
+
+func assertFeedImportRequiresSecret(t *testing.T, body, secret string, want int) {
+	t.Helper()
+	store := &stubStore{}
+	h := newTestFeedImportHandler(store)
+	h.ConfigureFeedImportSecret("import-secret", true)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/socket/import", strings.NewReader(body))
+	req.SetPathValue("feed", "socket")
+	req.Header.Set("Content-Type", "application/json")
+	if secret != "" {
+		req.Header.Set(HeaderFeedImportSecret, secret)
+	}
+	rr := httptest.NewRecorder()
+
+	h.HandleImport(rr, req)
+
+	if rr.Code != want {
+		t.Fatalf("status = %d, want %d: %s", rr.Code, want, rr.Body.String())
+	}
+	if want != http.StatusOK {
+		if len(store.upsertedMalicious) != 0 || len(store.auditEntries) != 0 {
+			t.Fatalf("unauthorized import mutated state: malicious=%+v audit=%+v", store.upsertedMalicious, store.auditEntries)
+		}
+		return
+	}
+	if len(store.upsertedMalicious) != 1 {
+		t.Fatalf("upserted malicious = %d, want 1", len(store.upsertedMalicious))
+	}
+	if len(store.auditEntries) != 1 {
+		t.Fatalf("audit entries = %d, want 1", len(store.auditEntries))
 	}
 }
 
@@ -713,37 +717,41 @@ func TestConfigureFeedImportSecretRequiredMode(t *testing.T) {
 		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-
-			store := &stubStore{}
-			h := NewFeedImportHandler(store, nil)
-			h.ConfigureFeedImportSecret("", tt.wantRequired)
-			if h.feedImportRequired != tt.wantRequired {
-				t.Fatalf("feedImportRequired = %v, want %v", h.feedImportRequired, tt.wantRequired)
-			}
-			if h.feedImportSecret != "" {
-				t.Fatalf("feedImportSecret = %q, want empty", h.feedImportSecret)
-			}
-
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/socket/import", strings.NewReader(body))
-			req.SetPathValue("feed", "socket")
-			req.Header.Set("Content-Type", "application/json")
-			rr := httptest.NewRecorder()
-
-			h.HandleImport(rr, req)
-
-			if rr.Code != tt.wantStatus {
-				t.Fatalf("status = %d, want %d: %s", rr.Code, tt.wantStatus, rr.Body.String())
-			}
-			if len(store.upsertedMalicious) != tt.wantImported {
-				t.Fatalf("upserted malicious = %d, want %d", len(store.upsertedMalicious), tt.wantImported)
-			}
-			if tt.wantStatus != http.StatusOK && len(store.auditEntries) != 0 {
-				t.Fatalf("audit entries = %d, want none after rejected import", len(store.auditEntries))
-			}
-			if tt.wantStatus == http.StatusOK && len(store.auditEntries) != 1 {
-				t.Fatalf("audit entries = %d, want 1", len(store.auditEntries))
-			}
+			assertFeedImportSecretRequiredMode(t, body, tt.wantRequired, tt.wantStatus, tt.wantImported)
 		})
+	}
+}
+
+func assertFeedImportSecretRequiredMode(t *testing.T, body string, wantRequired bool, wantStatus, wantImported int) {
+	t.Helper()
+	store := &stubStore{}
+	h := NewFeedImportHandler(store, nil)
+	h.ConfigureFeedImportSecret("", wantRequired)
+	if h.feedImportRequired != wantRequired {
+		t.Fatalf("feedImportRequired = %v, want %v", h.feedImportRequired, wantRequired)
+	}
+	if h.feedImportSecret != "" {
+		t.Fatalf("feedImportSecret = %q, want empty", h.feedImportSecret)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/socket/import", strings.NewReader(body))
+	req.SetPathValue("feed", "socket")
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+
+	h.HandleImport(rr, req)
+
+	if rr.Code != wantStatus {
+		t.Fatalf("status = %d, want %d: %s", rr.Code, wantStatus, rr.Body.String())
+	}
+	if len(store.upsertedMalicious) != wantImported {
+		t.Fatalf("upserted malicious = %d, want %d", len(store.upsertedMalicious), wantImported)
+	}
+	if wantStatus != http.StatusOK && len(store.auditEntries) != 0 {
+		t.Fatalf("audit entries = %d, want none after rejected import", len(store.auditEntries))
+	}
+	if wantStatus == http.StatusOK && len(store.auditEntries) != 1 {
+		t.Fatalf("audit entries = %d, want 1", len(store.auditEntries))
 	}
 }
 

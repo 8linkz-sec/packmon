@@ -136,27 +136,8 @@ func (h *AdminHandler) renderAdminAdvisoriesPage(w http.ResponseWriter, r *http.
 		advisoriesLoadError = web.Message("admin.advisories.error.load")
 	}
 
-	views := make([]manualAdvisoryView, 0, len(advisories))
-	var editAdvisory *manualAdvisoryView
 	editID := opts.EditID
-	for _, advisory := range advisories {
-		view := manualAdvisoryToView(advisory)
-		views = append(views, view)
-		if editID != "" && advisory.ID == editID {
-			copyValue := view
-			editAdvisory = &copyValue
-		}
-	}
-	if editID != "" && editAdvisory == nil && advisoriesLoadError == "" {
-		advisory, found, err := h.findManualAdvisoryByID(r.Context(), editID)
-		if err != nil {
-			h.logger.Error("admin advisories: failed to load edit advisory", h.adminLogAttrs(r, "error", err, "id", editID)...)
-			advisoriesLoadError = web.Message("admin.advisories.error.load")
-		} else if found {
-			view := manualAdvisoryToView(advisory)
-			editAdvisory = &view
-		}
-	}
+	views, editAdvisory := h.manualAdvisoryPageViews(r, advisories, editID, &advisoriesLoadError)
 
 	formAdvisory := editAdvisory
 	isEditing := editAdvisory != nil
@@ -211,6 +192,30 @@ func (h *AdminHandler) renderAdminAdvisoriesPage(w http.ResponseWriter, r *http.
 	}
 	addAdminBootstrapPageState(data, h.adminBootstrapPageState(r.Context(), r, sess, "admin advisories"))
 	h.renderAdminWithStatus(w, "admin/advisories.html", data, opts.Status)
+}
+
+func (h *AdminHandler) manualAdvisoryPageViews(r *http.Request, advisories []db.ManualAdvisory, editID string, loadError *string) ([]manualAdvisoryView, *manualAdvisoryView) {
+	views := make([]manualAdvisoryView, 0, len(advisories))
+	var editAdvisory *manualAdvisoryView
+	for _, advisory := range advisories {
+		view := manualAdvisoryToView(advisory)
+		views = append(views, view)
+		if editID != "" && advisory.ID == editID {
+			copyValue := view
+			editAdvisory = &copyValue
+		}
+	}
+	if editID != "" && editAdvisory == nil && *loadError == "" {
+		advisory, found, err := h.findManualAdvisoryByID(r.Context(), editID)
+		if err != nil {
+			h.logger.Error("admin advisories: failed to load edit advisory", h.adminLogAttrs(r, "error", err, "id", editID)...)
+			*loadError = web.Message("admin.advisories.error.load")
+		} else if found {
+			view := manualAdvisoryToView(advisory)
+			editAdvisory = &view
+		}
+	}
+	return views, editAdvisory
 }
 
 // HandleAdvisoryCreate handles POST /admin/advisories/create.
@@ -278,65 +283,9 @@ func (h *AdminHandler) loadExistingManualAdvisory(ctx context.Context, advisoryI
 
 func validateManualAdvisoryInput(input manualAdvisoryInput) (manualAdvisoryInput, manualAdvisoryValidationError, error) {
 	var validation manualAdvisoryValidationError
-	if input.FindingType == "" {
-		input.FindingType = "vulnerability"
-	} else if findingType, ok := normalizeAdvisoryFindingType(input.FindingType); ok {
-		input.FindingType = findingType
-	} else {
-		validation.addField("finding_type", web.Message("admin.advisories.field.finding_type"))
-		validation.setMessage(web.Message("admin.advisories.error.invalid_finding_type"))
-	}
-	if input.Ecosystem == "" {
-		validation.addField("ecosystem", web.Message("admin.advisories.field.ecosystem_required"))
-		validation.setMessage(advisoryRequiredFieldsMessage)
-	}
-	if input.Name == "" {
-		validation.addField("name", web.Message("admin.advisories.field.name_required"))
-		validation.setMessage(advisoryRequiredFieldsMessage)
-	}
-	if input.Severity == "" {
-		validation.addField("severity", web.Message("admin.advisories.field.severity_required"))
-		validation.setMessage(advisoryRequiredFieldsMessage)
-	}
-	if input.Summary == "" {
-		validation.addField("summary", web.Message("admin.advisories.field.summary_required"))
-		validation.setMessage(advisoryRequiredFieldsMessage)
-	}
-
-	// The HTML <select> only constrains the browser; a direct request can
-	// submit arbitrary values. Validate against the supported sets so a
-	// mistyped severity cannot silently rank 0 (and never block) and a bogus
-	// ecosystem cannot create findings that never match a real scan.
-	if input.Severity != "" {
-		switch input.Severity {
-		case "CRITICAL", "HIGH", "MEDIUM", "LOW":
-		default:
-			validation.addField("severity", web.Message("admin.advisories.field.severity_required"))
-			validation.setMessage(web.Message("admin.advisories.error.invalid_severity"))
-		}
-	}
-	if input.Ecosystem != "" {
-		ecosystem := domain.Ecosystem(input.Ecosystem)
-		if !ecosystem.Valid() {
-			validation.addField("ecosystem", web.Message("admin.advisories.field.ecosystem_required"))
-			validation.setMessage(web.Message("admin.advisories.error.unknown_ecosystem"))
-		} else if ecosystem.InventoryOnly() {
-			validation.addField("ecosystem", web.Message("admin.advisories.error.inventory_only_unsupported")+".")
-			validation.setMessage(web.Message("admin.advisories.error.inventory_only_unsupported"))
-		}
-	}
-	if len(input.Name) > ManualAdvisoryNameMaxLength {
-		validation.addField("name", advisoryFieldMaxLengthMessage(ManualAdvisoryNameMaxLength))
-		validation.setMessage(advisoryMaxLengthMessage)
-	}
-	if len(input.Summary) > ManualAdvisorySummaryMaxLength {
-		validation.addField("summary", advisoryFieldMaxLengthMessage(ManualAdvisorySummaryMaxLength))
-		validation.setMessage(advisoryMaxLengthMessage)
-	}
-	if len(input.Description) > ManualAdvisoryDescriptionMaxLength {
-		validation.addField("description", advisoryFieldMaxLengthMessage(ManualAdvisoryDescriptionMaxLength))
-		validation.setMessage(advisoryMaxLengthMessage)
-	}
+	validateManualAdvisoryRequiredFields(&input, &validation)
+	validateManualAdvisorySupportedFields(input, &validation)
+	validateManualAdvisoryLengths(input, &validation)
 	if validation.HasErrors() {
 		return input, validation, nil
 	}
@@ -362,6 +311,73 @@ func validateManualAdvisoryInput(input manualAdvisoryInput) (manualAdvisoryInput
 		input.RiskType = ""
 	}
 	return input, manualAdvisoryValidationError{}, nil
+}
+
+func validateManualAdvisoryRequiredFields(input *manualAdvisoryInput, validation *manualAdvisoryValidationError) {
+	if input.FindingType == "" {
+		input.FindingType = "vulnerability"
+	} else if findingType, ok := normalizeAdvisoryFindingType(input.FindingType); ok {
+		input.FindingType = findingType
+	} else {
+		validation.addField("finding_type", web.Message("admin.advisories.field.finding_type"))
+		validation.setMessage(web.Message("admin.advisories.error.invalid_finding_type"))
+	}
+	if input.Ecosystem == "" {
+		validation.addField("ecosystem", web.Message("admin.advisories.field.ecosystem_required"))
+		validation.setMessage(advisoryRequiredFieldsMessage)
+	}
+	if input.Name == "" {
+		validation.addField("name", web.Message("admin.advisories.field.name_required"))
+		validation.setMessage(advisoryRequiredFieldsMessage)
+	}
+	if input.Severity == "" {
+		validation.addField("severity", web.Message("admin.advisories.field.severity_required"))
+		validation.setMessage(advisoryRequiredFieldsMessage)
+	}
+	if input.Summary == "" {
+		validation.addField("summary", web.Message("admin.advisories.field.summary_required"))
+		validation.setMessage(advisoryRequiredFieldsMessage)
+	}
+}
+
+func validateManualAdvisorySupportedFields(input manualAdvisoryInput, validation *manualAdvisoryValidationError) {
+	// The HTML <select> only constrains the browser; a direct request can
+	// submit arbitrary values. Validate against the supported sets so a
+	// mistyped severity cannot silently rank 0 (and never block) and a bogus
+	// ecosystem cannot create findings that never match a real scan.
+	if input.Severity != "" {
+		switch input.Severity {
+		case "CRITICAL", "HIGH", "MEDIUM", "LOW":
+		default:
+			validation.addField("severity", web.Message("admin.advisories.field.severity_required"))
+			validation.setMessage(web.Message("admin.advisories.error.invalid_severity"))
+		}
+	}
+	if input.Ecosystem != "" {
+		ecosystem := domain.Ecosystem(input.Ecosystem)
+		if !ecosystem.Valid() {
+			validation.addField("ecosystem", web.Message("admin.advisories.field.ecosystem_required"))
+			validation.setMessage(web.Message("admin.advisories.error.unknown_ecosystem"))
+		} else if ecosystem.InventoryOnly() {
+			validation.addField("ecosystem", web.Message("admin.advisories.error.inventory_only_unsupported")+".")
+			validation.setMessage(web.Message("admin.advisories.error.inventory_only_unsupported"))
+		}
+	}
+}
+
+func validateManualAdvisoryLengths(input manualAdvisoryInput, validation *manualAdvisoryValidationError) {
+	if len(input.Name) > ManualAdvisoryNameMaxLength {
+		validation.addField("name", advisoryFieldMaxLengthMessage(ManualAdvisoryNameMaxLength))
+		validation.setMessage(advisoryMaxLengthMessage)
+	}
+	if len(input.Summary) > ManualAdvisorySummaryMaxLength {
+		validation.addField("summary", advisoryFieldMaxLengthMessage(ManualAdvisorySummaryMaxLength))
+		validation.setMessage(advisoryMaxLengthMessage)
+	}
+	if len(input.Description) > ManualAdvisoryDescriptionMaxLength {
+		validation.addField("description", advisoryFieldMaxLengthMessage(ManualAdvisoryDescriptionMaxLength))
+		validation.setMessage(advisoryMaxLengthMessage)
+	}
 }
 
 func (h *AdminHandler) renderManualAdvisoryValidationError(w http.ResponseWriter, r *http.Request, sess *auth.Session, input manualAdvisoryInput, isEditing bool, validation manualAdvisoryValidationError) {

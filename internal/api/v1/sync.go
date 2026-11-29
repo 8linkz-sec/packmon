@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +38,19 @@ type syncResponsePayload = synccontract.Response
 func parseSyncCursor(r *http.Request) (db.SyncCursor, error) {
 	var cursor db.SyncCursor
 	query := r.URL.Query()
+	if err := parseSyncCursorOffsets(query, &cursor); err != nil {
+		return db.SyncCursor{}, err
+	}
+	if err := parseSyncCursorKeys(query, &cursor); err != nil {
+		return db.SyncCursor{}, err
+	}
+	if err := parseSyncCursorDone(query, &cursor); err != nil {
+		return db.SyncCursor{}, err
+	}
+	return cursor, nil
+}
+
+func parseSyncCursorOffsets(query url.Values, cursor *db.SyncCursor) error {
 	params := []struct {
 		name   string
 		target *int
@@ -53,11 +67,14 @@ func parseSyncCursor(r *http.Request) (db.SyncCursor, error) {
 		}
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 0 || parsed > syncMaxOffset {
-			return db.SyncCursor{}, fmt.Errorf("invalid %s parameter", param.name)
+			return fmt.Errorf("invalid %s parameter", param.name)
 		}
 		*param.target = parsed
 	}
+	return nil
+}
 
+func parseSyncCursorKeys(query url.Values, cursor *db.SyncCursor) error {
 	cursorParams := []struct {
 		name   string
 		target *string
@@ -79,17 +96,20 @@ func parseSyncCursor(r *http.Request) (db.SyncCursor, error) {
 		// older server started. Only a delta (since window) pages by advisory.
 		if isSyncAdvisoryCursor(raw) && param.target == &cursor.VulnerabilitiesCursor {
 			if strings.TrimSpace(query.Get("since")) == "" {
-				return db.SyncCursor{}, fmt.Errorf("invalid %s parameter: an advisory cursor requires since", param.name)
+				return fmt.Errorf("invalid %s parameter: an advisory cursor requires since", param.name)
 			}
 			*param.target = raw
 			continue
 		}
 		if err := validateSyncCursorKey(raw, param.parts); err != nil {
-			return db.SyncCursor{}, fmt.Errorf("invalid %s parameter", param.name)
+			return fmt.Errorf("invalid %s parameter", param.name)
 		}
 		*param.target = raw
 	}
+	return nil
+}
 
+func parseSyncCursorDone(query url.Values, cursor *db.SyncCursor) error {
 	doneParams := []struct {
 		name   string
 		target *bool
@@ -106,11 +126,11 @@ func parseSyncCursor(r *http.Request) (db.SyncCursor, error) {
 		}
 		parsed, err := strconv.ParseBool(raw)
 		if err != nil {
-			return db.SyncCursor{}, fmt.Errorf("invalid %s parameter", param.name)
+			return fmt.Errorf("invalid %s parameter", param.name)
 		}
 		*param.target = parsed
 	}
-	return cursor, nil
+	return nil
 }
 
 // isSyncAdvisoryCursor reports whether raw is one of the vulnerability cursors

@@ -1029,8 +1029,21 @@ func normalizeImportedVulnerability(feed string, vuln *db.Vulnerability) error {
 	if vuln.EPSSPercentile != nil && !validUnitInterval(*vuln.EPSSPercentile) {
 		return feedImportValidationErrorf("vulnerability import epss_percentile must be between 0 and 1")
 	}
-	for i := range vuln.AffectedPackages {
-		pkg := &vuln.AffectedPackages[i]
+	if err := normalizeImportedAffectedPackages(vuln.AffectedPackages); err != nil {
+		return err
+	}
+
+	vuln.Sources = []db.VulnerabilitySource{{
+		Source:   feed,
+		SourceID: vuln.ID,
+	}}
+
+	return nil
+}
+
+func normalizeImportedAffectedPackages(packages []db.AffectedPackage) error {
+	for i := range packages {
+		pkg := &packages[i]
 		pkg.Ecosystem = strings.ToLower(strings.TrimSpace(pkg.Ecosystem))
 		if !domain.Ecosystem(pkg.Ecosystem).Valid() {
 			return feedImportValidationErrorf("vulnerability import affected_packages[%d].ecosystem is not supported", i)
@@ -1046,11 +1059,6 @@ func normalizeImportedVulnerability(feed string, vuln *db.Vulnerability) error {
 			return err
 		}
 	}
-
-	vuln.Sources = []db.VulnerabilitySource{{
-		Source:   feed,
-		SourceID: vuln.ID,
-	}}
 
 	return nil
 }

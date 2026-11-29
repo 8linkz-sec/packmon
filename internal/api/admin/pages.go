@@ -1098,6 +1098,11 @@ func (h *AdminHandler) loadAdminSettingsAuthState(ctx context.Context, r *http.R
 }
 
 func (h *AdminHandler) applyAdminSettingsRuntimeState(state *adminSettingsViewState) {
+	h.applyConfiguredAdminSettingsRuntimeState(state)
+	h.applyLiveAdminSettingsRuntimeState(state)
+}
+
+func (h *AdminHandler) applyConfiguredAdminSettingsRuntimeState(state *adminSettingsViewState) {
 	if h.cfg != nil {
 		state.ServerMode = string(h.cfg.Server.Mode)
 		state.SyncInterval = formatRuntimeDuration(h.cfg.FeedSync.Interval)
@@ -1123,6 +1128,9 @@ func (h *AdminHandler) applyAdminSettingsRuntimeState(state *adminSettingsViewSt
 			state.RuntimeAdminAuditRetentionDays = retentionDurationDays(h.cfg.Retention.AdminAuditLog)
 		}
 	}
+}
+
+func (h *AdminHandler) applyLiveAdminSettingsRuntimeState(state *adminSettingsViewState) {
 	if h.runtime != nil {
 		if threshold := h.runtime.BlockThreshold(); threshold != "" {
 			state.RuntimeBlockThreshold = threshold

@@ -154,7 +154,11 @@ func TestParseAPIKeyExpiresInDays(t *testing.T) {
 	if preset, _ := parseAPIKeyExpiresInDays("7", "999", now); preset == nil || !preset.Equal(now.Add(7*24*time.Hour)) {
 		t.Fatalf("preset selection honored custom field = %v, want now+7d", preset)
 	}
+	assertInvalidAPIKeyExpiryDurations(t, now)
+}
 
+func assertInvalidAPIKeyExpiryDurations(t *testing.T, now time.Time) {
+	t.Helper()
 	if _, err := parseAPIKeyExpiresInDays(apiKeyExpiresCustomValue, "", now); err == nil || !strings.Contains(err.Error(), "required") {
 		t.Fatalf("custom with blank days error = %v, want required", err)
 	}

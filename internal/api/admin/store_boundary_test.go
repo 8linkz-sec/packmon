@@ -65,7 +65,11 @@ func TestAdminStoreAdapterForwardsPagingAndPreservesErrors(t *testing.T) {
 	if spy.auditCtx != ctx || spy.auditLimit != 19 || spy.auditOffset != 38 {
 		t.Fatalf("audit paging arguments = ctx:%v limit:%d offset:%d", spy.auditCtx == ctx, spy.auditLimit, spy.auditOffset)
 	}
+	assertAdminStoreAdapterPagingErrors(t, ctx)
+}
 
+func assertAdminStoreAdapterPagingErrors(t *testing.T, ctx context.Context) {
+	t.Helper()
 	queueErr := errors.New("native queue paging failed")
 	auditErr := errors.New("native audit paging failed")
 	failingPager := &adminPagingSpyStore{Store: devstore.NewStore(), queueErr: queueErr, auditErr: auditErr}
@@ -174,23 +178,28 @@ func TestCountUnknownSeverityFindingsCoversFallbackAndErrors(t *testing.T) {
 	})
 
 	t.Run("dedicated counter error does not fall back", func(t *testing.T) {
-		sentinel := errors.New("dedicated counter failed")
-		dashboard := &adminDashboardStatsStore{
-			Store: devstore.NewStore(),
-			stats: &db.DashboardStatsResult{BySeverity: map[string]int{"UNKNOWN": 99}},
-		}
-		store := &adminUnknownSeverityCounterStore{adminDashboardStatsStore: dashboard, err: sentinel}
-		count, err := (dbAdminStoreAdapter{Store: store}).CountUnknownSeverityFindings(context.Background())
-		if count != 0 || err != sentinel {
-			t.Fatalf("CountUnknownSeverityFindings = %d, %v; want 0 and sentinel", count, err)
-		}
-		if !store.called {
-			t.Fatal("dedicated counter was not called")
-		}
-		if dashboard.calls != 0 {
-			t.Fatalf("DashboardStats called %d times after dedicated counter error", dashboard.calls)
-		}
+		assertDedicatedUnknownSeverityCounterError(t)
 	})
+}
+
+func assertDedicatedUnknownSeverityCounterError(t *testing.T) {
+	t.Helper()
+	sentinel := errors.New("dedicated counter failed")
+	dashboard := &adminDashboardStatsStore{
+		Store: devstore.NewStore(),
+		stats: &db.DashboardStatsResult{BySeverity: map[string]int{"UNKNOWN": 99}},
+	}
+	store := &adminUnknownSeverityCounterStore{adminDashboardStatsStore: dashboard, err: sentinel}
+	count, err := (dbAdminStoreAdapter{Store: store}).CountUnknownSeverityFindings(context.Background())
+	if count != 0 || err != sentinel {
+		t.Fatalf("CountUnknownSeverityFindings = %d, %v; want 0 and sentinel", count, err)
+	}
+	if !store.called {
+		t.Fatal("dedicated counter was not called")
+	}
+	if dashboard.calls != 0 {
+		t.Fatalf("DashboardStats called %d times after dedicated counter error", dashboard.calls)
+	}
 }
 
 type adminPagingSpyStore struct {

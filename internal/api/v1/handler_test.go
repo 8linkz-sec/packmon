@@ -1423,34 +1423,38 @@ func TestHandleCheckRejectsNonJSONContentType(t *testing.T) {
 		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-
-			store := &stubStore{}
-			h := newTestHandler(store)
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/check", strings.NewReader(`{"packages":[]}`))
-			if tt.contentType != "" {
-				req.Header.Set("Content-Type", tt.contentType)
-			}
-			rr := httptest.NewRecorder()
-
-			h.HandleCheck(rr, req)
-
-			if rr.Code != http.StatusUnsupportedMediaType {
-				t.Fatalf("status = %d, want 415: %s", rr.Code, rr.Body.String())
-			}
-			var body errorJSON
-			if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
-				t.Fatalf("error response body is not JSON: %v; body=%q", err, rr.Body.String())
-			}
-			if body.Code != "unsupported" {
-				t.Fatalf("code = %q, want unsupported", body.Code)
-			}
-			if !strings.Contains(body.Error, "Content-Type") {
-				t.Fatalf("error = %q, want Content-Type validation message", body.Error)
-			}
-			if len(store.scanLogEntries) != 0 || len(store.vulnerabilityQueriesSnapshot()) != 0 {
-				t.Fatalf("request reached scan work: scan_logs=%d queries=%+v", len(store.scanLogEntries), store.vulnerabilityQueriesSnapshot())
-			}
+			assertCheckRejectsNonJSONContentType(t, tt.contentType)
 		})
+	}
+}
+
+func assertCheckRejectsNonJSONContentType(t *testing.T, contentType string) {
+	t.Helper()
+	store := &stubStore{}
+	h := newTestHandler(store)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/check", strings.NewReader(`{"packages":[]}`))
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	rr := httptest.NewRecorder()
+
+	h.HandleCheck(rr, req)
+
+	if rr.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("status = %d, want 415: %s", rr.Code, rr.Body.String())
+	}
+	var body errorJSON
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("error response body is not JSON: %v; body=%q", err, rr.Body.String())
+	}
+	if body.Code != "unsupported" {
+		t.Fatalf("code = %q, want unsupported", body.Code)
+	}
+	if !strings.Contains(body.Error, "Content-Type") {
+		t.Fatalf("error = %q, want Content-Type validation message", body.Error)
+	}
+	if len(store.scanLogEntries) != 0 || len(store.vulnerabilityQueriesSnapshot()) != 0 {
+		t.Fatalf("request reached scan work: scan_logs=%d queries=%+v", len(store.scanLogEntries), store.vulnerabilityQueriesSnapshot())
 	}
 }
 

@@ -171,12 +171,16 @@ func TestHandleLogin_Success(t *testing.T) {
 	if location != "/admin/" {
 		t.Errorf("Location = %q, want /admin/", location)
 	}
+	assertSuccessfulLoginSessionAndAudit(t, resp, sess.ID, store)
+}
 
+func assertSuccessfulLoginSessionAndAudit(t *testing.T, resp *http.Response, previousSessionID string, store *adminStoreStub) {
+	t.Helper()
 	// A new session cookie should be set.
 	foundNewSession := false
 	for _, c := range resp.Cookies() {
 		if c.Name == auth.SessionCookieName && c.Value != "" {
-			if c.Value == sess.ID {
+			if c.Value == previousSessionID {
 				t.Fatal("successful login reused the pre-auth session ID for the admin session")
 			}
 			foundNewSession = true

@@ -158,34 +158,39 @@ func TestAdminFeedFormRestartMismatchDimensions(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			interval := runtimeFeed.SyncInterval
-			override := db.FeedConfig{
-				FeedName:     runtimeFeed.Name,
-				Enabled:      runtimeFeed.Enabled,
-				Mode:         string(runtimeFeed.Mode),
-				SyncInterval: &interval,
-				APIKey:       runtimeFeed.APIKey,
-			}
-			tt.mutate(&override)
-
-			row := buildAdminFeedFormRow(nil, runtimeFeed, override, true)
-			if row.PendingRestart != tt.wantPending {
-				t.Fatalf("PendingRestart = %v, want %v: %+v", row.PendingRestart, tt.wantPending, row)
-			}
-			if row.SyncInterval != tt.wantInterval {
-				t.Fatalf("SyncInterval = %q, want %q", row.SyncInterval, tt.wantInterval)
-			}
-			if row.OverrideClass() != "pm-badge-status-configured" {
-				t.Fatalf("OverrideClass = %q", row.OverrideClass())
-			}
-			wantClass := "pm-badge-status-healthy"
-			if tt.wantPending {
-				wantClass = "pm-badge-status-warning"
-			}
-			if row.RuntimeMatchClass() != wantClass {
-				t.Fatalf("RuntimeMatchClass = %q, want %q", row.RuntimeMatchClass(), wantClass)
-			}
+			assertFeedFormRestartMismatch(t, runtimeFeed, tt.mutate, tt.wantPending, tt.wantInterval)
 		})
+	}
+}
+
+func assertFeedFormRestartMismatch(t *testing.T, runtimeFeed config.FeedSettings, mutate func(*db.FeedConfig), wantPending bool, wantInterval string) {
+	t.Helper()
+	interval := runtimeFeed.SyncInterval
+	override := db.FeedConfig{
+		FeedName:     runtimeFeed.Name,
+		Enabled:      runtimeFeed.Enabled,
+		Mode:         string(runtimeFeed.Mode),
+		SyncInterval: &interval,
+		APIKey:       runtimeFeed.APIKey,
+	}
+	mutate(&override)
+
+	row := buildAdminFeedFormRow(nil, runtimeFeed, override, true)
+	if row.PendingRestart != wantPending {
+		t.Fatalf("PendingRestart = %v, want %v: %+v", row.PendingRestart, wantPending, row)
+	}
+	if row.SyncInterval != wantInterval {
+		t.Fatalf("SyncInterval = %q, want %q", row.SyncInterval, wantInterval)
+	}
+	if row.OverrideClass() != "pm-badge-status-configured" {
+		t.Fatalf("OverrideClass = %q", row.OverrideClass())
+	}
+	wantClass := "pm-badge-status-healthy"
+	if wantPending {
+		wantClass = "pm-badge-status-warning"
+	}
+	if row.RuntimeMatchClass() != wantClass {
+		t.Fatalf("RuntimeMatchClass = %q, want %q", row.RuntimeMatchClass(), wantClass)
 	}
 }
 
@@ -304,7 +309,11 @@ func TestAdminFeedRowsMergeRuntimeConfigAndStoreStatus(t *testing.T) {
 	if vulncheck.APIKeyState != "missing" || vulncheck.Status != "warning" || vulncheck.StatusReason() != "required API key not configured" {
 		t.Fatalf("vulncheck row = %+v", vulncheck)
 	}
+	assertAdminFeedDiagnosticRows(t, rows)
+}
 
+func assertAdminFeedDiagnosticRows(t *testing.T, rows []adminFeedRow) {
+	t.Helper()
 	custom := findAdminFeedRow(t, rows, "custom-feed")
 	if custom.FeedName != "CUSTOM-FEED" || custom.Status != "warning" {
 		t.Fatalf("custom status row = %+v", custom)
@@ -375,7 +384,11 @@ func TestAdminFeedFormRowsReflectOverridesAndRestartState(t *testing.T) {
 		t.Fatalf("sync interval help = %q", vulncheck.SyncIntervalHelp)
 	}
 	requireFeedModeOptions(t, vulncheck.ModeOptions, config.FeedModeSelf, config.FeedModeExternal)
+	assertUnchangedAdminFeedFormRows(t, rows)
+}
 
+func assertUnchangedAdminFeedFormRows(t *testing.T, rows []adminFeedFormRow) {
+	t.Helper()
 	osv := findAdminFeedFormRow(t, rows, "osv")
 	if osv.OverrideActive || osv.PendingRestart {
 		t.Fatalf("osv should have no override: %+v", osv)
