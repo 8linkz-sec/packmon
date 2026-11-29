@@ -213,30 +213,9 @@ func assertQueueJobTimestampKeys(t *testing.T, rows []map[string]json.RawMessage
 
 func TestSetAdminAuditQueueJobsDetailSerializationBoundaries(t *testing.T) {
 	t.Parallel()
-
-	if err := SetAdminAuditQueueJobsDetail(nil, "jobs", nil); err != nil {
-		t.Fatalf("SetAdminAuditQueueJobsDetail(nil entry) error = %v", err)
-	}
-	malformed := &AdminAuditEntry{Details: json.RawMessage(`{"broken"`)}
-	malformedBefore := append(json.RawMessage(nil), malformed.Details...)
-	if err := SetAdminAuditQueueJobsDetail(malformed, "jobs", []RefreshJob{{ID: 1}}); err == nil {
-		t.Fatal("SetAdminAuditQueueJobsDetail(malformed outer JSON) error = nil")
-	}
-	if !reflect.DeepEqual(malformed.Details, malformedBefore) {
-		t.Fatalf("failed queue detail update mutated Details from %q to %q", malformedBefore, malformed.Details)
-	}
-
-	entry := &AdminAuditEntry{Details: json.RawMessage(`{"preserved":"yes","jobs":"old"}`)}
-	if err := SetAdminAuditQueueJobsDetail(entry, "jobs", nil); err != nil {
-		t.Fatalf("SetAdminAuditQueueJobsDetail(nil jobs) error = %v", err)
-	}
+	assertQueueJobDetailUpdateFailures(t)
+	entry := assertQueueJobDetailNilJobs(t)
 	var details map[string]string
-	if err := json.Unmarshal(entry.Details, &details); err != nil {
-		t.Fatalf("details JSON = %s: %v", entry.Details, err)
-	}
-	if details["preserved"] != "yes" || details["jobs"] != "[]" {
-		t.Fatalf("nil jobs details = %#v, want preserved field and []", details)
-	}
 
 	requested := time.Date(2026, 6, 24, 12, 0, 0, 123456789, time.FixedZone("CEST", 2*60*60))
 	processed := time.Date(2026, 6, 24, 11, 0, 1, 987654321, time.UTC)
@@ -282,6 +261,37 @@ func TestSetAdminAuditQueueJobsDetailSerializationBoundaries(t *testing.T) {
 			t.Fatalf("zero timestamp row contains %s: %s", key, details["jobs"])
 		}
 	}
+}
+
+func assertQueueJobDetailUpdateFailures(t *testing.T) {
+	t.Helper()
+	if err := SetAdminAuditQueueJobsDetail(nil, "jobs", nil); err != nil {
+		t.Fatalf("SetAdminAuditQueueJobsDetail(nil entry) error = %v", err)
+	}
+	malformed := &AdminAuditEntry{Details: json.RawMessage(`{"broken"`)}
+	malformedBefore := append(json.RawMessage(nil), malformed.Details...)
+	if err := SetAdminAuditQueueJobsDetail(malformed, "jobs", []RefreshJob{{ID: 1}}); err == nil {
+		t.Fatal("SetAdminAuditQueueJobsDetail(malformed outer JSON) error = nil")
+	}
+	if !reflect.DeepEqual(malformed.Details, malformedBefore) {
+		t.Fatalf("failed queue detail update mutated Details from %q to %q", malformedBefore, malformed.Details)
+	}
+}
+
+func assertQueueJobDetailNilJobs(t *testing.T) *AdminAuditEntry {
+	t.Helper()
+	entry := &AdminAuditEntry{Details: json.RawMessage(`{"preserved":"yes","jobs":"old"}`)}
+	if err := SetAdminAuditQueueJobsDetail(entry, "jobs", nil); err != nil {
+		t.Fatalf("SetAdminAuditQueueJobsDetail(nil jobs) error = %v", err)
+	}
+	var details map[string]string
+	if err := json.Unmarshal(entry.Details, &details); err != nil {
+		t.Fatalf("details JSON = %s: %v", entry.Details, err)
+	}
+	if details["preserved"] != "yes" || details["jobs"] != "[]" {
+		t.Fatalf("nil jobs details = %#v, want preserved field and []", details)
+	}
+	return entry
 }
 
 func TestStoreLifecycleSyncContractRequiresAtomicReplacement(t *testing.T) {
