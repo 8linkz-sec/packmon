@@ -74,27 +74,35 @@ func mavenProjectDeclaresDependencies(root, dir string, opts GenerateOptions, vi
 	if err != nil {
 		return false, err
 	}
-	var project struct {
-		Dependencies []struct {
-			GroupID    string `xml:"groupId"`
-			ArtifactID string `xml:"artifactId"`
-			Scope      string `xml:"scope"`
-		} `xml:"dependencies>dependency"`
-		Modules []string `xml:"modules>module"`
-	}
+	var project mavenProjectManifest
 	if err := xml.Unmarshal(data, &project); err != nil {
 		return false, err
 	}
 	for _, dep := range project.Dependencies {
-		if strings.TrimSpace(dep.GroupID) == "" || strings.TrimSpace(dep.ArtifactID) == "" {
-			continue
+		if mavenDependencyDeclared(dep, opts.IncludeDev) {
+			return true, nil
 		}
-		if strings.EqualFold(strings.TrimSpace(dep.Scope), "test") && !opts.IncludeDev {
-			continue
-		}
-		return true, nil
 	}
-	for _, module := range project.Modules {
+	return mavenModuleDeclaresDependencies(root, dir, opts, visited, project.Modules)
+}
+
+type mavenProjectManifest struct {
+	Dependencies []mavenDependency `xml:"dependencies>dependency"`
+	Modules      []string          `xml:"modules>module"`
+}
+
+type mavenDependency struct {
+	GroupID    string `xml:"groupId"`
+	ArtifactID string `xml:"artifactId"`
+	Scope      string `xml:"scope"`
+}
+
+func mavenDependencyDeclared(dep mavenDependency, includeDev bool) bool {
+	return strings.TrimSpace(dep.GroupID) != "" && strings.TrimSpace(dep.ArtifactID) != "" && (includeDev || !strings.EqualFold(strings.TrimSpace(dep.Scope), "test"))
+}
+
+func mavenModuleDeclaresDependencies(root, dir string, opts GenerateOptions, visited map[string]struct{}, modules []string) (bool, error) {
+	for _, module := range modules {
 		module = strings.TrimSpace(module)
 		if module == "" {
 			continue

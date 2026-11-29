@@ -85,61 +85,72 @@ func requirementsDeclareDependenciesSeen(root, path string, seen map[string]stru
 	}
 	seen[abs] = struct{}{}
 
-	var scanner *bufio.Scanner
-	if strings.TrimSpace(root) != "" {
-		data, err := readAutoSBOMManifestScoped(root, path)
-		if err != nil {
-			return false, err
-		}
-		scanner = bufio.NewScanner(bytes.NewReader(data))
-	} else {
-		file, err := os.Open(path) // #nosec G304 -- path comes from a bounded local manifest walk.
-		if err != nil {
-			return false, err
-		}
-		defer func() { _ = file.Close() }()
-		scanner = bufio.NewScanner(file)
+	scanner, closeFile, err := openRequirementsScanner(root, path)
+	if err != nil {
+		return false, err
 	}
+	defer closeFile()
 
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if hash := strings.Index(line, " #"); hash >= 0 {
-			line = strings.TrimSpace(line[:hash])
-		}
+		line := normalizedRequirementLine(scanner.Text())
 		if line == "" {
 			continue
 		}
-		if include, ok := requirementsIncludePath(line); ok {
-			if !filepath.IsAbs(include) {
-				include = filepath.Join(filepath.Dir(path), include)
-			}
-			declares, err := requirementsDeclareDependenciesSeen(root, include, seen)
-			if err != nil {
-				if errors.Is(err, errScanRootEscape) {
-					return false, err
-				}
-				return true, nil
-			}
-			if declares {
-				return true, nil
-			}
-			continue
+		declares, err := requirementLineDeclares(root, path, line, seen)
+		if err != nil || declares {
+			return declares, err
 		}
-		if strings.HasPrefix(line, "--editable") || strings.HasPrefix(line, "-e ") {
-			return true, nil
-		}
-		if strings.HasPrefix(line, "-") {
-			continue
-		}
-		return true, nil
 	}
 	if err := scanner.Err(); err != nil {
 		return false, err
 	}
 	return false, nil
+}
+
+func normalizedRequirementLine(raw string) string {
+	line := strings.TrimSpace(raw)
+	if strings.HasPrefix(line, "#") {
+		return ""
+	}
+	if hash := strings.Index(line, " #"); hash >= 0 {
+		return strings.TrimSpace(line[:hash])
+	}
+	return line
+}
+
+func openRequirementsScanner(root, path string) (*bufio.Scanner, func(), error) {
+	if strings.TrimSpace(root) != "" {
+		data, err := readAutoSBOMManifestScoped(root, path)
+		if err != nil {
+			return nil, nil, err
+		}
+		return bufio.NewScanner(bytes.NewReader(data)), func() {}, nil
+	}
+	file, err := os.Open(path) // #nosec G304 -- path comes from a bounded local manifest walk.
+	if err != nil {
+		return nil, nil, err
+	}
+	return bufio.NewScanner(file), func() { _ = file.Close() }, nil
+}
+
+func requirementLineDeclares(root, path, line string, seen map[string]struct{}) (bool, error) {
+	if include, ok := requirementsIncludePath(line); ok {
+		if !filepath.IsAbs(include) {
+			include = filepath.Join(filepath.Dir(path), include)
+		}
+		declares, err := requirementsDeclareDependenciesSeen(root, include, seen)
+		if errors.Is(err, errScanRootEscape) {
+			return false, err
+		}
+		if err != nil {
+			return true, nil
+		}
+		return declares, nil
+	}
+	if strings.HasPrefix(line, "--editable") || strings.HasPrefix(line, "-e ") {
+		return true, nil
+	}
+	return !strings.HasPrefix(line, "-"), nil
 }
 
 func requirementsIncludePath(line string) (string, bool) {
@@ -221,22 +232,25 @@ func poetryLockDeclaresDependencies(data []byte, includeDev bool) bool {
 		return true
 	}
 	for _, pkg := range lock.Package {
-		if strings.TrimSpace(pkg.Name) == "" {
-			continue
-		}
-		if includeDev {
-			return true
-		}
-		if strings.TrimSpace(pkg.Category) == "" && len(pkg.Groups) == 0 {
-			return true
-		}
-		if strings.EqualFold(strings.TrimSpace(pkg.Category), "main") {
-			return true
-		}
-		for _, group := range pkg.Groups {
-			if strings.EqualFold(strings.TrimSpace(group), "main") {
+		if strings.TrimSpace(pkg.Name) != "" {
+			if includeDev || poetryLockIsMain(pkg.Category, pkg.Groups) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+func poetryLockIsMain(category string, groups []string) bool {
+	if strings.TrimSpace(category) == "" && len(groups) == 0 {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(category), "main") {
+		return true
+	}
+	for _, group := range groups {
+		if strings.EqualFold(strings.TrimSpace(group), "main") {
+			return true
 		}
 	}
 	return false

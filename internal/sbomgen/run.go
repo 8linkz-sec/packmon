@@ -90,13 +90,8 @@ func Run(ctx context.Context, cfg Config) (result Result, err error) {
 	success := false
 	defer func() {
 		if !success {
-			var cleanupErr error
-			if cfg.KeepSBOMDir != "" {
-				cleanupErr = errors.Join(cleanupErr, removeFiles(created))
-			}
-			cleanupErr = errors.Join(cleanupErr, failureCleanup())
-			if cleanupErr != nil {
-				err = errors.Join(err, fmt.Errorf("cleanup generated SBOMs: %w", cleanupErr))
+			if cleanupErr := cleanupFailedGeneration(cfg.KeepSBOMDir, created, failureCleanup); cleanupErr != nil {
+				err = errors.Join(err, cleanupErr)
 			}
 		}
 	}()
@@ -109,49 +104,69 @@ func Run(ctx context.Context, cfg Config) (result Result, err error) {
 		nameTag = sbomSnapshotTag(cfg.Now().UTC())
 	}
 	for _, d := range detections {
-		gen, ok := cfg.Registry[d.Ecosystem]
-		if !ok {
-			return Result{}, fmt.Errorf("no SBOM generator registered for ecosystem %q", d.Ecosystem)
-		}
-		if err := ensureTool(ctx, cfg, gen); err != nil {
-			return Result{}, fmt.Errorf("%s: %w", d.DisplayPath, err)
-		}
-
-		outPath, err := reserveUniqueOutputPath(outDir, d, usedNames, nameTag)
-		if err != nil {
-			return Result{}, err
-		}
-		if cfg.KeepSBOMDir != "" {
+		outPath, err := generateDetection(ctx, cfg, d, outDir, usedNames, nameTag, opts)
+		if cfg.KeepSBOMDir != "" && outPath != "" {
 			created = append(created, outPath)
 		}
-
-		genCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-		err = gen.Generate(genCtx, d, outPath, opts, cfg.Runner)
-		cancel()
-		if err != nil {
-			return Result{}, fmt.Errorf("generate SBOM for %s: %w", d.DisplayPath, err)
-		}
-		if err := normalizeGeneratedSBOMFile(outPath); err != nil {
-			return Result{}, err
-		}
-		packages, skipped, err := validateGeneratedSBOM(outPath)
 		if err != nil {
 			return Result{}, err
-		}
-		if packages == 0 {
-			declares, err := gen.DeclaresDependencies(d, opts)
-			if err != nil {
-				return Result{}, fmt.Errorf("check declared dependencies for %s: %w", d.DisplayPath, err)
-			}
-			if declares {
-				return Result{}, fmt.Errorf("%s declares dependencies but generated SBOM imported 0 packages (skipped components: %d)", d.DisplayPath, skipped)
-			}
 		}
 		paths = append(paths, outPath)
 	}
 
 	success = true
 	return Result{SBOMPaths: paths, Cleanup: successCleanup}, nil
+}
+
+func cleanupFailedGeneration(keepDir string, created []string, failureCleanup func() error) error {
+	var cleanupErr error
+	if keepDir != "" {
+		cleanupErr = errors.Join(cleanupErr, removeFiles(created))
+	}
+	cleanupErr = errors.Join(cleanupErr, failureCleanup())
+	if cleanupErr != nil {
+		return fmt.Errorf("cleanup generated SBOMs: %w", cleanupErr)
+	}
+	return nil
+}
+
+func generateDetection(ctx context.Context, cfg Config, d Detection, outDir string, usedNames map[string]int, nameTag string, opts GenerateOptions) (string, error) {
+	gen, ok := cfg.Registry[d.Ecosystem]
+	if !ok {
+		return "", fmt.Errorf("no SBOM generator registered for ecosystem %q", d.Ecosystem)
+	}
+	if err := ensureTool(ctx, cfg, gen); err != nil {
+		return "", fmt.Errorf("%s: %w", d.DisplayPath, err)
+	}
+	outPath, err := reserveUniqueOutputPath(outDir, d, usedNames, nameTag)
+	if err != nil {
+		return "", err
+	}
+	genCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	err = gen.Generate(genCtx, d, outPath, opts, cfg.Runner)
+	cancel()
+	if err != nil {
+		return outPath, fmt.Errorf("generate SBOM for %s: %w", d.DisplayPath, err)
+	}
+	if err := normalizeGeneratedSBOMFile(outPath); err != nil {
+		return outPath, err
+	}
+	return outPath, validateDetectionDependencies(gen, d, opts, outPath)
+}
+
+func validateDetectionDependencies(gen Generator, d Detection, opts GenerateOptions, outPath string) error {
+	packages, skipped, err := validateGeneratedSBOM(outPath)
+	if err != nil || packages != 0 {
+		return err
+	}
+	declares, err := gen.DeclaresDependencies(d, opts)
+	if err != nil {
+		return fmt.Errorf("check declared dependencies for %s: %w", d.DisplayPath, err)
+	}
+	if declares {
+		return fmt.Errorf("%s declares dependencies but generated SBOM imported 0 packages (skipped components: %d)", d.DisplayPath, skipped)
+	}
+	return nil
 }
 
 func normalizeConfig(cfg Config) Config {
