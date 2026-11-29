@@ -39,29 +39,8 @@ func packageFromPURL(raw string, requireVersion bool) (domain.Package, bool) {
 		return domain.Package{}, false
 	}
 
-	identity := body
-	if idx := strings.IndexAny(identity, "?#"); idx >= 0 {
-		identity = identity[:idx]
-	}
-
-	versionIdx := strings.LastIndex(identity, "@")
-	if versionIdx < 0 {
-		if requireVersion {
-			return domain.Package{}, false
-		}
-		versionIdx = len(identity)
-	}
-
-	beforeVersion := identity[:versionIdx]
-	version := ""
-	if versionIdx < len(identity) {
-		decodedVersion, ok := decodePURLVersion(identity[versionIdx+1:])
-		if !ok {
-			return domain.Package{}, false
-		}
-		version = decodedVersion
-	}
-	if requireVersion && strings.TrimSpace(version) == "" {
+	beforeVersion, version, ok := splitPURLIdentityVersion(body, requireVersion)
+	if !ok {
 		return domain.Package{}, false
 	}
 
@@ -86,6 +65,31 @@ func packageFromPURL(raw string, requireVersion bool) (domain.Package, bool) {
 		Version:   version,
 		Ecosystem: ecosystem,
 	}, true
+}
+
+func splitPURLIdentityVersion(body string, requireVersion bool) (beforeVersion, version string, ok bool) {
+	identity := body
+	if idx := strings.IndexAny(identity, "?#"); idx >= 0 {
+		identity = identity[:idx]
+	}
+	versionIdx := strings.LastIndex(identity, "@")
+	if versionIdx < 0 {
+		if requireVersion {
+			return "", "", false
+		}
+		versionIdx = len(identity)
+	}
+	beforeVersion = identity[:versionIdx]
+	if versionIdx < len(identity) {
+		version, ok = decodePURLVersion(identity[versionIdx+1:])
+		if !ok {
+			return "", "", false
+		}
+	}
+	if requireVersion && strings.TrimSpace(version) == "" {
+		return "", "", false
+	}
+	return beforeVersion, version, true
 }
 
 func stripPURLSuffix(version string) string {

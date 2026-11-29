@@ -27,37 +27,45 @@ func BuildReversingLabsPURL(ecosystem, name, version string) (string, bool) {
 	case "pypi", "gem", "nuget":
 		return "pkg:" + ecosystem + "/" + escapeComponent(name) + "@" + escapedVersion, true
 	case "npm":
-		if strings.HasPrefix(name, "@") {
-			scopeAndName := strings.TrimPrefix(name, "@")
-			scope, pkg, ok := strings.Cut(scopeAndName, "/")
-			if ok {
-				scope = strings.TrimSpace(scope)
-				pkg = strings.TrimSpace(pkg)
-				if scope == "" || pkg == "" {
-					return "", false
-				}
-				return "pkg:npm/%40" + escapeComponent(scope) + "/" + escapeComponent(pkg) + "@" + escapedVersion, true
-			}
-			if strings.TrimSpace(scopeAndName) == "" {
-				return "", false
-			}
-			return "pkg:npm/%40" + escapeComponent(scopeAndName) + "@" + escapedVersion, true
-		}
-		return "pkg:npm/" + escapeComponent(name) + "@" + escapedVersion, true
+		return buildNPMPURL(name, escapedVersion)
 	case "maven":
-		groupID, artifactID, ok := strings.Cut(name, ":")
-		if !ok {
-			return "", false
-		}
-		groupID = strings.TrimSpace(groupID)
-		artifactID = strings.TrimSpace(artifactID)
-		if groupID == "" || artifactID == "" {
-			return "", false
-		}
-		return "pkg:maven/" + escapeComponent(groupID) + "/" + escapeComponent(artifactID) + "@" + escapedVersion, true
+		return buildMavenPURL(name, escapedVersion)
 	default:
 		return "", false
 	}
+}
+
+func buildNPMPURL(name, escapedVersion string) (string, bool) {
+	if !strings.HasPrefix(name, "@") {
+		return "pkg:npm/" + escapeComponent(name) + "@" + escapedVersion, true
+	}
+	scopeAndName := strings.TrimPrefix(name, "@")
+	scope, pkg, ok := strings.Cut(scopeAndName, "/")
+	if ok {
+		scope = strings.TrimSpace(scope)
+		pkg = strings.TrimSpace(pkg)
+		if scope == "" || pkg == "" {
+			return "", false
+		}
+		return "pkg:npm/%40" + escapeComponent(scope) + "/" + escapeComponent(pkg) + "@" + escapedVersion, true
+	}
+	if strings.TrimSpace(scopeAndName) == "" {
+		return "", false
+	}
+	return "pkg:npm/%40" + escapeComponent(scopeAndName) + "@" + escapedVersion, true
+}
+
+func buildMavenPURL(name, escapedVersion string) (string, bool) {
+	groupID, artifactID, ok := strings.Cut(name, ":")
+	if !ok {
+		return "", false
+	}
+	groupID = strings.TrimSpace(groupID)
+	artifactID = strings.TrimSpace(artifactID)
+	if groupID == "" || artifactID == "" {
+		return "", false
+	}
+	return "pkg:maven/" + escapeComponent(groupID) + "/" + escapeComponent(artifactID) + "@" + escapedVersion, true
 }
 
 func SupportsReversingLabsPackage(ecosystem, name, version string) bool {

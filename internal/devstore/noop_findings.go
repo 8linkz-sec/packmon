@@ -27,30 +27,29 @@ func (s *Store) FindVulnerabilities(_ context.Context, ecosystem, name, version 
 			if !noopAffectsVersion(pkg.Ecosystem, version, string(pkg.VersionRanges), string(pkg.VersionsAffected)) {
 				continue
 			}
-			source := "unknown"
-			if len(vuln.Sources) > 0 && strings.TrimSpace(vuln.Sources[0].Source) != "" {
-				source = vuln.Sources[0].Source
-			}
-			title := vuln.Summary
-			if title == "" {
-				title = vuln.ID
-			}
-			findings = append(findings, domain.Finding{
-				Name:       name,
-				Version:    version,
-				Ecosystem:  domain.Ecosystem(ecosystem),
-				Type:       domain.FindingTypeVulnerability,
-				Severity:   domain.Severity(strings.ToUpper(strings.TrimSpace(vuln.Severity))),
-				AdvisoryID: vuln.ID,
-				Title:      title,
-				FixedVersion: versionpkg.ExtractFixedVersionConstraintFor(
-					version, string(pkg.VersionRanges), ecosystem,
-				),
-				Source: source,
-			})
+			findings = append(findings, noopVulnerabilityFinding(vuln, pkg, name, version))
 		}
 	}
 	return findings, nil
+}
+
+func noopVulnerabilityFinding(vuln db.Vulnerability, pkg db.AffectedPackage, name, version string) domain.Finding {
+	source := "unknown"
+	if len(vuln.Sources) > 0 && strings.TrimSpace(vuln.Sources[0].Source) != "" {
+		source = vuln.Sources[0].Source
+	}
+	title := vuln.Summary
+	if title == "" {
+		title = vuln.ID
+	}
+	return domain.Finding{
+		Name: name, Version: version, Ecosystem: domain.Ecosystem(pkg.Ecosystem),
+		Type:       domain.FindingTypeVulnerability,
+		Severity:   domain.Severity(strings.ToUpper(strings.TrimSpace(vuln.Severity))),
+		AdvisoryID: vuln.ID, Title: title,
+		FixedVersion: versionpkg.ExtractFixedVersionConstraintFor(version, string(pkg.VersionRanges), pkg.Ecosystem),
+		Source:       source,
+	}
 }
 
 // noopAffectsVersion reports whether version falls inside the vulnerability or

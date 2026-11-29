@@ -117,19 +117,10 @@ func OverallFeedStatus(statuses []db.FeedSyncStatus, opts HealthOptions) string 
 		if overallStatusExcludedFeeds[strings.ToLower(strings.TrimSpace(status.FeedName))] {
 			continue
 		}
-		health := FeedStatusHealth(status, opts).Status
-		if health == "disabled" {
-			continue
-		}
-		if health == "configured" {
-			configuredOnly = true
-			continue
-		}
-		active = true
-		if health == "pending" && HasFreshFeedEntries(status, opts) {
-			continue
-		}
-		if health != "healthy" {
+		isActive, isConfigured, degraded := aggregateFeedHealth(status, opts)
+		active = active || isActive
+		configuredOnly = configuredOnly || isConfigured
+		if degraded {
 			return "degraded"
 		}
 	}
@@ -140,6 +131,22 @@ func OverallFeedStatus(statuses []db.FeedSyncStatus, opts HealthOptions) string 
 		return "degraded"
 	}
 	return "healthy"
+}
+
+func aggregateFeedHealth(status db.FeedSyncStatus, opts HealthOptions) (active, configured, degraded bool) {
+	health := FeedStatusHealth(status, opts).Status
+	switch health {
+	case "disabled":
+		return false, false, false
+	case "configured":
+		return false, true, false
+	case "healthy":
+		return true, false, false
+	case "pending":
+		return true, false, !HasFreshFeedEntries(status, opts)
+	default:
+		return true, false, true
+	}
 }
 
 // HasFreshFeedEntries reports whether a status row still represents usable

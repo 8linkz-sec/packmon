@@ -128,49 +128,57 @@ func ParseComposeImages(r io.Reader, sourceFile string) ([]Image, error) {
 	}
 	var images []Image
 	for _, entry := range doc.Services {
-		serviceName := entry.Name
-		service := entry.Service
-		hasBuild := service.Build.Present
-		if strings.TrimSpace(service.Image) == "" {
-			if hasBuild {
-				images = append(images, localBuildImage(sourceFile, serviceName, service.Build))
-			}
-			continue
+		image, ok, err := composeServiceImage(sourceFile, entry)
+		if err != nil {
+			return nil, err
 		}
-		resolvedImage, resolved := resolveComposeImageDefault(service.Image)
-		if !resolved {
-			// The image is a variable reference with no declared default (e.g.
-			// ${IMAGE} or ${IMAGE:?required}); its concrete value is unknown, so
-			// skip its image row but keep inventorying the rest of the file. Fall
-			// back to a local build image when the service defines one.
-			if hasBuild {
-				images = append(images, localBuildImage(sourceFile, serviceName, service.Build))
-			}
-			continue
+		if ok {
+			images = append(images, image)
 		}
-		ref, ok := ParseRef(resolvedImage)
-		if !ok {
-			if service.ImageLine > 0 {
-				return nil, fmt.Errorf("%s:%d: invalid image for compose service", sourceFile, service.ImageLine)
-			}
-			return nil, fmt.Errorf("%s: invalid image for compose service", sourceFile)
-		}
-		flags := []string{"service=" + serviceName}
-		if hasBuild {
-			flags = composeBuildFlags(serviceName, service.Build)
-		}
-		images = append(images, Image{
-			Ref:        ref,
-			SourceFile: sourceFile,
-			SourceType: SourceCompose,
-			Scope:      "runtime",
-			Relation:   "compose",
-			Direct:     true,
-			LocalBuild: hasBuild,
-			Flags:      flags,
-		})
 	}
 	return images, nil
+}
+
+func composeServiceImage(sourceFile string, entry composeServiceEntry) (Image, bool, error) {
+	serviceName := entry.Name
+	service := entry.Service
+	hasBuild := service.Build.Present
+	if strings.TrimSpace(service.Image) == "" {
+		return composeFallbackImage(sourceFile, serviceName, service.Build)
+	}
+	resolvedImage, resolved := resolveComposeImageDefault(service.Image)
+	if !resolved {
+		// Unresolved variables have no concrete image; retain a local build if present.
+		return composeFallbackImage(sourceFile, serviceName, service.Build)
+	}
+	ref, ok := ParseRef(resolvedImage)
+	if !ok {
+		if service.ImageLine > 0 {
+			return Image{}, false, fmt.Errorf("%s:%d: invalid image for compose service", sourceFile, service.ImageLine)
+		}
+		return Image{}, false, fmt.Errorf("%s: invalid image for compose service", sourceFile)
+	}
+	flags := []string{"service=" + serviceName}
+	if hasBuild {
+		flags = composeBuildFlags(serviceName, service.Build)
+	}
+	return Image{
+		Ref:        ref,
+		SourceFile: sourceFile,
+		SourceType: SourceCompose,
+		Scope:      "runtime",
+		Relation:   "compose",
+		Direct:     true,
+		LocalBuild: hasBuild,
+		Flags:      flags,
+	}, true, nil
+}
+
+func composeFallbackImage(sourceFile, serviceName string, build composeBuild) (Image, bool, error) {
+	if !build.Present {
+		return Image{}, false, nil
+	}
+	return localBuildImage(sourceFile, serviceName, build), true, nil
 }
 
 func localBuildImage(sourceFile, serviceName string, build composeBuild) Image {
