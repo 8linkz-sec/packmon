@@ -111,7 +111,13 @@ func TestBootstrapAdminBranches(t *testing.T) {
 	t.Parallel()
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	assertExistingAndEmptyBootstrap(t, logger)
+	assertSuccessfulBootstrap(t, logger)
+	assertFailedBootstrapWrites(t, logger)
+}
 
+func assertExistingAndEmptyBootstrap(t *testing.T, logger *slog.Logger) {
+	t.Helper()
 	existing := &bootstrapStoreStub{auth: &AdminBootstrapAuth{PasswordHash: "hash"}}
 	if err := BootstrapAdmin(context.Background(), existing, "ignored", logger); err != nil {
 		t.Fatalf("BootstrapAdmin(existing) error = %v", err)
@@ -127,7 +133,10 @@ func TestBootstrapAdminBranches(t *testing.T) {
 	if emptyPassword.upserts != 0 {
 		t.Fatalf("empty password upserts = %d, want 0", emptyPassword.upserts)
 	}
+}
 
+func assertSuccessfulBootstrap(t *testing.T, logger *slog.Logger) {
+	t.Helper()
 	created := &bootstrapStoreStub{}
 	if err := BootstrapAdmin(context.Background(), created, "initial-password", logger); err != nil {
 		t.Fatalf("BootstrapAdmin(create) error = %v", err)
@@ -141,7 +150,10 @@ func TestBootstrapAdminBranches(t *testing.T) {
 	if !CheckPassword(created.auth.PasswordHash, "initial-password") {
 		t.Fatal("created password hash does not validate")
 	}
+}
 
+func assertFailedBootstrapWrites(t *testing.T, logger *slog.Logger) {
+	t.Helper()
 	weakPassword := &bootstrapStoreStub{}
 	if err := BootstrapAdmin(context.Background(), weakPassword, "short", logger); err == nil || !strings.Contains(err.Error(), "at least 12") {
 		t.Fatalf("BootstrapAdmin(weak password) error = %v", err)
@@ -217,20 +229,20 @@ func TestBootstrapAdminRejectsPasswordOverBcryptLimitWithoutWrites(t *testing.T)
 	}
 }
 
+type bootstrapAuditCase struct {
+	name                string
+	password            string
+	store               *bootstrapStoreStub
+	wantErr             error
+	wantErrText         string
+	wantAttempt         bool
+	wantSuccessfulWrite bool
+}
+
 func TestBootstrapAdminAuditSchemaAndDiagnosticsExcludeCredentials(t *testing.T) {
 	t.Parallel()
 
-	type testCase struct {
-		name                string
-		password            string
-		store               *bootstrapStoreStub
-		wantErr             error
-		wantErrText         string
-		wantAttempt         bool
-		wantSuccessfulWrite bool
-	}
-
-	tests := []testCase{
+	tests := []bootstrapAuditCase{
 		{
 			name:     "existing",
 			password: "incoming-existing-password",
@@ -294,95 +306,121 @@ func TestBootstrapAdminAuditSchemaAndDiagnosticsExcludeCredentials(t *testing.T)
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var logs bytes.Buffer
-			logger := slog.New(slog.NewJSONHandler(&logs, nil))
-
-			err := BootstrapAdmin(context.Background(), tc.store, tc.password, logger)
-			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
-				t.Fatalf("BootstrapAdmin() error = %v, want errors.Is(_, %v)", err, tc.wantErr)
-			}
-			if tc.wantErrText == "" {
-				if err != nil {
-					t.Fatalf("BootstrapAdmin() error = %v, want nil", err)
-				}
-			} else if err == nil || err.Error() != tc.wantErrText {
-				t.Fatalf("BootstrapAdmin() error = %v, want %q", err, tc.wantErrText)
-			}
-
-			if tc.store.getCalls != 1 {
-				t.Fatalf("GetAdminBootstrapAuth calls = %d, want 1", tc.store.getCalls)
-			}
-			wantAttempts := 0
-			if tc.wantAttempt {
-				wantAttempts = 1
-			}
-			if tc.store.auditedAttempts != wantAttempts {
-				t.Fatalf("audited write attempts = %d, want %d", tc.store.auditedAttempts, wantAttempts)
-			}
-			wantSuccessfulWrites := 0
-			if tc.wantSuccessfulWrite {
-				wantSuccessfulWrites = 1
-			}
-			if tc.store.upserts != wantSuccessfulWrites || tc.store.auditedUpserts != wantSuccessfulWrites || tc.store.audits != wantSuccessfulWrites {
-				t.Fatalf(
-					"successful writes = (upserts %d, audited %d, audits %d), want (%d, %d, %d)",
-					tc.store.upserts,
-					tc.store.auditedUpserts,
-					tc.store.audits,
-					wantSuccessfulWrites,
-					wantSuccessfulWrites,
-					wantSuccessfulWrites,
-				)
-			}
-			if tc.store.legacyUpserts != 0 {
-				t.Fatalf("legacy upserts = %d, want 0", tc.store.legacyUpserts)
-			}
-
-			if tc.wantAttempt {
-				if tc.store.lastHashAttempt == "" {
-					t.Fatal("attempted password hash is empty")
-				}
-				if err := bcrypt.CompareHashAndPassword([]byte(tc.store.lastHashAttempt), []byte(tc.password)); err != nil {
-					t.Fatalf("attempted bcrypt hash does not match supplied password: %v", err)
-				}
-				if !tc.store.lastFlagAttempt {
-					t.Fatal("attempted bootstrap flag = false, want true")
-				}
-				assertBootstrapAuditEntry(t, tc.store.lastAuditAttempt, wantDetails)
-			} else if tc.store.lastHashAttempt != "" || tc.store.lastFlagAttempt || tc.store.lastAuditAttempt != nil {
-				t.Fatalf(
-					"unexpected attempted write = (hash %q, bootstrap %t, audit %+v)",
-					tc.store.lastHashAttempt,
-					tc.store.lastFlagAttempt,
-					tc.store.lastAuditAttempt,
-				)
-			}
-
-			if tc.wantSuccessfulWrite {
-				if tc.store.auth == nil || tc.store.auth.PasswordHash != tc.store.lastHashAttempt || !tc.store.auth.PasswordIsBootstrap {
-					t.Fatalf("persisted auth = %+v, want observed bootstrap hash", tc.store.auth)
-				}
-				assertBootstrapAuditEntry(t, tc.store.lastAudit, wantDetails)
-			} else if tc.name != "existing" && tc.store.auth != nil {
-				t.Fatalf("persisted auth = %+v, want nil", tc.store.auth)
-			}
-
-			diagnostics := logs.String()
-			if err != nil {
-				diagnostics += err.Error()
-			}
-			if tc.store.lastAuditAttempt != nil {
-				diagnostics += tc.store.lastAuditAttempt.Action + string(tc.store.lastAuditAttempt.Details) + tc.store.lastAuditAttempt.IP + tc.store.lastAuditAttempt.CorrelationID
-			}
-			for _, credential := range []string{tc.password, tc.store.lastHashAttempt} {
-				if credential != "" && strings.Contains(diagnostics, credential) {
-					t.Fatalf("diagnostics expose credential %q: %q", credential, diagnostics)
-				}
-			}
-			if tc.name == "existing" && strings.Contains(diagnostics, tc.store.auth.PasswordHash) {
-				t.Fatalf("diagnostics expose stored password hash: %q", diagnostics)
-			}
+			assertBootstrapAuditCase(t, tc, wantDetails)
 		})
+	}
+}
+
+func assertBootstrapAuditCase(t *testing.T, tc bootstrapAuditCase, wantDetails map[string]string) {
+	t.Helper()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+
+	err := BootstrapAdmin(context.Background(), tc.store, tc.password, logger)
+	assertBootstrapAuditError(t, tc, err)
+	assertBootstrapAuditWrites(t, tc)
+	assertBootstrapAuditAttempt(t, tc, wantDetails)
+	assertBootstrapAuditPersistence(t, tc, wantDetails)
+	assertBootstrapAuditDiagnostics(t, tc, logs.String(), err)
+}
+
+func assertBootstrapAuditError(t *testing.T, tc bootstrapAuditCase, err error) {
+	t.Helper()
+	if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+		t.Fatalf("BootstrapAdmin() error = %v, want errors.Is(_, %v)", err, tc.wantErr)
+	}
+	if tc.wantErrText == "" {
+		if err != nil {
+			t.Fatalf("BootstrapAdmin() error = %v, want nil", err)
+		}
+	} else if err == nil || err.Error() != tc.wantErrText {
+		t.Fatalf("BootstrapAdmin() error = %v, want %q", err, tc.wantErrText)
+	}
+}
+
+func assertBootstrapAuditWrites(t *testing.T, tc bootstrapAuditCase) {
+	t.Helper()
+	if tc.store.getCalls != 1 {
+		t.Fatalf("GetAdminBootstrapAuth calls = %d, want 1", tc.store.getCalls)
+	}
+	wantAttempts := 0
+	if tc.wantAttempt {
+		wantAttempts = 1
+	}
+	if tc.store.auditedAttempts != wantAttempts {
+		t.Fatalf("audited write attempts = %d, want %d", tc.store.auditedAttempts, wantAttempts)
+	}
+	wantSuccessfulWrites := 0
+	if tc.wantSuccessfulWrite {
+		wantSuccessfulWrites = 1
+	}
+	if tc.store.upserts != wantSuccessfulWrites || tc.store.auditedUpserts != wantSuccessfulWrites || tc.store.audits != wantSuccessfulWrites {
+		t.Fatalf(
+			"successful writes = (upserts %d, audited %d, audits %d), want (%d, %d, %d)",
+			tc.store.upserts,
+			tc.store.auditedUpserts,
+			tc.store.audits,
+			wantSuccessfulWrites,
+			wantSuccessfulWrites,
+			wantSuccessfulWrites,
+		)
+	}
+	if tc.store.legacyUpserts != 0 {
+		t.Fatalf("legacy upserts = %d, want 0", tc.store.legacyUpserts)
+	}
+}
+
+func assertBootstrapAuditAttempt(t *testing.T, tc bootstrapAuditCase, wantDetails map[string]string) {
+	t.Helper()
+	if tc.wantAttempt {
+		if tc.store.lastHashAttempt == "" {
+			t.Fatal("attempted password hash is empty")
+		}
+		if err := bcrypt.CompareHashAndPassword([]byte(tc.store.lastHashAttempt), []byte(tc.password)); err != nil {
+			t.Fatalf("attempted bcrypt hash does not match supplied password: %v", err)
+		}
+		if !tc.store.lastFlagAttempt {
+			t.Fatal("attempted bootstrap flag = false, want true")
+		}
+		assertBootstrapAuditEntry(t, tc.store.lastAuditAttempt, wantDetails)
+	} else if tc.store.lastHashAttempt != "" || tc.store.lastFlagAttempt || tc.store.lastAuditAttempt != nil {
+		t.Fatalf(
+			"unexpected attempted write = (hash %q, bootstrap %t, audit %+v)",
+			tc.store.lastHashAttempt,
+			tc.store.lastFlagAttempt,
+			tc.store.lastAuditAttempt,
+		)
+	}
+}
+
+func assertBootstrapAuditPersistence(t *testing.T, tc bootstrapAuditCase, wantDetails map[string]string) {
+	t.Helper()
+	if tc.wantSuccessfulWrite {
+		if tc.store.auth == nil || tc.store.auth.PasswordHash != tc.store.lastHashAttempt || !tc.store.auth.PasswordIsBootstrap {
+			t.Fatalf("persisted auth = %+v, want observed bootstrap hash", tc.store.auth)
+		}
+		assertBootstrapAuditEntry(t, tc.store.lastAudit, wantDetails)
+	} else if tc.name != "existing" && tc.store.auth != nil {
+		t.Fatalf("persisted auth = %+v, want nil", tc.store.auth)
+	}
+}
+
+func assertBootstrapAuditDiagnostics(t *testing.T, tc bootstrapAuditCase, logs string, err error) {
+	t.Helper()
+	diagnostics := logs
+	if err != nil {
+		diagnostics += err.Error()
+	}
+	if tc.store.lastAuditAttempt != nil {
+		diagnostics += tc.store.lastAuditAttempt.Action + string(tc.store.lastAuditAttempt.Details) + tc.store.lastAuditAttempt.IP + tc.store.lastAuditAttempt.CorrelationID
+	}
+	for _, credential := range []string{tc.password, tc.store.lastHashAttempt} {
+		if credential != "" && strings.Contains(diagnostics, credential) {
+			t.Fatalf("diagnostics expose credential %q: %q", credential, diagnostics)
+		}
+	}
+	if tc.name == "existing" && strings.Contains(diagnostics, tc.store.auth.PasswordHash) {
+		t.Fatalf("diagnostics expose stored password hash: %q", diagnostics)
 	}
 }
 
