@@ -751,25 +751,35 @@ func TestCookieAttributes(t *testing.T) {
 
 	resp := rec.Result()
 	defer resp.Body.Close() //nolint:errcheck // test helper
-	for _, c := range resp.Cookies() {
+	assertAdminSessionCookieAttributes(t, resp.Cookies())
+}
+
+func assertAdminSessionCookieAttributes(t *testing.T, cookies []*http.Cookie) {
+	t.Helper()
+	for _, c := range cookies {
 		if c.Name == SessionCookieName {
-			if !c.HttpOnly {
-				t.Fatal("cookie HttpOnly = false, want true")
-			}
-			if !c.Secure {
-				t.Fatal("cookie Secure = false, want true (secure mode)")
-			}
-			if c.SameSite != http.SameSiteStrictMode {
-				t.Fatalf("cookie SameSite = %d, want SameSiteStrictMode", c.SameSite)
-			}
-			if c.Path != "/admin" {
-				t.Fatalf("cookie Path = %q, want /admin", c.Path)
-			}
-			if c.MaxAge != 0 {
-				t.Fatalf("cookie MaxAge = %d, want 0 for browser-session admin cookie", c.MaxAge)
-			}
+			assertAdminSessionCookie(t, c)
 			return
 		}
 	}
 	t.Fatal("no session cookie found")
+}
+
+func assertAdminSessionCookie(t *testing.T, c *http.Cookie) {
+	t.Helper()
+	if !c.HttpOnly {
+		t.Fatal("cookie HttpOnly = false, want true")
+	}
+	if !c.Secure {
+		t.Fatal("cookie Secure = false, want true (secure mode)")
+	}
+	if c.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("cookie SameSite = %d, want SameSiteStrictMode", c.SameSite)
+	}
+	if c.Path != "/admin" {
+		t.Fatalf("cookie Path = %q, want /admin", c.Path)
+	}
+	if c.MaxAge != 0 {
+		t.Fatalf("cookie MaxAge = %d, want 0 for browser-session admin cookie", c.MaxAge)
+	}
 }

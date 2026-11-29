@@ -8,16 +8,18 @@ import (
 	"testing"
 )
 
+type f247DockerfileCase struct {
+	name      string
+	input     string
+	wantRefs  []string
+	wantFlags [][]string
+	wantErr   string
+}
+
 func TestF247ParseDockerfileImagesEdges(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name      string
-		input     string
-		wantRefs  []string
-		wantFlags [][]string
-		wantErr   string
-	}{
+	tests := []f247DockerfileCase{
 		{
 			name:    "FROM flags without image",
 			input:   "FROM --platform=linux/amd64 --mount=type=cache\n",
@@ -53,29 +55,34 @@ FROM $BASE:1.36
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			images, err := ParseDockerfileImages(strings.NewReader(tc.input), "Dockerfile")
-			if tc.wantErr != "" {
-				if err == nil || err.Error() != tc.wantErr {
-					t.Fatalf("ParseDockerfileImages() error = %v, want %q", err, tc.wantErr)
-				}
-				if images != nil {
-					t.Fatalf("ParseDockerfileImages() images = %#v after error, want nil", images)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("ParseDockerfileImages() error = %v", err)
-			}
-			gotRefs := make([]string, 0, len(images))
-			gotFlags := make([][]string, 0, len(images))
-			for _, image := range images {
-				gotRefs = append(gotRefs, image.Ref.Name+":"+image.Ref.Reference)
-				gotFlags = append(gotFlags, image.Flags)
-			}
-			if !reflect.DeepEqual(gotRefs, tc.wantRefs) || !reflect.DeepEqual(gotFlags, tc.wantFlags) {
-				t.Fatalf("ParseDockerfileImages() = refs %v, flags %v; want refs %v, flags %v", gotRefs, gotFlags, tc.wantRefs, tc.wantFlags)
-			}
+			assertF247DockerfileCase(t, tc)
 		})
+	}
+}
+
+func assertF247DockerfileCase(t *testing.T, tc f247DockerfileCase) {
+	t.Helper()
+	images, err := ParseDockerfileImages(strings.NewReader(tc.input), "Dockerfile")
+	if tc.wantErr != "" {
+		if err == nil || err.Error() != tc.wantErr {
+			t.Fatalf("ParseDockerfileImages() error = %v, want %q", err, tc.wantErr)
+		}
+		if images != nil {
+			t.Fatalf("ParseDockerfileImages() images = %#v after error, want nil", images)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("ParseDockerfileImages() error = %v", err)
+	}
+	gotRefs := make([]string, 0, len(images))
+	gotFlags := make([][]string, 0, len(images))
+	for _, image := range images {
+		gotRefs = append(gotRefs, image.Ref.Name+":"+image.Ref.Reference)
+		gotFlags = append(gotFlags, image.Flags)
+	}
+	if !reflect.DeepEqual(gotRefs, tc.wantRefs) || !reflect.DeepEqual(gotFlags, tc.wantFlags) {
+		t.Fatalf("ParseDockerfileImages() = refs %v, flags %v; want refs %v, flags %v", gotRefs, gotFlags, tc.wantRefs, tc.wantFlags)
 	}
 }
 

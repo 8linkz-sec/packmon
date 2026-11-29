@@ -172,26 +172,7 @@ func TestAdminReturnTargetsNormalizeAdversarialInputs(t *testing.T) {
 	for _, tc := range adminCases {
 		t.Run("admin "+tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := SafeAdminReturnTarget(tc.raw)
-			if got != tc.want {
-				t.Fatalf("SafeAdminReturnTarget(%q) = %q, want %q", tc.raw, got, tc.want)
-			}
-			if got == "" {
-				return
-			}
-			parsed, err := url.Parse(got)
-			if err != nil || parsed.IsAbs() || parsed.Host != "" {
-				t.Fatalf("normalized admin target is not same-origin: %q (%v)", got, err)
-			}
-			if parsed.Path != "/admin" && !strings.HasPrefix(parsed.Path, "/admin/") {
-				t.Fatalf("normalized admin target escaped admin namespace: %q", got)
-			}
-			if parsed.Path == AdminLoginPath {
-				t.Fatalf("normalized admin target created a login loop: %q", got)
-			}
-			if again := SafeAdminReturnTarget(got); again != got {
-				t.Fatalf("admin normalization is not idempotent: first %q, second %q", got, again)
-			}
+			assertAdminReturnTargetNormalization(t, tc.raw, tc.want)
 		})
 	}
 
@@ -211,18 +192,47 @@ func TestAdminReturnTargetsNormalizeAdversarialInputs(t *testing.T) {
 	for _, tc := range sameOriginCases {
 		t.Run("same origin "+tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := SafeSameOriginRedirectTarget(tc.raw, tc.fallback)
-			if got != tc.want {
-				t.Fatalf("SafeSameOriginRedirectTarget(%q, %q) = %q, want %q", tc.raw, tc.fallback, got, tc.want)
-			}
-			parsed, err := url.Parse(got)
-			if err != nil || parsed.IsAbs() || parsed.Host != "" {
-				t.Fatalf("normalized redirect target is not same-origin: %q (%v)", got, err)
-			}
-			if again := SafeSameOriginRedirectTarget(got, "/different"); again != got {
-				t.Fatalf("same-origin normalization is not idempotent: first %q, second %q", got, again)
-			}
+			assertSameOriginReturnTargetNormalization(t, tc.raw, tc.fallback, tc.want)
 		})
+	}
+}
+
+func assertAdminReturnTargetNormalization(t *testing.T, raw, want string) {
+	t.Helper()
+	got := SafeAdminReturnTarget(raw)
+	if got != want {
+		t.Fatalf("SafeAdminReturnTarget(%q) = %q, want %q", raw, got, want)
+	}
+	if got == "" {
+		return
+	}
+	parsed, err := url.Parse(got)
+	if err != nil || parsed.IsAbs() || parsed.Host != "" {
+		t.Fatalf("normalized admin target is not same-origin: %q (%v)", got, err)
+	}
+	if parsed.Path != "/admin" && !strings.HasPrefix(parsed.Path, "/admin/") {
+		t.Fatalf("normalized admin target escaped admin namespace: %q", got)
+	}
+	if parsed.Path == AdminLoginPath {
+		t.Fatalf("normalized admin target created a login loop: %q", got)
+	}
+	if again := SafeAdminReturnTarget(got); again != got {
+		t.Fatalf("admin normalization is not idempotent: first %q, second %q", got, again)
+	}
+}
+
+func assertSameOriginReturnTargetNormalization(t *testing.T, raw, fallback, want string) {
+	t.Helper()
+	got := SafeSameOriginRedirectTarget(raw, fallback)
+	if got != want {
+		t.Fatalf("SafeSameOriginRedirectTarget(%q, %q) = %q, want %q", raw, fallback, got, want)
+	}
+	parsed, err := url.Parse(got)
+	if err != nil || parsed.IsAbs() || parsed.Host != "" {
+		t.Fatalf("normalized redirect target is not same-origin: %q (%v)", got, err)
+	}
+	if again := SafeSameOriginRedirectTarget(got, "/different"); again != got {
+		t.Fatalf("same-origin normalization is not idempotent: first %q, second %q", got, again)
 	}
 }
 

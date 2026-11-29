@@ -80,17 +80,7 @@ func noopStoreMethodFiles(t *testing.T) map[string]string {
 			continue
 		}
 		parsedFiles++
-
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv == nil || len(fn.Recv.List) == 0 {
-				continue
-			}
-			if !noopStoreReceiver(fn.Recv.List[0].Type) {
-				continue
-			}
-			methods[fn.Name.Name] = filepath.Base(fset.Position(fn.Pos()).Filename)
-		}
+		collectNoopStoreMethods(fset, file, methods)
 	}
 
 	// Guard against an empty harvest passing silently, which would make every
@@ -99,6 +89,19 @@ func noopStoreMethodFiles(t *testing.T) map[string]string {
 		t.Fatal("no devstore source files were parsed")
 	}
 	return methods
+}
+
+func collectNoopStoreMethods(fset *token.FileSet, file *ast.File, methods map[string]string) {
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil || len(fn.Recv.List) == 0 {
+			continue
+		}
+		if !noopStoreReceiver(fn.Recv.List[0].Type) {
+			continue
+		}
+		methods[fn.Name.Name] = filepath.Base(fset.Position(fn.Pos()).Filename)
+	}
 }
 
 func noopStoreReceiver(expr ast.Expr) bool {
