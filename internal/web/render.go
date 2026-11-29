@@ -662,6 +662,11 @@ const (
 	webMessageNewTabScreenReader webMessageKey = "link.new_tab.screen_reader"
 )
 
+const (
+	adminFeedSettingsFormat    = "%s feed settings"
+	adminQueueJobContextFormat = "queue job %d %s/%s"
+)
+
 var webMessagesEN = map[webMessageKey]string{
 	webMessageNever:                                                     "never",
 	webMessageJustNow:                                                   "just now",
@@ -1063,7 +1068,7 @@ var webMessagesEN = map[webMessageKey]string{
 	webMessageKey("admin.feeds.form.heading"):                           "Saved Configuration",
 	webMessageKey("admin.feeds.form.description"):                       "These values are persisted in the database and applied to the running server when saved.",
 	webMessageKey("admin.feeds.form.saving"):                            "Saving feed settings",
-	webMessageKey("admin.feeds.form.legend"):                            "%s feed settings",
+	webMessageKey("admin.feeds.form.legend"):                            adminFeedSettingsFormat,
 	webMessageKey("admin.feeds.form.enabled"):                           "enabled",
 	webMessageKey("admin.feeds.form.mode_label"):                        "Mode",
 	webMessageKey("admin.feeds.form.mode_external_help"):                "Self-managed lets Packmon sync this feed; external expects another importer to maintain it.",
@@ -1091,7 +1096,7 @@ var webMessagesEN = map[webMessageKey]string{
 	webMessageKey("admin.feeds.form.api_key.clear_confirm"):             "I understand saving will permanently remove the stored API key for %s.",
 	webMessageKey("admin.feeds.form.api_key.clear_help"):                "Selecting this removes the saved credential for %s when you save.",
 	webMessageKey("admin.feeds.form.api_key.clear_sr_help"):             "Required when removing this feed's stored API key.",
-	webMessageKey("admin.feeds.form.save_aria_context"):                 "%s feed settings",
+	webMessageKey("admin.feeds.form.save_aria_context"):                 adminFeedSettingsFormat,
 	webMessageKey("admin.feeds.form.save"):                              "Save",
 	webMessageKey("admin.feeds.form.edit"):                              "Edit",
 	webMessageKey("admin.feeds.form.runtime_line"):                      "Runtime: %s, %s, %s, api key %s.",
@@ -1104,7 +1109,7 @@ var webMessagesEN = map[webMessageKey]string{
 	webMessageKey("admin.feeds.reset.saving"):                           "Resetting feed settings",
 	webMessageKey("admin.feeds.reset.confirm"):                          "I understand reset will remove the saved configuration and stored API key for %s.",
 	webMessageKey("admin.feeds.reset.help"):                             "Reset removes this database override and its stored API key credential, then falls back to environment defaults. If no environment key is configured, %s will have no stored credential.",
-	webMessageKey("admin.feeds.reset.aria_context"):                     "%s feed settings",
+	webMessageKey("admin.feeds.reset.aria_context"):                     adminFeedSettingsFormat,
 	webMessageKey("admin.feeds.reset.button"):                           "Reset",
 	webMessageKey("admin.feeds.warning.persisted_overrides"):            "Saved feed settings override the built-in PACKMON_FEED_* defaults immediately and are reloaded on restart. Use Reset to remove the database override and fall back to environment defaults again.",
 	webMessageKey("admin.feeds.warning.unknown_severity_prefix"):        "%d vulnerabilities have unknown severity.",
@@ -1194,13 +1199,13 @@ var webMessagesEN = map[webMessageKey]string{
 	webMessageKey("admin.queue.row.priority.save_aria_context"):         "for queue job %d %s/%s",
 	webMessageKey("admin.queue.row.priority.save"):                      "Save Priority",
 	webMessageKey("admin.queue.row.pause.saving"):                       "Pausing job",
-	webMessageKey("admin.queue.row.pause_aria_context"):                 "queue job %d %s/%s",
+	webMessageKey("admin.queue.row.pause_aria_context"):                 adminQueueJobContextFormat,
 	webMessageKey("admin.queue.row.pause"):                              "Pause",
 	webMessageKey("admin.queue.row.resume.saving"):                      "Resuming job",
-	webMessageKey("admin.queue.row.resume_aria_context"):                "queue job %d %s/%s",
+	webMessageKey("admin.queue.row.resume_aria_context"):                adminQueueJobContextFormat,
 	webMessageKey("admin.queue.row.resume"):                             "Resume",
 	webMessageKey("admin.queue.row.retry.saving"):                       "Retrying job",
-	webMessageKey("admin.queue.row.retry_aria_context"):                 "queue job %d %s/%s",
+	webMessageKey("admin.queue.row.retry_aria_context"):                 adminQueueJobContextFormat,
 	webMessageKey("admin.queue.row.retry"):                              "Retry",
 	webMessageKey("admin.queue.bulk.purge_aria"):                        "Purge completed and errored queue jobs",
 	webMessageKey("admin.queue.bulk.purge"):                             "Purge Completed/Errored",
