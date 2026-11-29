@@ -115,40 +115,11 @@ func TestF089LoadRejectsEveryInvalidFeedModeValue(t *testing.T) {
 }
 
 func TestF089LoadContainerRetentionHMACAndMirrorBoundaries(t *testing.T) {
-	t.Run("container HTTP override and zero retention", func(t *testing.T) {
-		clearPackmonEnv(t)
-		t.Setenv("PACKMON_ALLOW_INSECURE_LOCAL_HTTP", "true")
-		t.Setenv("PACKMON_INSECURE_LOCAL_HTTP_BIND_MODE", "container")
-		for _, key := range []string{
-			"PACKMON_SCAN_LOG_RETENTION",
-			"PACKMON_ADMIN_AUDIT_LOG_RETENTION",
-			"PACKMON_REFRESH_QUEUE_RETENTION",
-			"PACKMON_PACKAGE_CHECK_STATUS_RETENTION",
-		} {
-			t.Setenv(key, "0")
-		}
-
-		cfg, err := Load()
-		if err != nil {
-			t.Fatalf("Load() error = %v", err)
-		}
-		if got := cfg.Server.Addr(); got != ":8080" {
-			t.Fatalf("Server.Addr() = %q, want container-wide :8080", got)
-		}
-		if cfg.Retention.ScanLog != 0 || cfg.Retention.AdminAuditLog != 0 || cfg.Retention.RefreshQueue != 0 || cfg.Retention.PackageCheckStatus != 0 {
-			t.Fatalf("retention = %+v, want all datasets disabled", cfg.Retention)
-		}
-	})
+	t.Run("container HTTP override and zero retention", assertF089ContainerHTTPAndZeroRetention)
 
 	for _, size := range []int{31, 33} {
 		t.Run("HMAC key wrong length "+strconv.Itoa(size), func(t *testing.T) {
-			clearPackmonEnv(t)
-			t.Setenv("PACKMON_ADMIN_AUDIT_HMAC_KEY", base64.StdEncoding.EncodeToString(make([]byte, size)))
-
-			_, err := Load()
-			if err == nil || !strings.Contains(err.Error(), "PACKMON_ADMIN_AUDIT_HMAC_KEY") || !strings.Contains(err.Error(), "32 random bytes") {
-				t.Fatalf("Load() error = %v, want exact-length HMAC rejection", err)
-			}
+			assertF089BadHMACLength(t, size)
 		})
 	}
 
@@ -187,6 +158,43 @@ func TestF089LoadContainerRetentionHMACAndMirrorBoundaries(t *testing.T) {
 				t.Fatalf("OSVBaseURL = %q, want %q", cfg.Feeds.OSVBaseURL, raw)
 			}
 		})
+	}
+}
+
+func assertF089ContainerHTTPAndZeroRetention(t *testing.T) {
+	t.Helper()
+	clearPackmonEnv(t)
+	t.Setenv("PACKMON_ALLOW_INSECURE_LOCAL_HTTP", "true")
+	t.Setenv("PACKMON_INSECURE_LOCAL_HTTP_BIND_MODE", "container")
+	for _, key := range []string{
+		"PACKMON_SCAN_LOG_RETENTION",
+		"PACKMON_ADMIN_AUDIT_LOG_RETENTION",
+		"PACKMON_REFRESH_QUEUE_RETENTION",
+		"PACKMON_PACKAGE_CHECK_STATUS_RETENTION",
+	} {
+		t.Setenv(key, "0")
+	}
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if got := cfg.Server.Addr(); got != ":8080" {
+		t.Fatalf("Server.Addr() = %q, want container-wide :8080", got)
+	}
+	if cfg.Retention.ScanLog != 0 || cfg.Retention.AdminAuditLog != 0 || cfg.Retention.RefreshQueue != 0 || cfg.Retention.PackageCheckStatus != 0 {
+		t.Fatalf("retention = %+v, want all datasets disabled", cfg.Retention)
+	}
+}
+
+func assertF089BadHMACLength(t *testing.T, size int) {
+	t.Helper()
+	clearPackmonEnv(t)
+	t.Setenv("PACKMON_ADMIN_AUDIT_HMAC_KEY", base64.StdEncoding.EncodeToString(make([]byte, size)))
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "PACKMON_ADMIN_AUDIT_HMAC_KEY") || !strings.Contains(err.Error(), "32 random bytes") {
+		t.Fatalf("Load() error = %v, want exact-length HMAC rejection", err)
 	}
 }
 

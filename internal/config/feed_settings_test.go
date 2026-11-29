@@ -58,9 +58,6 @@ func TestF090ConcurrentFeedReadersObserveCompleteTuples(t *testing.T) {
 		t.Fatalf("seed SetFeedSettings() error = %v", err)
 	}
 
-	isTuple := func(got, want FeedSettings) bool {
-		return got.Name == want.Name && got.Enabled == want.Enabled && got.Mode == want.Mode && got.SyncInterval == want.SyncInterval && got.APIKey == want.APIKey
-	}
 	start := make(chan struct{})
 	errs := make(chan error, 1)
 	report := func(err error) {
@@ -71,37 +68,10 @@ func TestF090ConcurrentFeedReadersObserveCompleteTuples(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		<-start
-		for i := 0; i < 500; i++ {
-			want := tupleA
-			if i%2 != 0 {
-				want = tupleB
-			}
-			if err := cfg.SetFeedSettings(want); err != nil {
-				report(fmt.Errorf("writer SetFeedSettings: %w", err))
-				return
-			}
-		}
-	}()
+	go runF090FeedWriter(cfg, &wg, start, report, tupleA, tupleB)
 	for range 8 {
 		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			for range 500 {
-				got, ok := cfg.FeedSettings("vulncheck")
-				if !ok {
-					report(fmt.Errorf("FeedSettings(vulncheck) returned ok=false"))
-					return
-				}
-				if !isTuple(got, tupleA) && !isTuple(got, tupleB) {
-					report(fmt.Errorf("reader observed mixed tuple: %+v", got))
-					return
-				}
-			}
-		}()
+		go runF090FeedReader(cfg, &wg, start, report, tupleA, tupleB)
 	}
 	close(start)
 	wg.Wait()
@@ -110,6 +80,41 @@ func TestF090ConcurrentFeedReadersObserveCompleteTuples(t *testing.T) {
 		t.Fatal(err)
 	default:
 	}
+}
+
+func runF090FeedWriter(cfg *Config, wg *sync.WaitGroup, start <-chan struct{}, report func(error), tupleA, tupleB FeedSettings) {
+	defer wg.Done()
+	<-start
+	for i := 0; i < 500; i++ {
+		want := tupleA
+		if i%2 != 0 {
+			want = tupleB
+		}
+		if err := cfg.SetFeedSettings(want); err != nil {
+			report(fmt.Errorf("writer SetFeedSettings: %w", err))
+			return
+		}
+	}
+}
+
+func runF090FeedReader(cfg *Config, wg *sync.WaitGroup, start <-chan struct{}, report func(error), tupleA, tupleB FeedSettings) {
+	defer wg.Done()
+	<-start
+	for range 500 {
+		got, ok := cfg.FeedSettings("vulncheck")
+		if !ok {
+			report(fmt.Errorf("FeedSettings(vulncheck) returned ok=false"))
+			return
+		}
+		if !f090FeedTupleEqual(got, tupleA) && !f090FeedTupleEqual(got, tupleB) {
+			report(fmt.Errorf("reader observed mixed tuple: %+v", got))
+			return
+		}
+	}
+}
+
+func f090FeedTupleEqual(got, want FeedSettings) bool {
+	return got.Name == want.Name && got.Enabled == want.Enabled && got.Mode == want.Mode && got.SyncInterval == want.SyncInterval && got.APIKey == want.APIKey
 }
 
 func TestF090RejectedFeedUpdatePreservesStateAndNormalizedRoundTrip(t *testing.T) {
@@ -230,6 +235,16 @@ func TestFeedExternalModeNamesComeFromDescriptorTable(t *testing.T) {
 	}
 }
 
+type feedSettingsListCase struct {
+	name            string
+	wantName        string
+	wantKey         string
+	wantAPI         bool
+	wantSupportsAPI bool
+	wantSync        bool
+	wantManualSync  bool
+}
+
 func TestFeedSettingsListAndEffectiveIntervals(t *testing.T) {
 	cfg := &Config{
 		FeedSync: FeedSyncConfig{Interval: 8 * time.Hour},
@@ -274,15 +289,7 @@ func TestFeedSettingsListAndEffectiveIntervals(t *testing.T) {
 		t.Fatalf("FeedSettingsList names = %#v, want %#v", gotNames, wantNames)
 	}
 
-	tests := []struct {
-		name            string
-		wantName        string
-		wantKey         string
-		wantAPI         bool
-		wantSupportsAPI bool
-		wantSync        bool
-		wantManualSync  bool
-	}{
+	tests := []feedSettingsListCase{
 		{" OSV ", "osv", "", false, false, true, true},
 		{"ghsa", "ghsa", "", false, false, true, true},
 		{"openssf", "openssf", "", false, false, true, true},
@@ -296,28 +303,7 @@ func TestFeedSettingsListAndEffectiveIntervals(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.wantName, func(t *testing.T) {
-			feed, ok := cfg.FeedSettings(tt.name)
-			if !ok {
-				t.Fatalf("FeedSettings(%q) ok = false, want true", tt.name)
-			}
-			if feed.Name != tt.wantName {
-				t.Fatalf("FeedSettings(%q).Name = %q, want %q", tt.name, feed.Name, tt.wantName)
-			}
-			if feed.APIKey != tt.wantKey {
-				t.Fatalf("FeedSettings(%q).APIKey = %q, want %q", tt.name, feed.APIKey, tt.wantKey)
-			}
-			if feed.RequiresAPIKey != tt.wantAPI {
-				t.Fatalf("FeedSettings(%q).RequiresAPIKey = %v, want %v", tt.name, feed.RequiresAPIKey, tt.wantAPI)
-			}
-			if feed.SupportsAPIKey != tt.wantSupportsAPI {
-				t.Fatalf("FeedSettings(%q).SupportsAPIKey = %v, want %v", tt.name, feed.SupportsAPIKey, tt.wantSupportsAPI)
-			}
-			if feed.SupportsSyncInterval != tt.wantSync {
-				t.Fatalf("FeedSettings(%q).SupportsSyncInterval = %v, want %v", tt.name, feed.SupportsSyncInterval, tt.wantSync)
-			}
-			if feed.SupportsManualSync != tt.wantManualSync {
-				t.Fatalf("FeedSettings(%q).SupportsManualSync = %v, want %v", tt.name, feed.SupportsManualSync, tt.wantManualSync)
-			}
+			assertFeedSettingsListCase(t, cfg, tt)
 		})
 	}
 
@@ -341,6 +327,32 @@ func TestFeedSettingsListAndEffectiveIntervals(t *testing.T) {
 	}
 	if got := cfg.EffectiveFeedInterval("unknown"); got != 0 {
 		t.Fatalf("EffectiveFeedInterval(unknown) = %v, want 0", got)
+	}
+}
+
+func assertFeedSettingsListCase(t *testing.T, cfg *Config, tc feedSettingsListCase) {
+	t.Helper()
+	feed, ok := cfg.FeedSettings(tc.name)
+	if !ok {
+		t.Fatalf("FeedSettings(%q) ok = false, want true", tc.name)
+	}
+	if feed.Name != tc.wantName {
+		t.Fatalf("FeedSettings(%q).Name = %q, want %q", tc.name, feed.Name, tc.wantName)
+	}
+	if feed.APIKey != tc.wantKey {
+		t.Fatalf("FeedSettings(%q).APIKey = %q, want %q", tc.name, feed.APIKey, tc.wantKey)
+	}
+	if feed.RequiresAPIKey != tc.wantAPI {
+		t.Fatalf("FeedSettings(%q).RequiresAPIKey = %v, want %v", tc.name, feed.RequiresAPIKey, tc.wantAPI)
+	}
+	if feed.SupportsAPIKey != tc.wantSupportsAPI {
+		t.Fatalf("FeedSettings(%q).SupportsAPIKey = %v, want %v", tc.name, feed.SupportsAPIKey, tc.wantSupportsAPI)
+	}
+	if feed.SupportsSyncInterval != tc.wantSync {
+		t.Fatalf("FeedSettings(%q).SupportsSyncInterval = %v, want %v", tc.name, feed.SupportsSyncInterval, tc.wantSync)
+	}
+	if feed.SupportsManualSync != tc.wantManualSync {
+		t.Fatalf("FeedSettings(%q).SupportsManualSync = %v, want %v", tc.name, feed.SupportsManualSync, tc.wantManualSync)
 	}
 }
 
