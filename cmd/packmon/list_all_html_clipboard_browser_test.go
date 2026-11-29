@@ -39,8 +39,31 @@ type listAllHTMLClipboardProbeResult struct {
 	AfterReset  listAllHTMLClipboardSnapshot `json:"afterReset"`
 }
 
+type clipboardBrowserCase struct {
+	name       string
+	mode       string
+	wantWrites int
+	wantOK     bool
+}
+
 func TestGeneratedListAllHTMLClipboardInteractionContract(t *testing.T) {
 	browser := findRequiredCLIHTMLReportBrowser(t)
+
+	tests := []clipboardBrowserCase{
+		{name: "clipboard_success_copies_exact_full_value", mode: "resolve", wantWrites: 1, wantOK: true},
+		{name: "clipboard_rejection_selects_exact_full_fallback", mode: "reject", wantWrites: 1},
+		{name: "clipboard_unavailable_selects_exact_full_fallback", mode: "unavailable"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertClipboardBrowserCase(t, browser, tt)
+		})
+	}
+}
+
+func assertClipboardBrowserCase(t *testing.T, browser string, tt clipboardBrowserCase) {
+	t.Helper()
 	const (
 		fullDigest     = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 		packageName    = "ghcr.io/acme/fixture"
@@ -50,84 +73,69 @@ func TestGeneratedListAllHTMLClipboardInteractionContract(t *testing.T) {
 		fallbackLabel  = "Full value to copy manually"
 	)
 
-	tests := []struct {
-		name       string
-		mode       string
-		wantWrites int
-		wantOK     bool
-	}{
-		{name: "clipboard_success_copies_exact_full_value", mode: "resolve", wantWrites: 1, wantOK: true},
-		{name: "clipboard_rejection_selects_exact_full_fallback", mode: "reject", wantWrites: 1},
-		{name: "clipboard_unavailable_selects_exact_full_fallback", mode: "unavailable"},
+	reportPath := filepath.Join(t.TempDir(), "list-all.html")
+	if err := writeListAllHTML(reportPath, "Clipboard interaction contract", &domain.ScanResult{Mode: "local"}, listAllPackageReport{
+		Rows: []listAllRow{{
+			Name:       packageName,
+			Installed:  fullDigest,
+			Latest:     "-",
+			Update:     "pinned",
+			Ecosystem:  string(domain.EcosystemDocker),
+			Source:     "Dockerfile",
+			Scope:      "runtime",
+			Relation:   "direct",
+			LatestCopy: "",
+		}},
+	}); err != nil {
+		t.Fatalf("write real list-all report: %v", err)
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			reportPath := filepath.Join(t.TempDir(), "list-all.html")
-			if err := writeListAllHTML(reportPath, "Clipboard interaction contract", &domain.ScanResult{Mode: "local"}, listAllPackageReport{
-				Rows: []listAllRow{{
-					Name:       packageName,
-					Installed:  fullDigest,
-					Latest:     "-",
-					Update:     "pinned",
-					Ecosystem:  string(domain.EcosystemDocker),
-					Source:     "Dockerfile",
-					Scope:      "runtime",
-					Relation:   "direct",
-					LatestCopy: "",
-				}},
-			}); err != nil {
-				t.Fatalf("write real list-all report: %v", err)
-			}
-
-			report, err := os.ReadFile(reportPath) //nolint:gosec // G304: reportPath is created by this test.
-			if err != nil {
-				t.Fatalf("read real list-all report: %v", err)
-			}
-			if got := strings.Count(string(report), cliHTMLReportCSPMeta); got != 1 {
-				t.Fatalf("generated report CSP count = %d, want exactly one", got)
-			}
-			buttonNeedle := `<button type="button" class="copy-btn" data-copy="` + fullDigest + `"`
-			if got := strings.Count(string(report), buttonNeedle); got != 1 {
-				t.Fatalf("generated digest copy button count = %d, want exactly one", got)
-			}
-
-			instrumented := instrumentListAllHTMLClipboardReport(t, string(report), tt.mode)
-			if got := strings.Count(instrumented, cliHTMLReportCSPMeta); got != 1 {
-				t.Fatalf("instrumented report CSP count = %d, want the original CSP unchanged", got)
-			}
-			if err := os.WriteFile(reportPath, []byte(instrumented), 0o600); err != nil { // #nosec G703 -- reportPath is a t.TempDir path.
-				t.Fatalf("write instrumented list-all report: %v", err)
-			}
-
-			probe := runListAllHTMLClipboardProbe(t, browser, reportPath)
-			if probe.Mode != tt.mode {
-				t.Fatalf("probe mode = %q, want %q", probe.Mode, tt.mode)
-			}
-			if probe.ButtonCount != 1 {
-				t.Fatalf("browser copy button count = %d, want exactly one", probe.ButtonCount)
-			}
-			if len(probe.Writes) != tt.wantWrites {
-				t.Fatalf("clipboard writes = %#v, want %d call(s)", probe.Writes, tt.wantWrites)
-			}
-			if tt.wantWrites == 1 && probe.Writes[0] != fullDigest {
-				t.Fatalf("clipboard write = %q, want exact full digest %q", probe.Writes[0], fullDigest)
-			}
-
-			assertListAllHTMLCopyStatusRegion(t, probe.Immediate, successMessage, failureMessage, tt.wantOK)
-			assertListAllHTMLCopyStatusRegion(t, probe.AfterReset, successMessage, failureMessage, tt.wantOK)
-
-			if tt.wantOK {
-				assertListAllHTMLClipboardSuccess(t, probe.Immediate, originalLabel, successMessage, false)
-				assertListAllHTMLClipboardSuccess(t, probe.AfterReset, originalLabel, successMessage, true)
-				return
-			}
-
-			failedLabel := failureMessage + " " + originalLabel
-			assertListAllHTMLClipboardFailure(t, probe.Immediate, fullDigest, failedLabel, fallbackLabel, false)
-			assertListAllHTMLClipboardFailure(t, probe.AfterReset, fullDigest, originalLabel, fallbackLabel, true)
-		})
+	report, err := os.ReadFile(reportPath) //nolint:gosec // G304: reportPath is created by this test.
+	if err != nil {
+		t.Fatalf("read real list-all report: %v", err)
 	}
+	if got := strings.Count(string(report), cliHTMLReportCSPMeta); got != 1 {
+		t.Fatalf("generated report CSP count = %d, want exactly one", got)
+	}
+	buttonNeedle := `<button type="button" class="copy-btn" data-copy="` + fullDigest + `"`
+	if got := strings.Count(string(report), buttonNeedle); got != 1 {
+		t.Fatalf("generated digest copy button count = %d, want exactly one", got)
+	}
+
+	instrumented := instrumentListAllHTMLClipboardReport(t, string(report), tt.mode)
+	if got := strings.Count(instrumented, cliHTMLReportCSPMeta); got != 1 {
+		t.Fatalf("instrumented report CSP count = %d, want the original CSP unchanged", got)
+	}
+	if err := os.WriteFile(reportPath, []byte(instrumented), 0o600); err != nil { // #nosec G703 -- reportPath is a t.TempDir path.
+		t.Fatalf("write instrumented list-all report: %v", err)
+	}
+
+	probe := runListAllHTMLClipboardProbe(t, browser, reportPath)
+	if probe.Mode != tt.mode {
+		t.Fatalf("probe mode = %q, want %q", probe.Mode, tt.mode)
+	}
+	if probe.ButtonCount != 1 {
+		t.Fatalf("browser copy button count = %d, want exactly one", probe.ButtonCount)
+	}
+	if len(probe.Writes) != tt.wantWrites {
+		t.Fatalf("clipboard writes = %#v, want %d call(s)", probe.Writes, tt.wantWrites)
+	}
+	if tt.wantWrites == 1 && probe.Writes[0] != fullDigest {
+		t.Fatalf("clipboard write = %q, want exact full digest %q", probe.Writes[0], fullDigest)
+	}
+
+	assertListAllHTMLCopyStatusRegion(t, probe.Immediate, successMessage, failureMessage, tt.wantOK)
+	assertListAllHTMLCopyStatusRegion(t, probe.AfterReset, successMessage, failureMessage, tt.wantOK)
+
+	if tt.wantOK {
+		assertListAllHTMLClipboardSuccess(t, probe.Immediate, originalLabel, successMessage, false)
+		assertListAllHTMLClipboardSuccess(t, probe.AfterReset, originalLabel, successMessage, true)
+		return
+	}
+
+	failedLabel := failureMessage + " " + originalLabel
+	assertListAllHTMLClipboardFailure(t, probe.Immediate, fullDigest, failedLabel, fallbackLabel, false)
+	assertListAllHTMLClipboardFailure(t, probe.AfterReset, fullDigest, originalLabel, fallbackLabel, true)
 }
 
 func TestListAllHTMLKnownLatestDiffersRejectsUnknownOrMissingVersions(t *testing.T) {

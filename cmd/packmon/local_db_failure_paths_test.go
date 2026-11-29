@@ -13,107 +13,126 @@ import (
 	"github.com/8linkz-sec/packmon/internal/domain"
 )
 
+type localFeedStateCase struct {
+	name        string
+	versions    string
+	seedVersion bool
+}
+
 func TestReadLocalFeedStateFailureAndNormalization(t *testing.T) {
-	t.Run("closed store", func(t *testing.T) {
-		store, _ := newTestSQLiteStore(t, t.TempDir())
-		if err := store.Close(); err != nil {
-			t.Fatalf("close store: %v", err)
-		}
+	t.Run("closed store", assertClosedStoreFeedState)
 
-		status, versions, err := readLocalFeedState(context.Background(), store)
-		if err == nil || !strings.Contains(err.Error(), "read local feed status") {
-			t.Fatalf("readLocalFeedState() error = %v, want feed-status read context", err)
-		}
-		if status != "" || versions != nil {
-			t.Fatalf("readLocalFeedState() = (%q, %#v), want zero values on error", status, versions)
-		}
-	})
+	t.Run("blank status ignores malformed versions", assertBlankFeedStatusIgnoresMalformedVersions)
 
-	t.Run("blank status ignores malformed versions", func(t *testing.T) {
-		store, _ := newTestSQLiteStore(t, t.TempDir())
-		if err := store.SetSyncMeta(context.Background(), localDBSyncMetaFeedStatus, " \t "); err != nil {
-			t.Fatalf("set feed status: %v", err)
-		}
-		if err := store.SetSyncMeta(context.Background(), localDBSyncMetaFeedVersions, "{"); err != nil {
-			t.Fatalf("set malformed feed versions: %v", err)
-		}
+	t.Run("null versions column fails deterministically", assertNullFeedVersionsFail)
 
-		status, versions, err := readLocalFeedState(context.Background(), store)
-		if err != nil {
-			t.Fatalf("readLocalFeedState() error = %v", err)
-		}
-		if status != "" || versions != nil {
-			t.Fatalf("readLocalFeedState() = (%q, %#v), want blank status and nil versions", status, versions)
-		}
-	})
+	t.Run("malformed versions", assertMalformedFeedVersionsFail)
 
-	t.Run("null versions column fails deterministically", func(t *testing.T) {
-		store, _ := newTestSQLiteStore(t, t.TempDir())
-		if _, err := store.DB().ExecContext(context.Background(), `
-			DROP TABLE sync_meta;
-			CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT);
-			INSERT INTO sync_meta(key, value) VALUES ('feed_status', ' healthy '), ('feed_versions', NULL);`); err != nil {
-			t.Fatalf("replace sync_meta with nullable fixture: %v", err)
-		}
-
-		status, versions, err := readLocalFeedState(context.Background(), store)
-		if err == nil || !strings.Contains(err.Error(), "read local feed versions") {
-			t.Fatalf("readLocalFeedState() error = %v, want feed-versions read context", err)
-		}
-		if status != "" || versions != nil {
-			t.Fatalf("readLocalFeedState() = (%q, %#v), want zero values on error", status, versions)
-		}
-	})
-
-	t.Run("malformed versions", func(t *testing.T) {
-		store, _ := newTestSQLiteStore(t, t.TempDir())
-		if err := store.SetSyncMeta(context.Background(), localDBSyncMetaFeedStatus, " degraded "); err != nil {
-			t.Fatalf("set feed status: %v", err)
-		}
-		if err := store.SetSyncMeta(context.Background(), localDBSyncMetaFeedVersions, "{"); err != nil {
-			t.Fatalf("set malformed feed versions: %v", err)
-		}
-
-		status, versions, err := readLocalFeedState(context.Background(), store)
-		if err == nil || !strings.Contains(err.Error(), "parse local feed versions") {
-			t.Fatalf("readLocalFeedState() error = %v, want feed-versions parse context", err)
-		}
-		if status != "" || versions != nil {
-			t.Fatalf("readLocalFeedState() = (%q, %#v), want zero values on error", status, versions)
-		}
-	})
-
-	for _, tt := range []struct {
-		name        string
-		versions    string
-		seedVersion bool
-	}{
+	for _, tt := range []localFeedStateCase{
 		{name: "json null", versions: "null", seedVersion: true},
 		{name: "absent versions"},
 		{name: "blank versions", versions: " \t ", seedVersion: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			store, _ := newTestSQLiteStore(t, t.TempDir())
-			if err := store.SetSyncMeta(context.Background(), localDBSyncMetaFeedStatus, " healthy "); err != nil {
-				t.Fatalf("set feed status: %v", err)
-			}
-			if tt.seedVersion {
-				if err := store.SetSyncMeta(context.Background(), localDBSyncMetaFeedVersions, tt.versions); err != nil {
-					t.Fatalf("set feed versions: %v", err)
-				}
-			}
-
-			status, versions, err := readLocalFeedState(context.Background(), store)
-			if err != nil {
-				t.Fatalf("readLocalFeedState() error = %v", err)
-			}
-			if status != "healthy" {
-				t.Fatalf("status = %q, want trimmed healthy", status)
-			}
-			if versions == nil || len(versions) != 0 {
-				t.Fatalf("versions = %#v, want a non-nil empty map", versions)
-			}
+			assertNormalizedFeedState(t, tt)
 		})
+	}
+}
+
+func assertClosedStoreFeedState(t *testing.T) {
+	t.Helper()
+	store, _ := newTestSQLiteStore(t, t.TempDir())
+	if err := store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	status, versions, err := readLocalFeedState(context.Background(), store)
+	if err == nil || !strings.Contains(err.Error(), "read local feed status") {
+		t.Fatalf("readLocalFeedState() error = %v, want feed-status read context", err)
+	}
+	if status != "" || versions != nil {
+		t.Fatalf("readLocalFeedState() = (%q, %#v), want zero values on error", status, versions)
+	}
+}
+
+func assertBlankFeedStatusIgnoresMalformedVersions(t *testing.T) {
+	t.Helper()
+	store, _ := newTestSQLiteStore(t, t.TempDir())
+	if err := store.SetSyncMeta(context.Background(), localDBSyncMetaFeedStatus, " \t "); err != nil {
+		t.Fatalf("set feed status: %v", err)
+	}
+	if err := store.SetSyncMeta(context.Background(), localDBSyncMetaFeedVersions, "{"); err != nil {
+		t.Fatalf("set malformed feed versions: %v", err)
+	}
+
+	status, versions, err := readLocalFeedState(context.Background(), store)
+	if err != nil {
+		t.Fatalf("readLocalFeedState() error = %v", err)
+	}
+	if status != "" || versions != nil {
+		t.Fatalf("readLocalFeedState() = (%q, %#v), want blank status and nil versions", status, versions)
+	}
+}
+
+func assertNullFeedVersionsFail(t *testing.T) {
+	t.Helper()
+	store, _ := newTestSQLiteStore(t, t.TempDir())
+	if _, err := store.DB().ExecContext(context.Background(), `
+			DROP TABLE sync_meta;
+			CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT);
+			INSERT INTO sync_meta(key, value) VALUES ('feed_status', ' healthy '), ('feed_versions', NULL);`); err != nil {
+		t.Fatalf("replace sync_meta with nullable fixture: %v", err)
+	}
+
+	status, versions, err := readLocalFeedState(context.Background(), store)
+	if err == nil || !strings.Contains(err.Error(), "read local feed versions") {
+		t.Fatalf("readLocalFeedState() error = %v, want feed-versions read context", err)
+	}
+	if status != "" || versions != nil {
+		t.Fatalf("readLocalFeedState() = (%q, %#v), want zero values on error", status, versions)
+	}
+}
+
+func assertMalformedFeedVersionsFail(t *testing.T) {
+	t.Helper()
+	store, _ := newTestSQLiteStore(t, t.TempDir())
+	if err := store.SetSyncMeta(context.Background(), localDBSyncMetaFeedStatus, " degraded "); err != nil {
+		t.Fatalf("set feed status: %v", err)
+	}
+	if err := store.SetSyncMeta(context.Background(), localDBSyncMetaFeedVersions, "{"); err != nil {
+		t.Fatalf("set malformed feed versions: %v", err)
+	}
+
+	status, versions, err := readLocalFeedState(context.Background(), store)
+	if err == nil || !strings.Contains(err.Error(), "parse local feed versions") {
+		t.Fatalf("readLocalFeedState() error = %v, want feed-versions parse context", err)
+	}
+	if status != "" || versions != nil {
+		t.Fatalf("readLocalFeedState() = (%q, %#v), want zero values on error", status, versions)
+	}
+}
+
+func assertNormalizedFeedState(t *testing.T, tt localFeedStateCase) {
+	t.Helper()
+	store, _ := newTestSQLiteStore(t, t.TempDir())
+	if err := store.SetSyncMeta(context.Background(), localDBSyncMetaFeedStatus, " healthy "); err != nil {
+		t.Fatalf("set feed status: %v", err)
+	}
+	if tt.seedVersion {
+		if err := store.SetSyncMeta(context.Background(), localDBSyncMetaFeedVersions, tt.versions); err != nil {
+			t.Fatalf("set feed versions: %v", err)
+		}
+	}
+
+	status, versions, err := readLocalFeedState(context.Background(), store)
+	if err != nil {
+		t.Fatalf("readLocalFeedState() error = %v", err)
+	}
+	if status != "healthy" {
+		t.Fatalf("status = %q, want trimmed healthy", status)
+	}
+	if versions == nil || len(versions) != 0 {
+		t.Fatalf("versions = %#v, want a non-nil empty map", versions)
 	}
 }
 

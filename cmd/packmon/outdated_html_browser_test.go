@@ -148,6 +148,12 @@ function measure(frame,isNarrow){
 	var measurement f040ResponsiveMeasurement
 	f040DecodeDatasetJSON(t, dom, "data-packmon-f040-responsive", &measurement)
 
+	assertResponsiveOutdatedWidths(t, measurement)
+	assertResponsiveOutdatedFocus(t, measurement)
+}
+
+func assertResponsiveOutdatedWidths(t *testing.T, measurement f040ResponsiveMeasurement) {
+	t.Helper()
 	if measurement.Narrow.ViewportWidth < 320 || measurement.Narrow.ViewportWidth > 360 {
 		t.Errorf("narrow viewport width = %.1f, want 320..360", measurement.Narrow.ViewportWidth)
 	}
@@ -162,6 +168,10 @@ function measure(frame,isNarrow){
 			t.Errorf("%s browser view did not render every long fixture value", name)
 		}
 	}
+}
+
+func assertResponsiveOutdatedFocus(t *testing.T, measurement f040ResponsiveMeasurement) {
+	t.Helper()
 	if measurement.Narrow.MobileDisplay == "none" || measurement.Narrow.TableDisplay != "none" {
 		t.Errorf("narrow visibility mobile=%q table=%q", measurement.Narrow.MobileDisplay, measurement.Narrow.TableDisplay)
 	}
@@ -268,47 +278,56 @@ type f040LocaleProbe struct {
 	Errors   []string `json:"errors"`
 }
 
+type outdatedLocaleCase struct {
+	name         string
+	display      string
+	dateTime     string
+	disableIntl  bool
+	wantChanged  bool
+	wantFallback bool
+}
+
 func TestOutdatedHTMLBrowserExecutesLocaleTimestampFallbackPolicy(t *testing.T) {
 	browser := findRequiredCLIHTMLReportBrowser(t)
 	const sentinel = "packmon-f040-locale-7a6df65f"
-	tests := []struct {
-		name         string
-		display      string
-		dateTime     string
-		disableIntl  bool
-		wantChanged  bool
-		wantFallback bool
-	}{
+	tests := []outdatedLocaleCase{
 		{name: "native valid timestamp localizes", display: "2026-05-30 10:00 UTC", dateTime: "2026-05-30T10:00:00Z", wantChanged: true, wantFallback: true},
 		{name: "invalid datetime preserves visible fallback", display: "invalid timestamp fallback", dateTime: `not-a-date" onerror="alert(1)`},
 		{name: "missing Intl preserves UTC fallback", display: "2026-05-30 10:00 UTC", dateTime: "2026-05-30T10:00:00Z", disableIntl: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			reportPath := filepath.Join(t.TempDir(), "locale-outdated.html")
-			if err := writeOutdatedHTML(reportPath, outdatedReport{ScannedAt: tt.display, ScannedAtDateTime: tt.dateTime, Total: 1, PackageWord: "package"}); err != nil {
-				t.Fatalf("write locale report: %v", err)
-			}
-			report, err := os.ReadFile(reportPath) //nolint:gosec // G304: test reads its own report.
-			if err != nil {
-				t.Fatalf("read locale report: %v", err)
-			}
-			if count := strings.Count(string(report), generatedHTMLReportLocaleScript); count != 1 {
-				t.Fatalf("locale script count = %d, want exactly 1", count)
-			}
-			setup := `<script>
+			assertOutdatedLocaleBrowserCase(t, browser, tt, sentinel)
+		})
+	}
+}
+
+func assertOutdatedLocaleBrowserCase(t *testing.T, browser string, tt outdatedLocaleCase, sentinel string) {
+	t.Helper()
+	reportPath := filepath.Join(t.TempDir(), "locale-outdated.html")
+	if err := writeOutdatedHTML(reportPath, outdatedReport{ScannedAt: tt.display, ScannedAtDateTime: tt.dateTime, Total: 1, PackageWord: "package"}); err != nil {
+		t.Fatalf("write locale report: %v", err)
+	}
+	report, err := os.ReadFile(reportPath) //nolint:gosec // G304: test reads its own report.
+	if err != nil {
+		t.Fatalf("read locale report: %v", err)
+	}
+	if count := strings.Count(string(report), generatedHTMLReportLocaleScript); count != 1 {
+		t.Fatalf("locale script count = %d, want exactly 1", count)
+	}
+	setup := `<script>
 window.__packmonF040Errors=[];
 window.addEventListener("error",function(event){window.__packmonF040Errors.push(String(event.message||event.error||"error"));});
 window.addEventListener("unhandledrejection",function(event){window.__packmonF040Errors.push(String(event.reason||"unhandledrejection"));});
 Object.defineProperty(navigator,"languages",{value:["en-US"],configurable:true});
 Object.defineProperty(navigator,"language",{value:"en-US",configurable:true});
 ` + func() string {
-				if tt.disableIntl {
-					return `Object.defineProperty(window,"Intl",{value:undefined,configurable:true});` + "\n"
-				}
-				return ""
-			}() + `</script>`
-			probe := `<script>
+		if tt.disableIntl {
+			return `Object.defineProperty(window,"Intl",{value:undefined,configurable:true});` + "\n"
+		}
+		return ""
+	}() + `</script>`
+	probe := `<script>
 (function(){
   var node=document.querySelector("time[data-report-time=\"scanned-at\"]");
   var result={sentinel:"` + sentinel + `",text:node?node.textContent:"",fallback:node&&node.hasAttribute("data-fallback-text")?node.getAttribute("data-fallback-text"):null,errors:window.__packmonF040Errors.slice()};
@@ -318,38 +337,41 @@ Object.defineProperty(navigator,"language",{value:"en-US",configurable:true});
   document.body.appendChild(output);
 })();
 </script>`
-			instrumented := strings.Replace(string(report), generatedHTMLReportLocaleScript, setup+generatedHTMLReportLocaleScript+probe, 1)
-			if strings.Count(instrumented, generatedHTMLReportLocaleScript) != 1 {
-				t.Fatal("instrumentation changed or duplicated the production locale script")
-			}
-			instrumentedPath := filepath.Join(t.TempDir(), "locale-instrumented.html")
-			if err := os.WriteFile(instrumentedPath, []byte(instrumented), 0o600); err != nil { // #nosec G703 -- instrumentedPath is a t.TempDir path.
-				t.Fatalf("write instrumented locale report: %v", err)
-			}
-			dom := f040DumpBrowserDOM(t, browser, cliHTMLReportFileURL(t, instrumentedPath), "900,700", 700)
-			var result f040LocaleProbe
-			f040DecodeDatasetJSON(t, dom, "data-packmon-f040-locale", &result)
-			if result.Sentinel != sentinel {
-				t.Fatalf("locale probe sentinel = %q, want %q", result.Sentinel, sentinel)
-			}
-			if len(result.Errors) != 0 {
-				t.Fatalf("locale script emitted browser errors: %q", result.Errors)
-			}
-			if tt.wantChanged {
-				if strings.TrimSpace(result.Text) == "" || result.Text == tt.display {
-					t.Fatalf("valid timestamp visible text = %q, want a nonempty localized value", result.Text)
-				}
-			} else if result.Text != tt.display {
-				t.Fatalf("fallback visible text = %q, want %q", result.Text, tt.display)
-			}
-			if tt.wantFallback {
-				if result.Fallback == nil || *result.Fallback != tt.display {
-					t.Fatalf("fallback attribute = %v, want %q", result.Fallback, tt.display)
-				}
-			} else if result.Fallback != nil {
-				t.Fatalf("fallback attribute = %q, want absent", *result.Fallback)
-			}
-		})
+	instrumented := strings.Replace(string(report), generatedHTMLReportLocaleScript, setup+generatedHTMLReportLocaleScript+probe, 1)
+	if strings.Count(instrumented, generatedHTMLReportLocaleScript) != 1 {
+		t.Fatal("instrumentation changed or duplicated the production locale script")
+	}
+	instrumentedPath := filepath.Join(t.TempDir(), "locale-instrumented.html")
+	if err := os.WriteFile(instrumentedPath, []byte(instrumented), 0o600); err != nil { // #nosec G703 -- instrumentedPath is a t.TempDir path.
+		t.Fatalf("write instrumented locale report: %v", err)
+	}
+	dom := f040DumpBrowserDOM(t, browser, cliHTMLReportFileURL(t, instrumentedPath), "900,700", 700)
+	var result f040LocaleProbe
+	f040DecodeDatasetJSON(t, dom, "data-packmon-f040-locale", &result)
+	assertOutdatedLocaleProbe(t, result, tt, sentinel)
+}
+
+func assertOutdatedLocaleProbe(t *testing.T, result f040LocaleProbe, tt outdatedLocaleCase, sentinel string) {
+	t.Helper()
+	if result.Sentinel != sentinel {
+		t.Fatalf("locale probe sentinel = %q, want %q", result.Sentinel, sentinel)
+	}
+	if len(result.Errors) != 0 {
+		t.Fatalf("locale script emitted browser errors: %q", result.Errors)
+	}
+	if tt.wantChanged {
+		if strings.TrimSpace(result.Text) == "" || result.Text == tt.display {
+			t.Fatalf("valid timestamp visible text = %q, want a nonempty localized value", result.Text)
+		}
+	} else if result.Text != tt.display {
+		t.Fatalf("fallback visible text = %q, want %q", result.Text, tt.display)
+	}
+	if tt.wantFallback {
+		if result.Fallback == nil || *result.Fallback != tt.display {
+			t.Fatalf("fallback attribute = %v, want %q", result.Fallback, tt.display)
+		}
+	} else if result.Fallback != nil {
+		t.Fatalf("fallback attribute = %q, want absent", *result.Fallback)
 	}
 }
 

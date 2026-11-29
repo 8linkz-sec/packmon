@@ -123,66 +123,17 @@ func TestRunOutdatedReportsAbsolutePathFailureHelper(t *testing.T) {
 }
 
 func TestWriteOutdatedHTMLReportsRenderFailureWhenPipeReaderCloses(t *testing.T) {
-	// The repository may live on a mounted Windows filesystem under WSL,
-	// where named pipes are unsupported. Keep this kernel primitive on the
-	// native POSIX temporary filesystem.
-	pipeDir, err := os.MkdirTemp("/tmp", "packmon-outdated-fifo-")
-	if err != nil {
-		t.Fatalf("create native temporary FIFO directory: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(pipeDir); err != nil {
-			t.Errorf("remove native temporary FIFO directory: %v", err)
-		}
-	})
-	pipePath := filepath.Join(pipeDir, "outdated.html")
-	if err := syscall.Mkfifo(pipePath, 0o600); err != nil {
-		t.Fatalf("create HTML output FIFO: %v", err)
-	}
-
-	keeperFD, err := syscall.Open(pipePath, syscall.O_RDWR|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		t.Fatalf("open nonblocking FIFO keeper: %v", err)
-	}
-	keeper := os.NewFile(uintptr(keeperFD), pipePath)
-	reader, err := os.OpenFile(pipePath, os.O_RDONLY, 0) //nolint:gosec // G304: pipePath is test-owned.
-	if err != nil {
-		_ = keeper.Close()
-		t.Fatalf("open consuming FIFO reader: %v", err)
-	}
-
+	pipePath, keeper, reader := openOutdatedRenderFailureFIFO(t)
 	var cleanupErrors []error
-	readerOpen := true
-	closeReader := func() {
-		if !readerOpen {
-			return
-		}
-		readerOpen = false
-		if closeErr := reader.Close(); closeErr != nil {
-			cleanupErrors = append(cleanupErrors, fmt.Errorf("close consuming FIFO reader: %w", closeErr))
-		}
-	}
-	keeperOpen := true
-	closeKeeper := func() {
-		if !keeperOpen {
-			return
-		}
-		keeperOpen = false
-		if closeErr := keeper.Close(); closeErr != nil {
-			cleanupErrors = append(cleanupErrors, fmt.Errorf("close FIFO keeper: %w", closeErr))
-		}
-	}
+	closeReader := newOutdatedFIFOCloser(reader, "close consuming FIFO reader", &cleanupErrors)
+	closeKeeper := newOutdatedFIFOCloser(keeper, "close FIFO keeper", &cleanupErrors)
 
-	type readResult struct {
-		count int
-		err   error
-	}
-	readDone := make(chan readResult, 1)
+	readDone := make(chan outdatedFIFOReadResult, 1)
 	writeDone := make(chan error, 1)
 	go func() {
 		one := make([]byte, 1)
 		count, readErr := reader.Read(one)
-		readDone <- readResult{count: count, err: readErr}
+		readDone <- outdatedFIFOReadResult{count: count, err: readErr}
 	}()
 	go func() {
 		writeDone <- writeOutdatedHTML(pipePath, outdatedReport{
@@ -193,7 +144,7 @@ func TestWriteOutdatedHTMLReportsRenderFailureWhenPipeReaderCloses(t *testing.T)
 
 	wait := finiteTestWait(t, 10*time.Second)
 	var failures []string
-	var read readResult
+	var read outdatedFIFOReadResult
 	readJoined := false
 	select {
 	case read = <-readDone:
@@ -234,6 +185,16 @@ func TestWriteOutdatedHTMLReportsRenderFailureWhenPipeReaderCloses(t *testing.T)
 		}
 	}
 
+	assertOutdatedFIFOFailure(t, read, readJoined, writeErr, writeJoined, cleanupErrors, failures)
+}
+
+type outdatedFIFOReadResult struct {
+	count int
+	err   error
+}
+
+func assertOutdatedFIFOFailure(t *testing.T, read outdatedFIFOReadResult, readJoined bool, writeErr error, writeJoined bool, cleanupErrors []error, failures []string) {
+	t.Helper()
 	if readJoined && (read.err != nil || read.count != 1) {
 		failures = append(failures, fmt.Sprintf("first HTML read = (%d, %v), want (1, nil)", read.count, read.err))
 	}
@@ -254,5 +215,51 @@ func TestWriteOutdatedHTMLReportsRenderFailureWhenPipeReaderCloses(t *testing.T)
 	}
 	if len(failures) > 0 {
 		t.Fatal(strings.Join(failures, "; "))
+	}
+}
+
+func openOutdatedRenderFailureFIFO(t *testing.T) (string, *os.File, *os.File) {
+	t.Helper()
+	// The repository may live on a mounted Windows filesystem under WSL,
+	// where named pipes are unsupported. Keep this kernel primitive on the
+	// native POSIX temporary filesystem.
+	pipeDir, err := os.MkdirTemp("/tmp", "packmon-outdated-fifo-")
+	if err != nil {
+		t.Fatalf("create native temporary FIFO directory: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(pipeDir); err != nil {
+			t.Errorf("remove native temporary FIFO directory: %v", err)
+		}
+	})
+	pipePath := filepath.Join(pipeDir, "outdated.html")
+	if err := syscall.Mkfifo(pipePath, 0o600); err != nil {
+		t.Fatalf("create HTML output FIFO: %v", err)
+	}
+
+	keeperFD, err := syscall.Open(pipePath, syscall.O_RDWR|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatalf("open nonblocking FIFO keeper: %v", err)
+	}
+	keeper := os.NewFile(uintptr(keeperFD), pipePath)
+	reader, err := os.OpenFile(pipePath, os.O_RDONLY, 0) //nolint:gosec // G304: pipePath is test-owned.
+	if err != nil {
+		_ = keeper.Close()
+		t.Fatalf("open consuming FIFO reader: %v", err)
+	}
+
+	return pipePath, keeper, reader
+}
+
+func newOutdatedFIFOCloser(file *os.File, label string, cleanupErrors *[]error) func() {
+	open := true
+	return func() {
+		if !open {
+			return
+		}
+		open = false
+		if closeErr := file.Close(); closeErr != nil {
+			*cleanupErrors = append(*cleanupErrors, fmt.Errorf("%s: %w", label, closeErr))
+		}
 	}
 }
