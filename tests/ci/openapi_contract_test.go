@@ -58,17 +58,27 @@ func openAPIJSONPointerToken(value string) string {
 }
 
 func TestOpenAPIIncludesCanonicalScanAndSyncFields(t *testing.T) {
-	data, err := os.ReadFile("../../api/openapi/packmon-v1.yaml")
-	if err != nil {
-		t.Fatalf("read OpenAPI spec: %v", err)
-	}
-	var spec map[string]any
-	if err := yaml.Unmarshal(data, &spec); err != nil {
-		t.Fatalf("parse OpenAPI spec: %v", err)
-	}
-
+	spec := readOpenAPISpecMap(t)
 	paths := requireMap(t, spec, "paths")
 	syncOperation := requireMap(t, requireMap(t, paths, "/api/v1/sync"), "get")
+	assertCanonicalSyncXIDs(t, syncOperation)
+	assertCanonicalFeedImportPaths(t, paths)
+	schemas := requireMap(t, requireMap(t, spec, "components"), "schemas")
+	assertCanonicalScanResultFields(t, schemas)
+	syncResponseProperties := requireMap(t, requireMap(t, schemas, "SyncResponse"), "properties")
+	assertCanonicalSyncResponseStatus(t, syncResponseProperties)
+	assertCanonicalSyncResponsePagination(t, syncResponseProperties)
+	assertCanonicalReputationDisabled(t, syncResponseProperties)
+	assertCanonicalAffectedComplete(t, syncResponseProperties)
+	assertCanonicalWithoutAffected(t, syncResponseProperties)
+	assertCanonicalSyncRequestLimits(t, syncOperation)
+	assertCanonicalSyncCursor(t, schemas)
+	assertCanonicalSyncEntries(t, schemas)
+	assertCanonicalFeedStatus(t, schemas)
+}
+
+func assertCanonicalSyncXIDs(t *testing.T, syncOperation map[string]any) {
+	t.Helper()
 	for _, name := range []string{"since_xid", "snapshot_xid"} {
 		parameter := requireOperationParameter(t, syncOperation, name, "query")
 		schema := requireMap(t, parameter, "schema")
@@ -82,7 +92,10 @@ func TestOpenAPIIncludesCanonicalScanAndSyncFields(t *testing.T) {
 			t.Fatalf("/api/v1/sync parameter %s maximum = %d, want signed bigint max", name, got)
 		}
 	}
+}
 
+func assertCanonicalFeedImportPaths(t *testing.T, paths map[string]any) {
+	t.Helper()
 	importOperation := requireMap(t, requireMap(t, paths, "/api/v1/feeds/{feed}/import"), "post")
 	feedParameter := requireOperationParameter(t, importOperation, "feed", "path")
 	feedSchema := requireMap(t, feedParameter, "schema")
@@ -107,8 +120,10 @@ func TestOpenAPIIncludesCanonicalScanAndSyncFields(t *testing.T) {
 			t.Fatalf("OpenAPI paths missing concrete feed import operation %s", tt.path)
 		}
 	}
+}
 
-	schemas := requireMap(t, requireMap(t, spec, "components"), "schemas")
+func assertCanonicalScanResultFields(t *testing.T, schemas map[string]any) {
+	t.Helper()
 	scanResultProperties := requireMap(t, requireMap(t, schemas, "ScanResult"), "properties")
 	parseErrors := requireMap(t, scanResultProperties, "parse_errors")
 	if got := parseErrors["type"]; got != "array" {
@@ -134,8 +149,10 @@ func TestOpenAPIIncludesCanonicalScanAndSyncFields(t *testing.T) {
 	}
 	resourceLink := requireMap(t, schemas, "ResourceLink")
 	requireRequiredFields(t, resourceLink, "ResourceLink", "label", "url")
+}
 
-	syncResponseProperties := requireMap(t, requireMap(t, schemas, "SyncResponse"), "properties")
+func assertCanonicalSyncResponseStatus(t *testing.T, syncResponseProperties map[string]any) {
+	t.Helper()
 	syncedXID := requireMap(t, syncResponseProperties, "synced_xid")
 	if got := syncedXID["type"]; got != "integer" {
 		t.Fatalf("SyncResponse.synced_xid type = %#v, want integer", got)
@@ -150,6 +167,10 @@ func TestOpenAPIIncludesCanonicalScanAndSyncFields(t *testing.T) {
 			t.Errorf("SyncResponse.feed_status enum missing %q; got %v", want, enumKeys(syncFeedStatusEnums))
 		}
 	}
+}
+
+func assertCanonicalSyncResponsePagination(t *testing.T, syncResponseProperties map[string]any) {
+	t.Helper()
 	feedVersions := requireMap(t, syncResponseProperties, "feed_versions")
 	if got := feedVersions["type"]; got != "object" {
 		t.Fatalf("SyncResponse.feed_versions type = %#v, want object", got)
@@ -171,6 +192,10 @@ func TestOpenAPIIncludesCanonicalScanAndSyncFields(t *testing.T) {
 	if got := nextCursor["$ref"]; got != "#/components/schemas/SyncCursor" {
 		t.Fatalf("SyncResponse.next_cursor ref = %#v, want SyncCursor", got)
 	}
+}
+
+func assertCanonicalReputationDisabled(t *testing.T, syncResponseProperties map[string]any) {
+	t.Helper()
 	reputationDisabled := requireMap(t, syncResponseProperties, "reputation_disabled")
 	if got := reputationDisabled["type"]; got != "boolean" {
 		t.Fatalf("SyncResponse.reputation_disabled type = %#v, want boolean", got)
@@ -184,6 +209,10 @@ func TestOpenAPIIncludesCanonicalScanAndSyncFields(t *testing.T) {
 	if fieldTag, ok := reflect.TypeOf(synccontract.Response{}).FieldByName("ReputationDisabled"); !ok || fieldTag.Tag.Get("json") != "reputation_disabled,omitempty" {
 		t.Fatalf("synccontract.Response.ReputationDisabled json tag = %q (found %v), want reputation_disabled,omitempty", fieldTag.Tag.Get("json"), ok)
 	}
+}
+
+func assertCanonicalAffectedComplete(t *testing.T, syncResponseProperties map[string]any) {
+	t.Helper()
 	affectedComplete := requireMap(t, syncResponseProperties, "vulnerability_affected_complete")
 	if got := affectedComplete["type"]; got != "boolean" {
 		t.Fatalf("SyncResponse.vulnerability_affected_complete type = %#v, want boolean", got)
@@ -202,6 +231,10 @@ func TestOpenAPIIncludesCanonicalScanAndSyncFields(t *testing.T) {
 	if fieldTag, ok := reflect.TypeOf(synccontract.Response{}).FieldByName("VulnerabilityAffectedComplete"); !ok || fieldTag.Tag.Get("json") != "vulnerability_affected_complete,omitempty" {
 		t.Fatalf("synccontract.Response.VulnerabilityAffectedComplete json tag = %q (found %v), want vulnerability_affected_complete,omitempty", fieldTag.Tag.Get("json"), ok)
 	}
+}
+
+func assertCanonicalWithoutAffected(t *testing.T, syncResponseProperties map[string]any) {
+	t.Helper()
 	withoutAffected := requireMap(t, syncResponseProperties, "vulnerabilities_without_affected")
 	if got := withoutAffected["type"]; got != "array" {
 		t.Fatalf("SyncResponse.vulnerabilities_without_affected type = %#v, want array", got)
@@ -218,7 +251,10 @@ func TestOpenAPIIncludesCanonicalScanAndSyncFields(t *testing.T) {
 	if fieldTag, ok := reflect.TypeOf(synccontract.Response{}).FieldByName("VulnerabilitiesWithoutAffected"); !ok || fieldTag.Tag.Get("json") != "vulnerabilities_without_affected,omitempty" {
 		t.Fatalf("synccontract.Response.VulnerabilitiesWithoutAffected json tag = %q (found %v), want vulnerabilities_without_affected,omitempty", fieldTag.Tag.Get("json"), ok)
 	}
+}
 
+func assertCanonicalSyncRequestLimits(t *testing.T, syncOperation map[string]any) {
+	t.Helper()
 	limit := requireOperationParameter(t, syncOperation, "limit", "query")
 	limitSchema := requireMap(t, limit, "schema")
 	if got := requireInt(t, limitSchema, "default"); got != synccontract.DefaultLimit {
@@ -250,7 +286,10 @@ func TestOpenAPIIncludesCanonicalScanAndSyncFields(t *testing.T) {
 			t.Fatalf("/api/v1/sync %s maximum = %d, want 10000", name, got)
 		}
 	}
+}
 
+func assertCanonicalSyncCursor(t *testing.T, schemas map[string]any) {
+	t.Helper()
 	syncCursorProperties := requireMap(t, requireMap(t, schemas, "SyncCursor"), "properties")
 	for _, name := range []string{"vulnerabilities", "malicious", "reputation", "lifecycle"} {
 		property := requireMap(t, syncCursorProperties, name)
@@ -266,7 +305,10 @@ func TestOpenAPIIncludesCanonicalScanAndSyncFields(t *testing.T) {
 	if got := reputationDone["type"]; got != "boolean" {
 		t.Fatalf("SyncCursor.reputation_done type = %#v, want boolean", got)
 	}
+}
 
+func assertCanonicalSyncEntries(t *testing.T, schemas map[string]any) {
+	t.Helper()
 	syncVulnerabilityProperties := requireMap(t, requireMap(t, schemas, "SyncVulnerability"), "properties")
 	versionsAffected := requireMap(t, syncVulnerabilityProperties, "versions_affected")
 	if got := versionsAffected["type"]; got != "string" {
@@ -299,7 +341,10 @@ func TestOpenAPIIncludesCanonicalScanAndSyncFields(t *testing.T) {
 			t.Fatalf("SyncLifecycle.%s format = %#v, want date", name, got)
 		}
 	}
+}
 
+func assertCanonicalFeedStatus(t *testing.T, schemas map[string]any) {
+	t.Helper()
 	feedStatusProperties := requireMap(t, requireMap(t, schemas, "FeedStatus"), "properties")
 	status := requireMap(t, feedStatusProperties, "status")
 	statusEnums := requireStringEnum(t, status, "FeedStatus.status")
@@ -1534,18 +1579,26 @@ func TestEcosystemContractsIncludeDomainEcosystems(t *testing.T) {
 }
 
 func TestOpenAPIDocumentsFeedImportSchemas(t *testing.T) {
-	data, err := os.ReadFile("../../api/openapi/packmon-v1.yaml")
-	if err != nil {
-		t.Fatalf("read OpenAPI spec: %v", err)
-	}
-
-	var spec map[string]any
-	if err := yaml.Unmarshal(data, &spec); err != nil {
-		t.Fatalf("parse OpenAPI spec: %v", err)
-	}
+	spec := readOpenAPISpecMap(t)
 	paths := requireMap(t, spec, "paths")
 	feedImport := requireMap(t, paths, "/api/v1/feeds/{feed}/import")
 	post := requireMap(t, feedImport, "post")
+	assertGenericFeedImportMetadata(t, post)
+	assertGenericFeedImportRequest(t, post)
+	assertFeedImportSecretHeader(t, post, "/api/v1/feeds/{feed}/import")
+	assertGenericFeedImportResponses(t, post)
+	assertConcreteFeedImportOperations(t, paths, post)
+	schemas := requireMap(t, requireMap(t, spec, "components"), "schemas")
+	assertFeedImportCoreSchemas(t, schemas)
+	assertFeedImportStatusSchemas(t, schemas)
+	assertFeedImportNumericBounds(t, schemas)
+	assertFeedImportAffectedPackage(t, schemas)
+	assertFeedImportMalicious(t, schemas)
+	assertFeedImportVulnerability(t, schemas)
+}
+
+func assertGenericFeedImportMetadata(t *testing.T, post map[string]any) {
+	t.Helper()
 	if got := post["operationId"]; got != "importFeed" {
 		t.Fatalf("generic feed import operationId = %#v, want importFeed", got)
 	}
@@ -1574,6 +1627,10 @@ func TestOpenAPIDocumentsFeedImportSchemas(t *testing.T) {
 			t.Fatalf("generic feed import operation description missing %q compatibility guidance: %q", want, operationDescription)
 		}
 	}
+}
+
+func assertGenericFeedImportRequest(t *testing.T, post map[string]any) {
+	t.Helper()
 	requestBody := requireMap(t, post, "requestBody")
 	requestBodyDescription, _ := requestBody["description"].(string)
 	for _, want := range []string{
@@ -1603,25 +1660,29 @@ func TestOpenAPIDocumentsFeedImportSchemas(t *testing.T) {
 			t.Fatalf("generic feed import request schema retains ambiguous %s: %#v", composition, requestSchema[composition])
 		}
 	}
-	parameters, ok := post["parameters"].([]any)
+}
+
+func assertFeedImportSecretHeader(t *testing.T, operation map[string]any, path string) {
+	t.Helper()
+	parameters, ok := operation["parameters"].([]any)
 	if !ok {
-		t.Fatalf("feed import parameters = %#v, want array", post["parameters"])
+		t.Fatalf("%s parameters = %#v, want array", path, operation["parameters"])
 	}
 	hasImportSecretHeader := false
 	for _, parameter := range parameters {
 		param, ok := parameter.(map[string]any)
-		if !ok {
-			continue
-		}
-		if param["name"] == "X-Packmon-Feed-Import-Secret" && param["in"] == "header" {
+		if ok && param["name"] == "X-Packmon-Feed-Import-Secret" && param["in"] == "header" {
 			hasImportSecretHeader = true
 			break
 		}
 	}
 	if !hasImportSecretHeader {
-		t.Fatal("feed import is missing X-Packmon-Feed-Import-Secret header parameter")
+		t.Fatalf("%s is missing X-Packmon-Feed-Import-Secret header parameter", path)
 	}
+}
 
+func assertGenericFeedImportResponses(t *testing.T, post map[string]any) {
+	t.Helper()
 	responses := requireMap(t, post, "responses")
 	badRequestResponse := requireMap(t, responses, "400")
 	badRequestDescription, _ := badRequestResponse["description"].(string)
@@ -1642,55 +1703,54 @@ func TestOpenAPIDocumentsFeedImportSchemas(t *testing.T) {
 	if _, ok := responses["404"]; !ok {
 		t.Fatal("feed import is missing 404 response for unknown feed path")
 	}
+}
 
+func assertConcreteFeedImportOperations(t *testing.T, paths, post map[string]any) {
+	t.Helper()
+	feedParameter := requireOperationParameter(t, post, "feed", "path")
+	feedSchema := requireMap(t, feedParameter, "schema")
 	seenConcreteFeeds := make(map[string]struct{}, len(feedImportContractCases()))
 	for _, tt := range feedImportContractCases() {
 		operation := requireMap(t, requireMap(t, paths, tt.path), "post")
 		seenConcreteFeeds[tt.feed] = struct{}{}
-		if got := operation["operationId"]; got != tt.operationID {
-			t.Fatalf("%s operationId = %#v, want %s", tt.path, got, tt.operationID)
-		}
-		deprecated, _ := operation["deprecated"].(bool)
-		if deprecated != tt.deprecated {
-			t.Fatalf("%s deprecated = %t, want %t", tt.path, deprecated, tt.deprecated)
-		}
-		if !operationHasParameterRef(operation, "#/components/parameters/PackmonUserAgent") {
-			t.Fatalf("%s missing PackmonUserAgent parameter ref", tt.path)
-		}
-		operationParameters, ok := operation["parameters"].([]any)
-		if !ok {
-			t.Fatalf("%s parameters = %#v, want array", tt.path, operation["parameters"])
-		}
-		hasImportSecretHeader := false
-		for _, rawParameter := range operationParameters {
-			parameter, ok := rawParameter.(map[string]any)
-			if ok && parameter["name"] == "X-Packmon-Feed-Import-Secret" && parameter["in"] == "header" {
-				hasImportSecretHeader = true
-			}
-		}
-		if !hasImportSecretHeader {
-			t.Fatalf("%s is missing X-Packmon-Feed-Import-Secret header parameter", tt.path)
-		}
-		concreteRequestBody := requireMap(t, operation, "requestBody")
-		concreteSchema := requireMap(t, requireMap(t, requireMap(t, concreteRequestBody, "content"), "application/json"), "schema")
-		if got := concreteSchema["$ref"]; got != "#/components/schemas/"+tt.schemaName {
-			t.Fatalf("%s request schema ref = %#v, want %s", tt.path, got, tt.schemaName)
-		}
-		concreteResponses := requireMap(t, operation, "responses")
-		if _, ok := concreteResponses["404"]; ok {
-			t.Fatalf("known-selector operation %s documents impossible unknown-feed 404", tt.path)
-		}
-		concreteOK := requireMap(t, concreteResponses, "200")
-		concreteResponseSchema := requireMap(t, requireMap(t, requireMap(t, concreteOK, "content"), "application/json"), "schema")
-		if got := concreteResponseSchema["$ref"]; got != "#/components/schemas/ImportResponse" {
-			t.Fatalf("%s 200 schema ref = %#v, want ImportResponse", tt.path, got)
-		}
+		assertConcreteFeedImportOperation(t, operation, tt)
 	}
 	if len(seenConcreteFeeds) != len(feedSchema["enum"].([]any)) {
 		t.Fatalf("concrete feed import selectors = %v, want exact generic enum", enumKeys(seenConcreteFeeds))
 	}
+}
 
-	schemas := requireMap(t, requireMap(t, spec, "components"), "schemas")
+func assertConcreteFeedImportOperation(t *testing.T, operation map[string]any, tt feedImportContractCase) {
+	t.Helper()
+	if got := operation["operationId"]; got != tt.operationID {
+		t.Fatalf("%s operationId = %#v, want %s", tt.path, got, tt.operationID)
+	}
+	deprecated, _ := operation["deprecated"].(bool)
+	if deprecated != tt.deprecated {
+		t.Fatalf("%s deprecated = %t, want %t", tt.path, deprecated, tt.deprecated)
+	}
+	if !operationHasParameterRef(operation, "#/components/parameters/PackmonUserAgent") {
+		t.Fatalf("%s missing PackmonUserAgent parameter ref", tt.path)
+	}
+	assertFeedImportSecretHeader(t, operation, tt.path)
+	concreteRequestBody := requireMap(t, operation, "requestBody")
+	concreteSchema := requireMap(t, requireMap(t, requireMap(t, concreteRequestBody, "content"), "application/json"), "schema")
+	if got := concreteSchema["$ref"]; got != "#/components/schemas/"+tt.schemaName {
+		t.Fatalf("%s request schema ref = %#v, want %s", tt.path, got, tt.schemaName)
+	}
+	concreteResponses := requireMap(t, operation, "responses")
+	if _, ok := concreteResponses["404"]; ok {
+		t.Fatalf("known-selector operation %s documents impossible unknown-feed 404", tt.path)
+	}
+	concreteOK := requireMap(t, concreteResponses, "200")
+	concreteResponseSchema := requireMap(t, requireMap(t, requireMap(t, concreteOK, "content"), "application/json"), "schema")
+	if got := concreteResponseSchema["$ref"]; got != "#/components/schemas/ImportResponse" {
+		t.Fatalf("%s 200 schema ref = %#v, want ImportResponse", tt.path, got)
+	}
+}
+
+func assertFeedImportCoreSchemas(t *testing.T, schemas map[string]any) {
+	t.Helper()
 	for _, name := range []string{
 		"ImportResponse",
 		"FeedImportStatus",
@@ -1714,7 +1774,10 @@ func TestOpenAPIDocumentsFeedImportSchemas(t *testing.T) {
 			t.Fatalf("ImportResponse.feed description missing %q alias guidance: %q", want, importResponseFeedDescription)
 		}
 	}
+}
 
+func assertFeedImportStatusSchemas(t *testing.T, schemas map[string]any) {
+	t.Helper()
 	feedImportStatus := requireMap(t, schemas, "FeedImportStatus")
 	statusProps := requireMap(t, feedImportStatus, "properties")
 	if lastError := requireMap(t, statusProps, "last_error"); lastError["maxLength"] != 2048 {
@@ -1726,7 +1789,10 @@ func TestOpenAPIDocumentsFeedImportSchemas(t *testing.T) {
 	if lastCommit := requireMap(t, statusProps, "last_commit_hash"); lastCommit["maxLength"] != 128 {
 		t.Fatalf("FeedImportStatus.last_commit_hash maxLength = %#v, want 128", lastCommit["maxLength"])
 	}
+}
 
+func assertFeedImportNumericBounds(t *testing.T, schemas map[string]any) {
+	t.Helper()
 	vulnCheckEntry := requireMap(t, schemas, "VulnCheckImportEntry")
 	vulnCheckProps := requireMap(t, vulnCheckEntry, "properties")
 	cvssScore := requireMap(t, vulnCheckProps, "cvss_score")
@@ -1749,7 +1815,10 @@ func TestOpenAPIDocumentsFeedImportSchemas(t *testing.T) {
 	if epssEntries["minItems"] != 1 {
 		t.Fatalf("EPSSImportRequest.entries minItems = %#v, want 1", epssEntries["minItems"])
 	}
+}
 
+func assertFeedImportAffectedPackage(t *testing.T, schemas map[string]any) {
+	t.Helper()
 	affectedPackage := requireMap(t, schemas, "AffectedPackage")
 	affectedPackageProps := requireMap(t, affectedPackage, "properties")
 	versionRanges := requireMap(t, affectedPackageProps, "version_ranges")
@@ -1774,7 +1843,10 @@ func TestOpenAPIDocumentsFeedImportSchemas(t *testing.T) {
 	if versionRangeEvents["minItems"] != 1 {
 		t.Fatalf("VersionRange.events minItems = %#v, want 1", versionRangeEvents["minItems"])
 	}
+}
 
+func assertFeedImportMalicious(t *testing.T, schemas map[string]any) {
+	t.Helper()
 	maliciousImport := requireMap(t, schemas, "MaliciousImport")
 	requireRequiredFields(t, maliciousImport, "MaliciousImport", "id", "ecosystem", "name")
 	maliciousProps := requireMap(t, maliciousImport, "properties")
@@ -1796,7 +1868,10 @@ func TestOpenAPIDocumentsFeedImportSchemas(t *testing.T) {
 	if versionItems["type"] != "string" {
 		t.Fatalf("MaliciousImport.versions items type = %#v, want string", versionItems["type"])
 	}
+}
 
+func assertFeedImportVulnerability(t *testing.T, schemas map[string]any) {
+	t.Helper()
 	vulnerabilityImport := requireMap(t, schemas, "VulnerabilityImport")
 	vulnerabilityProps := requireMap(t, vulnerabilityImport, "properties")
 	vulnerabilitySources := requireMap(t, vulnerabilityProps, "sources")
