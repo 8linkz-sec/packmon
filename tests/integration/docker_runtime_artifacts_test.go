@@ -240,6 +240,13 @@ func assertDockerFileMatches(t *testing.T, image, imagePath, sourcePath string) 
 	}
 }
 
+type dockerHealthCase struct {
+	name        string
+	fixtureArgs []string
+	environment []string
+	wantOK      bool
+}
+
 func assertDockerHealthcheckExecution(t *testing.T, serverImage, unique, healthCommand string) {
 	t.Helper()
 
@@ -277,12 +284,7 @@ ENTRYPOINT ["/fixture"]
 	assertNoDockerPullArgument(t, args)
 	runDockerCommand(t, dockerBuildTimeout, "build Docker health fixture image", args...)
 
-	cases := []struct {
-		name        string
-		fixtureArgs []string
-		environment []string
-		wantOK      bool
-	}{
+	cases := []dockerHealthCase{
 		{name: "HTTP default port", fixtureArgs: []string{"-port=8080"}, wantOK: true},
 		{name: "HTTP custom port", fixtureArgs: []string{"-port=18080"}, environment: []string{"PACKMON_SERVER_PORT=18080"}, wantOK: true},
 		{name: "HTTPS flags", fixtureArgs: []string{"-port=18443", "-tls"}, environment: []string{"PACKMON_SERVER_PORT=18443", "PACKMON_TLS_CERT_FILE=/fixture-cert", "PACKMON_TLS_KEY_FILE=/fixture-key"}, wantOK: true},
@@ -292,33 +294,38 @@ ENTRYPOINT ["/fixture"]
 
 	for index, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			container := fmt.Sprintf("packmon-runtime-health-%s-%d", unique, index)
-			marker := "/tmp/fixture-ready"
-			runArgs := []string{"run", "--detach", "--rm", "--name", container}
-			for _, environment := range testCase.environment {
-				runArgs = append(runArgs, "--env", environment)
-			}
-			runArgs = append(runArgs, fixtureImage, "-ready="+marker)
-			runArgs = append(runArgs, testCase.fixtureArgs...)
-			t.Cleanup(func() { removeDockerArtifactContainer(t, container) })
-			runDockerCommand(t, dockerCommandTimeout, "start Docker health fixture", runArgs...)
-			waitForDockerFixture(t, container, marker)
-
-			output, err := tryDockerCommand(t, dockerCommandTimeout, "exec", container, "/bin/sh", "-c", healthCommand)
-			if testCase.wantOK && err != nil {
-				logDockerFixtureDiagnostics(t, container)
-				t.Fatalf("healthcheck command failed for %s: %v\n%s", testCase.name, err, output)
-			}
-			if !testCase.wantOK {
-				if err == nil {
-					t.Fatalf("healthcheck command unexpectedly succeeded for %s", testCase.name)
-				}
-				if exitCode, ok := commandExitCode(err); !ok || exitCode != 1 {
-					logDockerFixtureDiagnostics(t, container)
-					t.Fatalf("healthcheck command for %s failed with an unexpected status: %v\n%s", testCase.name, err, output)
-				}
-			}
+			assertDockerHealthCase(t, unique, fixtureImage, healthCommand, index, testCase)
 		})
+	}
+}
+
+func assertDockerHealthCase(t *testing.T, unique, fixtureImage, healthCommand string, index int, testCase dockerHealthCase) {
+	t.Helper()
+	container := fmt.Sprintf("packmon-runtime-health-%s-%d", unique, index)
+	marker := "/tmp/fixture-ready"
+	runArgs := []string{"run", "--detach", "--rm", "--name", container}
+	for _, environment := range testCase.environment {
+		runArgs = append(runArgs, "--env", environment)
+	}
+	runArgs = append(runArgs, fixtureImage, "-ready="+marker)
+	runArgs = append(runArgs, testCase.fixtureArgs...)
+	t.Cleanup(func() { removeDockerArtifactContainer(t, container) })
+	runDockerCommand(t, dockerCommandTimeout, "start Docker health fixture", runArgs...)
+	waitForDockerFixture(t, container, marker)
+
+	output, err := tryDockerCommand(t, dockerCommandTimeout, "exec", container, "/bin/sh", "-c", healthCommand)
+	if testCase.wantOK && err != nil {
+		logDockerFixtureDiagnostics(t, container)
+		t.Fatalf("healthcheck command failed for %s: %v\n%s", testCase.name, err, output)
+	}
+	if !testCase.wantOK {
+		if err == nil {
+			t.Fatalf("healthcheck command unexpectedly succeeded for %s", testCase.name)
+		}
+		if exitCode, ok := commandExitCode(err); !ok || exitCode != 1 {
+			logDockerFixtureDiagnostics(t, container)
+			t.Fatalf("healthcheck command for %s failed with an unexpected status: %v\n%s", testCase.name, err, output)
+		}
 	}
 }
 

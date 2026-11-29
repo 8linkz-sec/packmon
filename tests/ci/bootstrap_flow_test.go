@@ -224,7 +224,12 @@ func TestDockerComposeBootstrapLifecycle(t *testing.T) {
 func TestServerComposeIsSelfContainedAndHardened(t *testing.T) {
 	t.Parallel()
 	server := repoFile(t, "docker-compose.server.yml")
+	assertServerComposeSecrets(t, server)
+	assertServerComposeHardening(t, server)
+}
 
+func assertServerComposeSecrets(t *testing.T, server string) {
+	t.Helper()
 	// Fail-closed secret guards (strict :? on all five secrets).
 	for _, key := range []string{
 		"POSTGRES_PASSWORD", "PACKMON_DB_PASSWORD", "PACKMON_ADMIN_INITIAL_PASSWORD",
@@ -235,7 +240,10 @@ func TestServerComposeIsSelfContainedAndHardened(t *testing.T) {
 			t.Fatalf("docker-compose.server.yml missing fail-closed :? guard for %s", key)
 		}
 	}
+}
 
+func assertServerComposeHardening(t *testing.T, server string) {
+	t.Helper()
 	// Hardening: production mode, no insecure HTTP, loopback metrics, required trusted proxy.
 	for _, want := range []string{
 		"PACKMON_SERVER_MODE: production",
@@ -262,7 +270,11 @@ func TestServerComposeIsSelfContainedAndHardened(t *testing.T) {
 		strings.Contains(server, `PACKMON_ALLOW_INSECURE_LOCAL_HTTP: "true"`) {
 		t.Fatal("server compose must not enable insecure local HTTP")
 	}
+	assertServerComposeManualServices(t, server, parsed)
+}
 
+func assertServerComposeManualServices(t *testing.T, server string, parsed composeFileContract) {
+	t.Helper()
 	// No dev conveniences.
 	for _, forbidden := range []string{"init-secrets", ".:/workspace", "service_completed_successfully"} {
 		if strings.Contains(server, forbidden) {

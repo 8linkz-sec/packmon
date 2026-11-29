@@ -120,22 +120,27 @@ func assertDBSyncLocalMaliciousScanResult(t *testing.T, result domain.ScanResult
 		if finding.AdvisoryID != "MAL-LOCAL-1" {
 			continue
 		}
-		if finding.Type != domain.FindingTypeMalicious {
-			t.Fatalf("MAL-LOCAL-1 Type = %q, want malicious", finding.Type)
-		}
-		if finding.RiskType != "malware" {
-			t.Fatalf("MAL-LOCAL-1 RiskType = %q, want malware", finding.RiskType)
-		}
-		if finding.Severity != domain.SeverityCritical {
-			t.Fatalf("MAL-LOCAL-1 Severity = %q, want CRITICAL", finding.Severity)
-		}
-		if finding.Ecosystem != domain.EcosystemNPM || finding.Name != "left-pad-evil" || finding.Version != "1.2.3" {
-			t.Fatalf("MAL-LOCAL-1 package = %s/%s@%s, want npm/left-pad-evil@1.2.3", finding.Ecosystem, finding.Name, finding.Version)
-		}
-		if finding.Source != "openssf" {
-			t.Fatalf("MAL-LOCAL-1 Source = %q, want openssf", finding.Source)
-		}
+		assertDBSyncLocalMaliciousFinding(t, finding)
 		return
 	}
 	t.Fatalf("scan result missing MAL-LOCAL-1 finding: %+v", result.Findings)
+}
+
+func assertDBSyncLocalMaliciousFinding(t *testing.T, finding domain.Finding) {
+	t.Helper()
+	if finding.Type != domain.FindingTypeMalicious {
+		t.Fatalf("MAL-LOCAL-1 Type = %q, want malicious", finding.Type)
+	}
+	if finding.RiskType != "malware" {
+		t.Fatalf("MAL-LOCAL-1 RiskType = %q, want malware", finding.RiskType)
+	}
+	if finding.Severity != domain.SeverityCritical {
+		t.Fatalf("MAL-LOCAL-1 Severity = %q, want CRITICAL", finding.Severity)
+	}
+	if finding.Ecosystem != domain.EcosystemNPM || finding.Name != "left-pad-evil" || finding.Version != "1.2.3" {
+		t.Fatalf("MAL-LOCAL-1 package = %s/%s@%s, want npm/left-pad-evil@1.2.3", finding.Ecosystem, finding.Name, finding.Version)
+	}
+	if finding.Source != "openssf" {
+		t.Fatalf("MAL-LOCAL-1 Source = %q, want openssf", finding.Source)
+	}
 }

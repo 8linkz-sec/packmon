@@ -278,13 +278,14 @@ func assertStarterAlertHealthSignal(t *testing.T, rel, alertName string, rule pr
 	}
 }
 
+type alertMetadata struct {
+	severity string
+	anchor   string
+}
+
 func TestPrometheusStarterAlertsHaveUniqueValidMetadataAndRunbookAnchors(t *testing.T) {
 	t.Parallel()
 
-	type alertMetadata struct {
-		severity string
-		anchor   string
-	}
 	expected := map[string]alertMetadata{
 		"PackmonDBPoolSaturation":        {severity: "warning", anchor: "database-pool-saturation"},
 		"PackmonDegradedResponses":       {severity: "warning", anchor: "server-reports-degraded-feed-status"},
@@ -312,7 +313,11 @@ func TestPrometheusStarterAlertsHaveUniqueValidMetadataAndRunbookAnchors(t *test
 		t.Fatalf("read docs/runbook.md: %v", err)
 	}
 	runbookAnchors := markdownHeadingAnchors(string(runbookData))
+	assertStarterAlertGroups(t, rulesRel, rules, expected, runbookAnchors)
+}
 
+func assertStarterAlertGroups(t *testing.T, rulesRel string, rules prometheusRulesFile, expected map[string]alertMetadata, runbookAnchors map[string]int) {
+	t.Helper()
 	groupNames := make(map[string]struct{}, len(rules.Groups))
 	alertNames := make(map[string]struct{}, len(expected))
 	for _, group := range rules.Groups {
@@ -326,34 +331,7 @@ func TestPrometheusStarterAlertsHaveUniqueValidMetadataAndRunbookAnchors(t *test
 		groupNames[groupName] = struct{}{}
 
 		for _, rule := range group.Rules {
-			name := strings.TrimSpace(rule.Alert)
-			metadata, known := expected[name]
-			if !known {
-				t.Fatalf("%s contains unexpected alert %q; starter rules must remain the exact documented set", rulesRel, name)
-			}
-			if _, duplicate := alertNames[name]; duplicate {
-				t.Fatalf("%s contains duplicate alert %q", rulesRel, name)
-			}
-			alertNames[name] = struct{}{}
-
-			if got := rule.Labels["service"]; got != "packmon" {
-				t.Fatalf("%s alert %s service label = %q, want packmon", rulesRel, name, got)
-			}
-			if got := rule.Labels["severity"]; got != metadata.severity {
-				t.Fatalf("%s alert %s severity label = %q, want %q", rulesRel, name, got, metadata.severity)
-			}
-			for _, annotation := range []string{"summary", "description"} {
-				if strings.TrimSpace(rule.Annotations[annotation]) == "" {
-					t.Fatalf("%s alert %s missing %s annotation", rulesRel, name, annotation)
-				}
-			}
-			wantRunbook := "docs/runbook.md#" + metadata.anchor
-			if got := rule.Annotations["runbook_url"]; got != wantRunbook {
-				t.Fatalf("%s alert %s runbook_url = %q, want %q", rulesRel, name, got, wantRunbook)
-			}
-			if count := runbookAnchors[metadata.anchor]; count != 1 {
-				t.Fatalf("%s alert %s runbook anchor %q resolves to %d headings, want exactly one", rulesRel, name, metadata.anchor, count)
-			}
+			assertStarterAlertRule(t, rulesRel, rule, expected, runbookAnchors, alertNames)
 		}
 	}
 
@@ -364,6 +342,37 @@ func TestPrometheusStarterAlertsHaveUniqueValidMetadataAndRunbookAnchors(t *test
 			}
 		}
 		t.Fatalf("%s contains %d unique starter alerts, want exactly %d", rulesRel, len(alertNames), len(expected))
+	}
+}
+
+func assertStarterAlertRule(t *testing.T, rulesRel string, rule prometheusAlertRule, expected map[string]alertMetadata, runbookAnchors map[string]int, alertNames map[string]struct{}) {
+	t.Helper()
+	name := strings.TrimSpace(rule.Alert)
+	metadata, known := expected[name]
+	if !known {
+		t.Fatalf("%s contains unexpected alert %q; starter rules must remain the exact documented set", rulesRel, name)
+	}
+	if _, duplicate := alertNames[name]; duplicate {
+		t.Fatalf("%s contains duplicate alert %q", rulesRel, name)
+	}
+	alertNames[name] = struct{}{}
+	if got := rule.Labels["service"]; got != "packmon" {
+		t.Fatalf("%s alert %s service label = %q, want packmon", rulesRel, name, got)
+	}
+	if got := rule.Labels["severity"]; got != metadata.severity {
+		t.Fatalf("%s alert %s severity label = %q, want %q", rulesRel, name, got, metadata.severity)
+	}
+	for _, annotation := range []string{"summary", "description"} {
+		if strings.TrimSpace(rule.Annotations[annotation]) == "" {
+			t.Fatalf("%s alert %s missing %s annotation", rulesRel, name, annotation)
+		}
+	}
+	wantRunbook := "docs/runbook.md#" + metadata.anchor
+	if got := rule.Annotations["runbook_url"]; got != wantRunbook {
+		t.Fatalf("%s alert %s runbook_url = %q, want %q", rulesRel, name, got, wantRunbook)
+	}
+	if count := runbookAnchors[metadata.anchor]; count != 1 {
+		t.Fatalf("%s alert %s runbook anchor %q resolves to %d headings, want exactly one", rulesRel, name, metadata.anchor, count)
 	}
 }
 

@@ -1057,37 +1057,43 @@ func TestOpenAPISecurityInheritanceMatrix(t *testing.T) {
 func TestOpenAPIOperationIDsAreUnique(t *testing.T) {
 	spec := readOpenAPISpecMap(t)
 	seen := make(map[string]string)
+	checkOpenAPIPathItems(t, "path", requireMap(t, spec, "paths"), seen)
+	checkOpenAPIPathItems(t, "webhook", requireMap(t, spec, "webhooks"), seen)
+}
+
+func checkOpenAPIPathItems(t *testing.T, group string, pathItems map[string]any, seen map[string]string) {
+	t.Helper()
 	methods := []string{"get", "head", "post", "put", "patch", "delete", "options", "trace", "query"}
-	checkPathItems := func(group string, pathItems map[string]any) {
-		t.Helper()
-		for path, rawPathItem := range pathItems {
-			pathItem, ok := rawPathItem.(map[string]any)
-			if !ok {
-				t.Fatalf("%s path item %s = %#v, want object", group, path, rawPathItem)
+	for path, rawPathItem := range pathItems {
+		pathItem, ok := rawPathItem.(map[string]any)
+		if !ok {
+			t.Fatalf("%s path item %s = %#v, want object", group, path, rawPathItem)
+		}
+		for _, method := range methods {
+			rawOperation, exists := pathItem[method]
+			if !exists {
+				continue
 			}
-			for _, method := range methods {
-				rawOperation, exists := pathItem[method]
-				if !exists {
-					continue
-				}
-				operation, ok := rawOperation.(map[string]any)
-				if !ok {
-					t.Fatalf("%s %s %s operation = %#v, want object", group, method, path, rawOperation)
-				}
-				operationID, ok := operation["operationId"].(string)
-				if !ok || operationID == "" {
-					t.Fatalf("%s %s %s operationId = %#v, want nonempty string", group, method, path, operation["operationId"])
-				}
-				location := group + " " + method + " " + path
-				if previous, duplicate := seen[operationID]; duplicate {
-					t.Fatalf("operationId %q is duplicated by %s and %s", operationID, previous, location)
-				}
-				seen[operationID] = location
-			}
+			checkOpenAPIOperationID(t, group, method, path, rawOperation, seen)
 		}
 	}
-	checkPathItems("path", requireMap(t, spec, "paths"))
-	checkPathItems("webhook", requireMap(t, spec, "webhooks"))
+}
+
+func checkOpenAPIOperationID(t *testing.T, group, method, path string, rawOperation any, seen map[string]string) {
+	t.Helper()
+	operation, ok := rawOperation.(map[string]any)
+	if !ok {
+		t.Fatalf("%s %s %s operation = %#v, want object", group, method, path, rawOperation)
+	}
+	operationID, ok := operation["operationId"].(string)
+	if !ok || operationID == "" {
+		t.Fatalf("%s %s %s operationId = %#v, want nonempty string", group, method, path, operation["operationId"])
+	}
+	location := group + " " + method + " " + path
+	if previous, duplicate := seen[operationID]; duplicate {
+		t.Fatalf("operationId %q is duplicated by %s and %s", operationID, previous, location)
+	}
+	seen[operationID] = location
 }
 
 func TestOpenAPIDocumentsHEADForGETResources(t *testing.T) {
@@ -1304,6 +1310,12 @@ func TestOpenAPIExposesWebhookContract(t *testing.T) {
 	webhooks := requireMap(t, spec, "webhooks")
 	scanCompleted := requireMap(t, webhooks, "scanCompleted")
 	post := requireMap(t, scanCompleted, "post")
+	assertWebhookOperation(t, post)
+	assertWebhookEnvelope(t, spec)
+}
+
+func assertWebhookOperation(t *testing.T, post map[string]any) {
+	t.Helper()
 	security, ok := post["security"].([]any)
 	if !ok || len(security) != 0 {
 		t.Fatalf("webhook security = %#v, want explicit [] so receiver callbacks do not inherit API bearer auth", post["security"])
@@ -1332,7 +1344,10 @@ func TestOpenAPIExposesWebhookContract(t *testing.T) {
 	if _, ok := responses["2XX"]; !ok {
 		t.Fatalf("webhook responses missing 2XX receiver success response: %#v", responses)
 	}
+}
 
+func assertWebhookEnvelope(t *testing.T, spec map[string]any) {
+	t.Helper()
 	schemas := requireMap(t, requireMap(t, spec, "components"), "schemas")
 	envelope := requireMap(t, schemas, "WebhookEnvelope")
 	requireRequiredFields(t, envelope, "WebhookEnvelope", "event", "version", "timestamp", "source", "result")
@@ -2050,25 +2065,7 @@ func TestOpenAPICanonicalWirePayloadsValidateAgainstSchemas(t *testing.T) {
 			LifecycleDone:       true,
 		},
 	}
-	for index, page := range []synccontract.Response{firstPage, continuationPage, finalPage} {
-		instance := marshalJSONInstance(t, page)
-		response := instance.(map[string]any)
-		gotXID, ok := response["synced_xid"].(json.Number)
-		if !ok || gotXID.String() != "9223372036854775807" {
-			t.Fatalf("marshaled synced_xid = %#v, want exact json.Number 9223372036854775807", response["synced_xid"])
-		}
-		if err := compileOpenAPIFragment(t, compiler, "#/components/schemas/SyncResponse").Validate(instance); err != nil {
-			t.Fatalf("canonical SyncResponse does not validate: %v", err)
-		}
-		if index == 2 {
-			cursor := requireMap(t, response, "next_cursor")
-			for _, field := range []string{"vulnerabilities_done", "malicious_done", "reputation_done", "lifecycle_done"} {
-				if cursor[field] != true {
-					t.Fatalf("final SyncCursor.%s = %#v, want true in marshaled wire fixture", field, cursor[field])
-				}
-			}
-		}
-	}
+	assertCanonicalSyncPages(t, compiler, []synccontract.Response{firstPage, continuationPage, finalPage})
 
 	for _, fixture := range []struct {
 		schema string
@@ -2087,8 +2084,37 @@ func TestOpenAPICanonicalWirePayloadsValidateAgainstSchemas(t *testing.T) {
 	}
 }
 
+func assertCanonicalSyncPages(t *testing.T, compiler *jsonschema.Compiler, pages []synccontract.Response) {
+	t.Helper()
+	for index, page := range pages {
+		instance := marshalJSONInstance(t, page)
+		response := instance.(map[string]any)
+		gotXID, ok := response["synced_xid"].(json.Number)
+		if !ok || gotXID.String() != "9223372036854775807" {
+			t.Fatalf("marshaled synced_xid = %#v, want exact json.Number 9223372036854775807", response["synced_xid"])
+		}
+		if err := compileOpenAPIFragment(t, compiler, "#/components/schemas/SyncResponse").Validate(instance); err != nil {
+			t.Fatalf("canonical SyncResponse does not validate: %v", err)
+		}
+		if index == 2 {
+			cursor := requireMap(t, response, "next_cursor")
+			for _, field := range []string{"vulnerabilities_done", "malicious_done", "reputation_done", "lifecycle_done"} {
+				if cursor[field] != true {
+					t.Fatalf("final SyncCursor.%s = %#v, want true in marshaled wire fixture", field, cursor[field])
+				}
+			}
+		}
+	}
+}
+
 func TestOpenAPIMalwareHistoryExampleIsNonBlocking(t *testing.T) {
 	spec := readOpenAPISpecMap(t)
+	assertOpenAPIMalwareHistoryRiskDescription(t, spec)
+	assertOpenAPIMalwareHistoryExample(t, spec)
+}
+
+func assertOpenAPIMalwareHistoryRiskDescription(t *testing.T, spec map[string]any) {
+	t.Helper()
 	schemas := requireMap(t, requireMap(t, spec, "components"), "schemas")
 	finding := requireMap(t, schemas, "Finding")
 	riskType := requireMap(t, requireMap(t, finding, "properties"), "risk_type")
@@ -2098,7 +2124,10 @@ func TestOpenAPIMalwareHistoryExampleIsNonBlocking(t *testing.T) {
 			t.Fatalf("Finding.risk_type description missing %q malware-history semantics: %q", want, riskDescription)
 		}
 	}
+}
 
+func assertOpenAPIMalwareHistoryExample(t *testing.T, spec map[string]any) {
+	t.Helper()
 	checkPost := requireMap(t, requireMap(t, requireMap(t, spec, "paths"), "/api/v1/check"), "post")
 	examples := requireMap(t, requireMap(t, requireMap(t, requireMap(t, requireMap(t, checkPost, "responses"), "200"), "content"), "application/json"), "examples")
 	example := requireMap(t, requireMap(t, examples, "malwareHistoryInformational"), "value")
@@ -2325,6 +2354,12 @@ func TestOpenAPIDocumentsPackageDetailResponse(t *testing.T) {
 	paths := requireMap(t, spec, "paths")
 	packageDetail := requireMap(t, paths, "/api/v1/packages/{ecosystem}/{rest}")
 	get := requireMap(t, packageDetail, "get")
+	assertPackageDetailParameters(t, get)
+	assertPackageDetailResponses(t, spec, packageDetail, get)
+}
+
+func assertPackageDetailParameters(t *testing.T, get map[string]any) {
+	t.Helper()
 	parameters, ok := get["parameters"].([]any)
 	if !ok {
 		t.Fatalf("package detail parameters = %#v, want array", get["parameters"])
@@ -2352,7 +2387,10 @@ func TestOpenAPIDocumentsPackageDetailResponse(t *testing.T) {
 	if !hasRefreshSuffixDocumentation {
 		t.Fatal("package detail rest parameter must document the GET/HEAD vs POST /refresh suffix contract")
 	}
+}
 
+func assertPackageDetailResponses(t *testing.T, spec, packageDetail, get map[string]any) {
+	t.Helper()
 	responses := requireMap(t, get, "responses")
 	for _, method := range []string{"get", "head"} {
 		operation := requireMap(t, packageDetail, method)

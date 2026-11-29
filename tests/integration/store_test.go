@@ -184,7 +184,13 @@ func TestPostgresSystemSettingsRoundTrip(t *testing.T) {
 func TestPostgresAPIKeyExpirationRevocationAndDeletion(t *testing.T) {
 	store := startPostgresStore(t)
 	ctx := context.Background()
+	keyID := assertActivePostgresAPIKey(t, ctx, store)
+	assertExpiredPostgresAPIKey(t, ctx, store)
+	assertRevokedDeletedPostgresAPIKey(t, ctx, store, keyID)
+}
 
+func assertActivePostgresAPIKey(t *testing.T, ctx context.Context, store *postgres.Store) int {
+	t.Helper()
 	future := time.Now().UTC().Add(24 * time.Hour)
 	keyID, err := store.CreateAPIKey(ctx, "ci-runner", "hash-active", &future)
 	if err != nil {
@@ -208,7 +214,11 @@ func TestPostgresAPIKeyExpirationRevocationAndDeletion(t *testing.T) {
 	if len(keys) != 1 || keys[0].LastUsedAt == nil {
 		t.Fatalf("keys after touch = %+v, want LastUsedAt", keys)
 	}
+	return keyID
+}
 
+func assertExpiredPostgresAPIKey(t *testing.T, ctx context.Context, store *postgres.Store) {
+	t.Helper()
 	past := time.Now().UTC().Add(-1 * time.Hour)
 	if _, err := store.CreateAPIKey(ctx, "expired", "hash-expired", &past); err != nil {
 		t.Fatalf("CreateAPIKey(expired): %v", err)
@@ -220,7 +230,10 @@ func TestPostgresAPIKeyExpirationRevocationAndDeletion(t *testing.T) {
 	if expired != nil {
 		t.Fatalf("expired key = %+v, want nil", expired)
 	}
+}
 
+func assertRevokedDeletedPostgresAPIKey(t *testing.T, ctx context.Context, store *postgres.Store, keyID int) {
+	t.Helper()
 	if err := store.RevokeAPIKey(ctx, keyID); err != nil {
 		t.Fatalf("RevokeAPIKey: %v", err)
 	}
@@ -234,7 +247,7 @@ func TestPostgresAPIKeyExpirationRevocationAndDeletion(t *testing.T) {
 	if err := store.DeleteAPIKey(ctx, keyID); err != nil {
 		t.Fatalf("DeleteAPIKey(revoked): %v", err)
 	}
-	keys, err = store.ListAPIKeys(ctx)
+	keys, err := store.ListAPIKeys(ctx)
 	if err != nil {
 		t.Fatalf("ListAPIKeys(after delete): %v", err)
 	}
