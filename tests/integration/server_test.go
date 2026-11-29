@@ -322,7 +322,11 @@ func TestServerCheckValid(t *testing.T) {
 		t.Fatalf("POST /api/v1/check failed: %v", err)
 	}
 	defer closeSilently(resp.Body)
+	assertServerCheckResponse(t, resp)
+}
 
+func assertServerCheckResponse(t *testing.T, resp *http.Response) {
+	t.Helper()
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
 		t.Fatalf("expected 200, got %d: %s", resp.StatusCode, string(respBody))
@@ -341,7 +345,13 @@ func TestServerCheckValid(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
+	assertServerCheckRequiredFields(t, result)
+	assertServerCheckScalarFields(t, result)
+	assertServerCheckCollections(t, result)
+}
 
+func assertServerCheckRequiredFields(t *testing.T, result map[string]any) {
+	t.Helper()
 	requiredFields := []string{
 		"scan_id", "mode", "scanned_at", "duration_ms", "packages_scanned",
 		"findings_count", "findings_blocking", "block_threshold", "feed_status",
@@ -353,7 +363,10 @@ func TestServerCheckValid(t *testing.T) {
 			t.Errorf("missing required field %q in /api/v1/check response", field)
 		}
 	}
+}
 
+func assertServerCheckScalarFields(t *testing.T, result map[string]any) {
+	t.Helper()
 	// The noop store returns no findings, so count should be 0.
 	if count, ok := result["findings_count"].(float64); !ok || count != 0 {
 		t.Errorf("expected findings_count=0 (noop store), got %v", result["findings_count"])
@@ -362,7 +375,11 @@ func TestServerCheckValid(t *testing.T) {
 	if scanned, ok := result["packages_scanned"].(float64); !ok || scanned != 2 {
 		t.Errorf("expected packages_scanned=2, got %v", result["packages_scanned"])
 	}
+	assertServerCheckStatusFields(t, result)
+}
 
+func assertServerCheckStatusFields(t *testing.T, result map[string]any) {
+	t.Helper()
 	// Verify mode is "remote" for server-side checks.
 	if mode, ok := result["mode"].(string); !ok || mode != "remote" {
 		t.Errorf("expected mode=remote, got %v", result["mode"])
@@ -387,7 +404,10 @@ func TestServerCheckValid(t *testing.T) {
 	if manual, ok := result["manual_advisories_count"].(float64); !ok || manual != 0 {
 		t.Errorf("expected manual_advisories_count=0, got %v", result["manual_advisories_count"])
 	}
+}
 
+func assertServerCheckCollections(t *testing.T, result map[string]any) {
+	t.Helper()
 	summary, ok := result["summary"].(map[string]any)
 	if !ok {
 		t.Fatalf("expected summary object, got %T", result["summary"])
