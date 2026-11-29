@@ -264,72 +264,9 @@ func (s *Store) enqueueRefresh(ctx context.Context, job *db.RefreshJob, audit db
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	const insertQuery = `
-		INSERT INTO refresh_queue (ecosystem, name, source, priority, status)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT DO NOTHING
-		RETURNING id`
-
-	// Raise the priority of an already-active job without changing its state.
-	const updateQuery = `
-		UPDATE refresh_queue
-		SET priority = LEAST(priority, $4),
-		    error = CASE WHEN status = $5 THEN NULL ELSE error END
-		WHERE ecosystem = $1 AND name = $2 AND source = $3
-		  AND status = ANY($6::text[])
-		RETURNING id`
-
-	// A job an admin has explicitly paused must never be resurrected; locate it
-	// so we can report its position without changing its state.
-	const selectPausedQuery = `
-		SELECT id
-		FROM refresh_queue
-		WHERE ecosystem = $1 AND name = $2 AND source = $3
-		  AND status = $4
-		ORDER BY id ASC
-		LIMIT 1`
-
-	var (
-		jobID   int
-		created bool
-		settled bool
-	)
-	// The dedup index covers pending/processing/paused. Under READ COMMITTED the
-	// INSERT, UPDATE and SELECT each take a fresh snapshot, so a conflicting job
-	// can transition to done/error between statements. When that happens the row
-	// leaves the partial index and none of the three statements match; retrying
-	// the INSERT then succeeds because the conflict is gone. The loop is bounded
-	// so a pathological churn cannot spin forever.
-	const maxAttempts = 3
-	for attempt := 0; attempt < maxAttempts && !settled; attempt++ {
-		switch insErr := tx.QueryRow(ctx, insertQuery, ecosystem, job.Name, job.Source, priority, db.RefreshStatusPending).Scan(&jobID); {
-		case insErr == nil:
-			created, settled = true, true
-		case !errors.Is(insErr, pgx.ErrNoRows):
-			return false, 0, fmt.Errorf("postgres: insert refresh job: %w", insErr)
-		default:
-			// Conflict with an existing pending/processing/paused job.
-			switch updErr := tx.QueryRow(ctx, updateQuery, ecosystem, job.Name, job.Source, priority, db.RefreshStatusPending, db.DrainableRefreshStatuses()).Scan(&jobID); {
-			case updErr == nil:
-				settled = true
-			case !errors.Is(updErr, pgx.ErrNoRows):
-				return false, 0, fmt.Errorf("postgres: update existing refresh job: %w", updErr)
-			default:
-				// No active job to bump: it is either paused (leave it paused)
-				// or it just transitioned to done/error (retry the insert).
-				switch selErr := tx.QueryRow(ctx, selectPausedQuery, ecosystem, job.Name, job.Source, db.RefreshStatusPaused).Scan(&jobID); {
-				case selErr == nil:
-					settled = true
-				case !errors.Is(selErr, pgx.ErrNoRows):
-					return false, 0, fmt.Errorf("postgres: locate existing refresh job: %w", selErr)
-				}
-				// selErr == ErrNoRows: the conflicting job left the dedup index
-				// between statements; loop to retry the insert.
-			}
-		}
-	}
-	if !settled {
-		return false, 0, fmt.Errorf("postgres: enqueue refresh job: no row settled after %d attempts", maxAttempts)
+	jobID, created, err := settleRefreshJob(ctx, tx, ecosystem, job, priority)
+	if err != nil {
+		return false, 0, err
 	}
 
 	position := 0
@@ -351,6 +288,68 @@ func (s *Store) enqueueRefresh(ctx context.Context, job *db.RefreshJob, audit db
 		return false, 0, fmt.Errorf("postgres: commit enqueue refresh tx: %w", err)
 	}
 	return created, position, nil
+}
+
+// The dedup index covers pending/processing/paused. Under READ COMMITTED the
+// INSERT, UPDATE and SELECT each take a fresh snapshot, so a conflicting job
+// can transition to done/error between statements. Retry the INSERT when the
+// row leaves the partial index; bound retries to avoid pathological churn.
+func settleRefreshJob(ctx context.Context, tx pgx.Tx, ecosystem string, job *db.RefreshJob, priority int) (int, bool, error) {
+	const maxAttempts = 3
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		jobID, created, settled, err := trySettleRefreshJob(ctx, tx, ecosystem, job, priority)
+		if err != nil {
+			return 0, false, err
+		}
+		if settled {
+			return jobID, created, nil
+		}
+	}
+	return 0, false, fmt.Errorf("postgres: enqueue refresh job: no row settled after %d attempts", maxAttempts)
+}
+
+func trySettleRefreshJob(ctx context.Context, tx pgx.Tx, ecosystem string, job *db.RefreshJob, priority int) (jobID int, created, settled bool, err error) {
+	const insertQuery = `
+		INSERT INTO refresh_queue (ecosystem, name, source, priority, status)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT DO NOTHING
+		RETURNING id`
+	if err := tx.QueryRow(ctx, insertQuery, ecosystem, job.Name, job.Source, priority, db.RefreshStatusPending).Scan(&jobID); err == nil {
+		return jobID, true, true, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, false, fmt.Errorf("postgres: insert refresh job: %w", err)
+	}
+
+	// Raise the priority of an already-active job without changing its state.
+	const updateQuery = `
+		UPDATE refresh_queue
+		SET priority = LEAST(priority, $4),
+		    error = CASE WHEN status = $5 THEN NULL ELSE error END
+		WHERE ecosystem = $1 AND name = $2 AND source = $3
+		  AND status = ANY($6::text[])
+		RETURNING id`
+	if err := tx.QueryRow(ctx, updateQuery, ecosystem, job.Name, job.Source, priority, db.RefreshStatusPending, db.DrainableRefreshStatuses()).Scan(&jobID); err == nil {
+		return jobID, false, true, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, false, fmt.Errorf("postgres: update existing refresh job: %w", err)
+	}
+
+	// A job an admin has explicitly paused must never be resurrected; locate it
+	// so we can report its position without changing its state.
+	const selectPausedQuery = `
+		SELECT id
+		FROM refresh_queue
+		WHERE ecosystem = $1 AND name = $2 AND source = $3
+		  AND status = $4
+		ORDER BY id ASC
+		LIMIT 1`
+	if err := tx.QueryRow(ctx, selectPausedQuery, ecosystem, job.Name, job.Source, db.RefreshStatusPaused).Scan(&jobID); err == nil {
+		return jobID, false, true, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, false, fmt.Errorf("postgres: locate existing refresh job: %w", err)
+	}
+	// The conflicting job left the dedup index; retry the insert.
+	return 0, false, false, nil
 }
 
 func (s *Store) DequeueRefresh(ctx context.Context, source string) (*db.RefreshJob, error) {
