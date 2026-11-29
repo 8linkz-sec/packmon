@@ -17,6 +17,14 @@ func TestNoopStoreEdgeBranches(t *testing.T) {
 	store := newNoopStore()
 	ctx := context.Background()
 
+	assertNoopVulnerabilityAndManualEdges(t, store, ctx)
+	assertNoopMaliciousListingEdges(t, store, ctx)
+	assertNoopExportEdges(t, store, ctx)
+	assertNoopFeedConfigEdges(t, store, ctx)
+}
+
+func assertNoopVulnerabilityAndManualEdges(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if err := store.UpsertVulnerability(ctx, nil); err != nil {
 		t.Fatalf("UpsertVulnerability(nil) error = %v", err)
 	}
@@ -78,7 +86,10 @@ func TestNoopStoreEdgeBranches(t *testing.T) {
 	if len(vulnFindings) != 1 || vulnFindings[0].Title != "manual:empty-title" {
 		t.Fatalf("FindVulnerabilities(title fallback) = %+v", vulnFindings)
 	}
+}
 
+func assertNoopMaliciousListingEdges(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	manual, err := store.ListManualAdvisories(ctx, 1)
 	if err != nil {
 		t.Fatalf("ListManualAdvisories(limit) error = %v", err)
@@ -129,7 +140,10 @@ func TestNoopStoreEdgeBranches(t *testing.T) {
 	if len(limited) != 1 {
 		t.Fatalf("ListMaliciousFindings(limit) len = %d, want 1", len(limited))
 	}
+}
 
+func assertNoopExportEdges(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	exported, err := store.ExportSync(ctx, db.SyncExportOptions{
 		SnapshotAt: time.Date(2026, 5, 30, 12, 0, 0, 0, time.UTC),
 		Ecosystems: []string{"npm"},
@@ -160,6 +174,11 @@ func TestNoopStoreEdgeBranches(t *testing.T) {
 	if len(filtered.Malicious) != 0 {
 		t.Fatalf("ExportSync(filtered) malicious len = %d, want 0", len(filtered.Malicious))
 	}
+	assertNoopDeletedExportEdge(t, store, ctx)
+}
+
+func assertNoopDeletedExportEdge(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	since := time.Date(2026, 5, 30, 11, 0, 0, 0, time.UTC)
 	if err := store.DeleteMaliciousFinding(ctx, "manual:default-mal"); err != nil {
 		t.Fatalf("DeleteMaliciousFinding() error = %v", err)
@@ -180,7 +199,10 @@ func TestNoopStoreEdgeBranches(t *testing.T) {
 	if !foundDeleted {
 		t.Fatalf("ExportSync(after delete) missing manual:default-mal tombstone: %+v", deletedExport.Malicious)
 	}
+}
 
+func assertNoopFeedConfigEdges(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if err := store.UpsertFeedSyncStatus(ctx, nil); err != nil {
 		t.Fatalf("UpsertFeedSyncStatus(nil) error = %v", err)
 	}
@@ -218,6 +240,13 @@ func TestNoopStoreQueueEdgeBranches(t *testing.T) {
 	store := newNoopStore()
 	ctx := context.Background()
 
+	assertNoopQueueEnqueueEdges(t, store, ctx)
+	assertNoopQueueProcessingEdges(t, store, ctx)
+	assertNoopQueueMissingAndFilterEdges(t, store, ctx)
+}
+
+func assertNoopQueueEnqueueEdges(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	created, pos, err := store.EnqueueRefresh(ctx, &db.RefreshJob{Ecosystem: "npm", Name: "pkg", Source: "socket", Priority: 5})
 	if err != nil {
 		t.Fatalf("EnqueueRefresh() error = %v", err)
@@ -249,7 +278,10 @@ func TestNoopStoreQueueEdgeBranches(t *testing.T) {
 	if err := store.ResumeQueueJob(ctx, 1); err != nil {
 		t.Fatalf("ResumeQueueJob(paused after duplicate) error = %v", err)
 	}
+}
 
+func assertNoopQueueProcessingEdges(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	job, err := store.DequeueRefresh(ctx, "socket")
 	if err != nil {
 		t.Fatalf("DequeueRefresh() error = %v", err)
@@ -289,7 +321,10 @@ func TestNoopStoreQueueEdgeBranches(t *testing.T) {
 	if err := store.CompleteRefresh(ctx, 404, errors.New("missing")); err != nil {
 		t.Fatalf("CompleteRefresh(missing) error = %v", err)
 	}
+}
 
+func assertNoopQueueMissingAndFilterEdges(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if err := store.UpdateQueueJobPriority(ctx, 404, 1); err == nil {
 		t.Fatal("UpdateQueueJobPriority(missing) error = nil, want not found")
 	}
@@ -327,6 +362,14 @@ func TestNoopStoreAuthAndSearchEdgeBranches(t *testing.T) {
 	store := newNoopStore()
 	ctx := context.Background()
 
+	assertNoopAdminAuditEdges(t, store, ctx)
+	assertNoopAPIKeyEdges(t, store, ctx)
+	assertNoopSearchEdges(t, store, ctx)
+	assertNoopScanLogEdges(t, store, ctx)
+}
+
+func assertNoopAdminAuditEdges(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if auth, err := store.GetAdminAuth(ctx); err != nil || auth != nil {
 		t.Fatalf("GetAdminAuth(empty) = %+v, %v; want nil nil", auth, err)
 	}
@@ -360,6 +403,11 @@ func TestNoopStoreAuthAndSearchEdgeBranches(t *testing.T) {
 	if audit[0].IntegrityStatus != "verified" || !strings.HasPrefix(audit[0].RowDigest, "sha256:") {
 		t.Fatalf("audit integrity = status %q digest %q, want verified sha256 digest", audit[0].IntegrityStatus, audit[0].RowDigest)
 	}
+	assertNoopAdminAuditChainAndPrune(t, store, ctx)
+}
+
+func assertNoopAdminAuditChainAndPrune(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if err := store.InsertAdminAuditLog(ctx, &db.AdminAuditEntry{
 		Action:  "feed_save",
 		Details: json.RawMessage(`{"feed":"osv"}`),
@@ -367,7 +415,7 @@ func TestNoopStoreAuthAndSearchEdgeBranches(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("InsertAdminAuditLog(second) error = %v", err)
 	}
-	audit, err = store.ListAdminAuditLog(ctx, 10)
+	audit, err := store.ListAdminAuditLog(ctx, 10)
 	if err != nil {
 		t.Fatalf("ListAdminAuditLog(chain) error = %v", err)
 	}
@@ -392,7 +440,10 @@ func TestNoopStoreAuthAndSearchEdgeBranches(t *testing.T) {
 	if len(audit) != 1 || audit[0].Action != "feed_save" {
 		t.Fatalf("ListAdminAuditLog(after prune) = %+v, want only recent audit row", audit)
 	}
+}
 
+func assertNoopAPIKeyEdges(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	expired := time.Now().UTC().Add(-time.Hour)
 	if _, err := store.CreateAPIKey(ctx, "expired", "expired-hash", &expired); err != nil {
 		t.Fatalf("CreateAPIKey(expired) error = %v", err)
@@ -409,7 +460,10 @@ func TestNoopStoreAuthAndSearchEdgeBranches(t *testing.T) {
 	if err := store.DeleteAPIKey(ctx, 404); err == nil {
 		t.Fatal("DeleteAPIKey(missing) error = nil, want not found")
 	}
+}
 
+func assertNoopSearchEdges(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if err := store.UpsertMaliciousFinding(ctx, &db.MaliciousFinding{
 		ID:        "M-1",
 		Ecosystem: "npm",
@@ -459,6 +513,10 @@ func TestNoopStoreAuthAndSearchEdgeBranches(t *testing.T) {
 	if len(results) != 0 {
 		t.Fatalf("SearchPackages(empty) len = %d, want 0", len(results))
 	}
+}
+
+func assertNoopScanLogEdges(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if err := store.InsertScanLog(ctx, &db.ScanLogEntry{ScanID: "s1", ScannedAt: time.Now().UTC(), PackagesCount: 1}); err != nil {
 		t.Fatalf("InsertScanLog() error = %v", err)
 	}

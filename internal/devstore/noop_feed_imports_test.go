@@ -8,6 +8,11 @@ import (
 	"github.com/8linkz-sec/packmon/internal/db"
 )
 
+type feedImportAuditCase struct {
+	feed   string
+	invoke func(*Store, context.Context, *db.FeedSyncStatus, db.FeedImportAuditBuilder) error
+}
+
 // TestFeedImportsWithAuditRecordStatusAndAudit covers the four keyed-feed import
 // entry points of the development store. They store nothing -- that is the point
 // of the dev store -- but they must still record the sync status and the admin
@@ -17,10 +22,17 @@ import (
 func TestFeedImportsWithAuditRecordStatusAndAudit(t *testing.T) {
 	t.Parallel()
 
-	tests := map[string]struct {
-		feed   string
-		invoke func(*Store, context.Context, *db.FeedSyncStatus, db.FeedImportAuditBuilder) error
-	}{
+	for name, tt := range feedImportAuditCases(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assertFeedImportAuditCase(t, tt)
+		})
+	}
+}
+
+func feedImportAuditCases(t *testing.T) map[string]feedImportAuditCase {
+	t.Helper()
+	return map[string]feedImportAuditCase{
 		"vulncheck": {
 			feed: "vulncheck",
 			invoke: func(s *Store, ctx context.Context, status *db.FeedSyncStatus, audit db.FeedImportAuditBuilder) error {
@@ -62,60 +74,57 @@ func TestFeedImportsWithAuditRecordStatusAndAudit(t *testing.T) {
 			},
 		},
 	}
+}
 
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+func assertFeedImportAuditCase(t *testing.T, tt feedImportAuditCase) {
+	t.Helper()
+	store := newNoopStore()
+	ctx := context.Background()
 
-			store := newNoopStore()
-			ctx := context.Background()
+	var gotImported, gotDeleted int
+	auditCalled := false
+	audit := func(imported, deleted int) db.AdminAuditEntry {
+		auditCalled = true
+		gotImported, gotDeleted = imported, deleted
+		return db.AdminAuditEntry{
+			Action:  "feed_import",
+			Details: json.RawMessage(`{"feed":"` + tt.feed + `"}`),
+			IP:      "127.0.0.1",
+		}
+	}
+	status := &db.FeedSyncStatus{
+		FeedName:       tt.feed,
+		LastSyncStatus: "success",
+		EntriesSynced:  0,
+		EntriesTotal:   1,
+	}
 
-			var gotImported, gotDeleted int
-			auditCalled := false
-			audit := func(imported, deleted int) db.AdminAuditEntry {
-				auditCalled = true
-				gotImported, gotDeleted = imported, deleted
-				return db.AdminAuditEntry{
-					Action:  "feed_import",
-					Details: json.RawMessage(`{"feed":"` + tt.feed + `"}`),
-					IP:      "127.0.0.1",
-				}
-			}
-			status := &db.FeedSyncStatus{
-				FeedName:       tt.feed,
-				LastSyncStatus: "success",
-				EntriesSynced:  0,
-				EntriesTotal:   1,
-			}
+	if err := tt.invoke(store, ctx, status, audit); err != nil {
+		t.Fatalf("import error = %v", err)
+	}
 
-			if err := tt.invoke(store, ctx, status, audit); err != nil {
-				t.Fatalf("import error = %v", err)
-			}
+	if !auditCalled {
+		t.Fatal("audit callback was not invoked; the import would go unrecorded")
+	}
+	if gotImported != 0 || gotDeleted != 0 {
+		t.Fatalf("audit callback received (%d,%d), want (0,0) because the dev store persists nothing",
+			gotImported, gotDeleted)
+	}
 
-			if !auditCalled {
-				t.Fatal("audit callback was not invoked; the import would go unrecorded")
-			}
-			if gotImported != 0 || gotDeleted != 0 {
-				t.Fatalf("audit callback received (%d,%d), want (0,0) because the dev store persists nothing",
-					gotImported, gotDeleted)
-			}
+	gotStatus, err := store.GetFeedSyncStatus(ctx, tt.feed)
+	if err != nil {
+		t.Fatalf("GetFeedSyncStatus() error = %v", err)
+	}
+	if gotStatus == nil || gotStatus.LastSyncStatus != "success" {
+		t.Fatalf("GetFeedSyncStatus() = %+v, want the recorded sync status", gotStatus)
+	}
 
-			gotStatus, err := store.GetFeedSyncStatus(ctx, tt.feed)
-			if err != nil {
-				t.Fatalf("GetFeedSyncStatus() error = %v", err)
-			}
-			if gotStatus == nil || gotStatus.LastSyncStatus != "success" {
-				t.Fatalf("GetFeedSyncStatus() = %+v, want the recorded sync status", gotStatus)
-			}
-
-			entries, err := store.ListAdminAuditLog(ctx, 10)
-			if err != nil {
-				t.Fatalf("ListAdminAuditLog() error = %v", err)
-			}
-			if len(entries) != 1 || entries[0].Action != "feed_import" {
-				t.Fatalf("ListAdminAuditLog() = %+v, want the feed_import entry", entries)
-			}
-		})
+	entries, err := store.ListAdminAuditLog(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListAdminAuditLog() error = %v", err)
+	}
+	if len(entries) != 1 || entries[0].Action != "feed_import" {
+		t.Fatalf("ListAdminAuditLog() = %+v, want the feed_import entry", entries)
 	}
 }
 
