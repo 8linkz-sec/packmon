@@ -230,61 +230,9 @@ func TestLoadWithNoEnvVarsReturnsDefaults(t *testing.T) {
 		t.Fatalf("Load returned error: %v", err)
 	}
 
-	// Server defaults.
-	if cfg.Server.Port != 8080 {
-		t.Errorf("Server.Port = %d, want 8080", cfg.Server.Port)
-	}
-	if cfg.Server.Mode != ModeProduction {
-		t.Errorf("Server.Mode = %q, want %q", cfg.Server.Mode, ModeProduction)
-	}
-	if cfg.Server.ReadTimeout != 30*time.Second {
-		t.Errorf("Server.ReadTimeout = %v, want 30s", cfg.Server.ReadTimeout)
-	}
-	if cfg.Server.WriteTimeout != 30*time.Second {
-		t.Errorf("Server.WriteTimeout = %v, want 30s", cfg.Server.WriteTimeout)
-	}
-	if cfg.Server.ShutdownTimeout != 5*time.Second {
-		t.Errorf("Server.ShutdownTimeout = %v, want 5s", cfg.Server.ShutdownTimeout)
-	}
-	if cfg.Server.StopGracePeriod != 0 {
-		t.Errorf("Server.StopGracePeriod = %v, want unset", cfg.Server.StopGracePeriod)
-	}
-	if cfg.Server.BlockThreshold != "CRITICAL" {
-		t.Errorf("Server.BlockThreshold = %q, want CRITICAL", cfg.Server.BlockThreshold)
-	}
-	if cfg.Server.RateLimitPerMinute != 60 {
-		t.Errorf("Server.RateLimitPerMinute = %d, want 60", cfg.Server.RateLimitPerMinute)
-	}
-	if cfg.Server.RateLimitBurst != 60 {
-		t.Errorf("Server.RateLimitBurst = %d, want 60", cfg.Server.RateLimitBurst)
-	}
-	if cfg.Server.ScanLogIdentityMode != ScanLogIdentityModeFull {
-		t.Errorf("Server.ScanLogIdentityMode = %q, want %q", cfg.Server.ScanLogIdentityMode, ScanLogIdentityModeFull)
-	}
+	assertDefaultServerConfig(t, cfg)
 
-	// DB defaults.
-	if cfg.DB.Host != "localhost" {
-		t.Errorf("DB.Host = %q, want localhost", cfg.DB.Host)
-	}
-	if cfg.DB.Port != 5432 {
-		t.Errorf("DB.Port = %d, want 5432", cfg.DB.Port)
-	}
-	if cfg.DB.Name != "packmon" {
-		t.Errorf("DB.Name = %q, want packmon", cfg.DB.Name)
-	}
-	if cfg.DB.User != "packmon" {
-		t.Errorf("DB.User = %q, want packmon", cfg.DB.User)
-	}
-	if cfg.DB.Password != "" {
-		t.Errorf("DB.Password = %q, want empty", cfg.DB.Password)
-	}
-	// Production default SSL mode verifies both encryption and server identity.
-	if cfg.DB.SSLMode != "verify-full" {
-		t.Errorf("DB.SSLMode = %q, want verify-full", cfg.DB.SSLMode)
-	}
-	if cfg.DB.ConnectTimeout != 10*time.Second {
-		t.Errorf("DB.ConnectTimeout = %v, want 10s", cfg.DB.ConnectTimeout)
-	}
+	assertDefaultDBConfig(t, cfg)
 
 	// Log defaults (production mode).
 	if cfg.Log.Level != "info" {
@@ -317,6 +265,94 @@ func TestLoadWithNoEnvVarsReturnsDefaults(t *testing.T) {
 		t.Errorf("Admin.IdleTimeout = %v, want 15m", cfg.Admin.IdleTimeout)
 	}
 
+	assertDefaultRetentionConfig(t, cfg)
+
+	// Feed sync defaults.
+	if cfg.FeedSync.Interval != 8*time.Hour {
+		t.Errorf("FeedSync.Interval = %v, want 8h", cfg.FeedSync.Interval)
+	}
+	if cfg.FeedSync.OnStartup {
+		t.Error("FeedSync.OnStartup = true, want false")
+	}
+
+	assertDefaultFeedEnablement(t, cfg)
+
+	// Feed modes default to "self".
+	if cfg.Feeds.OSVMode != FeedModeSelf {
+		t.Errorf("Feeds.OSVMode = %q, want self", cfg.Feeds.OSVMode)
+	}
+
+	// DataDir default.
+	wantDataDir := filepath.Join(os.TempDir(), "packmon-feeds")
+	if cfg.Feeds.DataDir != wantDataDir {
+		t.Errorf("Feeds.DataDir = %q, want %q", cfg.Feeds.DataDir, wantDataDir)
+	}
+}
+
+func assertDefaultServerConfig(t *testing.T, cfg *Config) {
+	t.Helper()
+	// Server defaults.
+	if cfg.Server.Port != 8080 {
+		t.Errorf("Server.Port = %d, want 8080", cfg.Server.Port)
+	}
+	if cfg.Server.Mode != ModeProduction {
+		t.Errorf("Server.Mode = %q, want %q", cfg.Server.Mode, ModeProduction)
+	}
+	if cfg.Server.ReadTimeout != 30*time.Second {
+		t.Errorf("Server.ReadTimeout = %v, want 30s", cfg.Server.ReadTimeout)
+	}
+	if cfg.Server.WriteTimeout != 30*time.Second {
+		t.Errorf("Server.WriteTimeout = %v, want 30s", cfg.Server.WriteTimeout)
+	}
+	if cfg.Server.ShutdownTimeout != 5*time.Second {
+		t.Errorf("Server.ShutdownTimeout = %v, want 5s", cfg.Server.ShutdownTimeout)
+	}
+	if cfg.Server.StopGracePeriod != 0 {
+		t.Errorf("Server.StopGracePeriod = %v, want unset", cfg.Server.StopGracePeriod)
+	}
+	if cfg.Server.BlockThreshold != "CRITICAL" {
+		t.Errorf("Server.BlockThreshold = %q, want CRITICAL", cfg.Server.BlockThreshold)
+	}
+	if cfg.Server.RateLimitPerMinute != 60 {
+		t.Errorf("Server.RateLimitPerMinute = %d, want 60", cfg.Server.RateLimitPerMinute)
+	}
+	if cfg.Server.RateLimitBurst != 60 {
+		t.Errorf("Server.RateLimitBurst = %d, want 60", cfg.Server.RateLimitBurst)
+	}
+	if cfg.Server.ScanLogIdentityMode != ScanLogIdentityModeFull {
+		t.Errorf("Server.ScanLogIdentityMode = %q, want %q", cfg.Server.ScanLogIdentityMode, ScanLogIdentityModeFull)
+	}
+}
+
+func assertDefaultDBConfig(t *testing.T, cfg *Config) {
+	t.Helper()
+	// DB defaults.
+	if cfg.DB.Host != "localhost" {
+		t.Errorf("DB.Host = %q, want localhost", cfg.DB.Host)
+	}
+	if cfg.DB.Port != 5432 {
+		t.Errorf("DB.Port = %d, want 5432", cfg.DB.Port)
+	}
+	if cfg.DB.Name != "packmon" {
+		t.Errorf("DB.Name = %q, want packmon", cfg.DB.Name)
+	}
+	if cfg.DB.User != "packmon" {
+		t.Errorf("DB.User = %q, want packmon", cfg.DB.User)
+	}
+	if cfg.DB.Password != "" {
+		t.Errorf("DB.Password = %q, want empty", cfg.DB.Password)
+	}
+	// Production default SSL mode verifies both encryption and server identity.
+	if cfg.DB.SSLMode != "verify-full" {
+		t.Errorf("DB.SSLMode = %q, want verify-full", cfg.DB.SSLMode)
+	}
+	if cfg.DB.ConnectTimeout != 10*time.Second {
+		t.Errorf("DB.ConnectTimeout = %v, want 10s", cfg.DB.ConnectTimeout)
+	}
+}
+
+func assertDefaultRetentionConfig(t *testing.T, cfg *Config) {
+	t.Helper()
 	// Audit retention defaults.
 	if cfg.Retention.ScanLog != 30*24*time.Hour {
 		t.Errorf("Retention.ScanLog = %v, want 720h", cfg.Retention.ScanLog)
@@ -333,15 +369,10 @@ func TestLoadWithNoEnvVarsReturnsDefaults(t *testing.T) {
 	if cfg.Retention.Interval != 24*time.Hour {
 		t.Errorf("Retention.Interval = %v, want 24h", cfg.Retention.Interval)
 	}
+}
 
-	// Feed sync defaults.
-	if cfg.FeedSync.Interval != 8*time.Hour {
-		t.Errorf("FeedSync.Interval = %v, want 8h", cfg.FeedSync.Interval)
-	}
-	if cfg.FeedSync.OnStartup {
-		t.Error("FeedSync.OnStartup = true, want false")
-	}
-
+func assertDefaultFeedEnablement(t *testing.T, cfg *Config) {
+	t.Helper()
 	// Feed enabled defaults.
 	if !cfg.Feeds.OSVEnabled {
 		t.Error("Feeds.OSVEnabled = false, want true")
@@ -369,17 +400,6 @@ func TestLoadWithNoEnvVarsReturnsDefaults(t *testing.T) {
 	}
 	if cfg.Feeds.EndOfLifeBaseURL != "https://endoflife.date/api/v1" {
 		t.Errorf("Feeds.EndOfLifeBaseURL = %q, want default endoflife API URL", cfg.Feeds.EndOfLifeBaseURL)
-	}
-
-	// Feed modes default to "self".
-	if cfg.Feeds.OSVMode != FeedModeSelf {
-		t.Errorf("Feeds.OSVMode = %q, want self", cfg.Feeds.OSVMode)
-	}
-
-	// DataDir default.
-	wantDataDir := filepath.Join(os.TempDir(), "packmon-feeds")
-	if cfg.Feeds.DataDir != wantDataDir {
-		t.Errorf("Feeds.DataDir = %q, want %q", cfg.Feeds.DataDir, wantDataDir)
 	}
 }
 
@@ -493,6 +513,17 @@ func TestSubsystemLoadersPreserveDefaults(t *testing.T) {
 		t.Fatalf("loadServerMode() = %q, want production", mode)
 	}
 
+	assertDefaultTLSAndServerSettings(t, mode)
+
+	assertDefaultDBAndLogSettings(t, mode)
+
+	assertDefaultMetricsWebAndAdminSettings(t)
+
+	assertDefaultRetentionAndFeedSettings(t)
+}
+
+func assertDefaultTLSAndServerSettings(t *testing.T, mode ServerMode) {
+	t.Helper()
 	tlsCfg, err := loadTLSConfig()
 	if err != nil {
 		t.Fatalf("loadTLSConfig() error = %v", err)
@@ -508,7 +539,10 @@ func TestSubsystemLoadersPreserveDefaults(t *testing.T) {
 	if server.Port != 8080 || server.BlockThreshold != "CRITICAL" || server.TLS.MinVersion != "1.2" {
 		t.Fatalf("server defaults = %#v, want port 8080, CRITICAL threshold, TLS 1.2", server)
 	}
+}
 
+func assertDefaultDBAndLogSettings(t *testing.T, mode ServerMode) {
+	t.Helper()
 	db, err := loadDBConfig(mode)
 	if err != nil {
 		t.Fatalf("loadDBConfig() error = %v", err)
@@ -524,7 +558,10 @@ func TestSubsystemLoadersPreserveDefaults(t *testing.T) {
 	if logCfg.Level != "info" || logCfg.Format != "json" {
 		t.Fatalf("log defaults = %#v, want info/json", logCfg)
 	}
+}
 
+func assertDefaultMetricsWebAndAdminSettings(t *testing.T) {
+	t.Helper()
 	metrics, err := loadMetricsConfig()
 	if err != nil {
 		t.Fatalf("loadMetricsConfig() error = %v", err)
@@ -551,7 +588,10 @@ func TestSubsystemLoadersPreserveDefaults(t *testing.T) {
 	if admin.AdminAuditHMACKey != "" {
 		t.Fatalf("admin audit HMAC key default = %q, want empty", admin.AdminAuditHMACKey)
 	}
+}
 
+func assertDefaultRetentionAndFeedSettings(t *testing.T) {
+	t.Helper()
 	retention, err := loadRetentionConfig()
 	if err != nil {
 		t.Fatalf("loadRetentionConfig() error = %v", err)
