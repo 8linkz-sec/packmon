@@ -361,65 +361,25 @@ func TestSetFeedSettingsUpdatesEveryFeed(t *testing.T) {
 
 	tests := []struct {
 		feed FeedSettings
-		want func(t *testing.T)
+		want func(t *testing.T, cfg *Config)
 	}{
-		{FeedSettings{Name: "osv", Enabled: true, Mode: FeedModeExternal, SyncInterval: -time.Second}, func(t *testing.T) {
-			if !cfg.Feeds.OSVEnabled || cfg.Feeds.OSVMode != FeedModeExternal || cfg.Feeds.OSVInterval != 0 {
-				t.Fatalf("OSV settings not applied: %#v", cfg.Feeds)
-			}
-		}},
-		{FeedSettings{Name: "ghsa", Enabled: true, Mode: FeedModeSelf, SyncInterval: time.Hour}, func(t *testing.T) {
-			if !cfg.Feeds.GHSAEnabled || cfg.Feeds.GHSAMode != FeedModeSelf || cfg.Feeds.GHSAInterval != time.Hour {
-				t.Fatalf("GHSA settings not applied: %#v", cfg.Feeds)
-			}
-		}},
-		{FeedSettings{Name: "openssf", Enabled: true, Mode: FeedModeExternal, SyncInterval: 2 * time.Hour}, func(t *testing.T) {
-			if !cfg.Feeds.OpenSSFEnabled || cfg.Feeds.OpenSSFMode != FeedModeExternal || cfg.Feeds.OpenSSFInterval != 2*time.Hour {
-				t.Fatalf("OpenSSF settings not applied: %#v", cfg.Feeds)
-			}
-		}},
-		{FeedSettings{Name: "vulncheck", Enabled: true, Mode: FeedModeSelf, SyncInterval: 3 * time.Hour, APIKey: " vc "}, func(t *testing.T) {
-			if !cfg.Feeds.VulnCheckEnabled || cfg.Feeds.VulnCheckMode != FeedModeSelf || cfg.Feeds.VulnCheckInterval != 3*time.Hour || cfg.Feeds.VulnCheckAPIKey != "vc" {
-				t.Fatalf("VulnCheck settings not applied: %#v", cfg.Feeds)
-			}
-		}},
-		{FeedSettings{Name: "cisakev", Enabled: true, Mode: FeedModeExternal, SyncInterval: 4 * time.Hour}, func(t *testing.T) {
-			if !cfg.Feeds.CISAKEVEnabled || cfg.Feeds.CISAKEVMode != FeedModeExternal || cfg.Feeds.CISAKEVInterval != 4*time.Hour {
-				t.Fatalf("CISA KEV settings not applied: %#v", cfg.Feeds)
-			}
-		}},
-		{FeedSettings{Name: "epss", Enabled: true, Mode: FeedModeSelf, SyncInterval: 5 * time.Hour}, func(t *testing.T) {
-			if !cfg.Feeds.EPSSEnabled || cfg.Feeds.EPSSMode != FeedModeSelf || cfg.Feeds.EPSSInterval != 5*time.Hour {
-				t.Fatalf("EPSS settings not applied: %#v", cfg.Feeds)
-			}
-		}},
-		{FeedSettings{Name: "nvd", Enabled: true, Mode: FeedModeSelf, SyncInterval: 6 * time.Hour, APIKey: " nvd "}, func(t *testing.T) {
-			if !cfg.Feeds.NVDEnabled || cfg.Feeds.NVDMode != FeedModeSelf || cfg.Feeds.NVDInterval != 6*time.Hour || cfg.Feeds.NVDAPIKey != "nvd" {
-				t.Fatalf("NVD settings not applied: %#v", cfg.Feeds)
-			}
-		}},
-		{FeedSettings{Name: "endoflife", Enabled: true, Mode: FeedModeSelf, SyncInterval: 7 * time.Hour}, func(t *testing.T) {
-			if !cfg.Feeds.EndOfLifeEnabled || cfg.Feeds.EndOfLifeMode != FeedModeSelf || cfg.Feeds.EndOfLifeInterval != 7*time.Hour {
-				t.Fatalf("EndOfLife settings not applied: %#v", cfg.Feeds)
-			}
-		}},
-		{FeedSettings{Name: "socket", Enabled: true, Mode: FeedModeExternal, APIKey: " socket "}, func(t *testing.T) {
-			if !cfg.Feeds.SocketEnabled || cfg.Feeds.SocketMode != FeedModeExternal || cfg.Feeds.SocketAPIKey != "socket" {
-				t.Fatalf("Socket settings not applied: %#v", cfg.Feeds)
-			}
-		}},
-		{FeedSettings{Name: "reversinglabs", Enabled: true, Mode: FeedModeSelf, APIKey: " rl "}, func(t *testing.T) {
-			if !cfg.Feeds.ReversingLabsEnabled || cfg.Feeds.ReversingLabsMode != FeedModeSelf || cfg.Feeds.ReversingLabsAPIKey != "rl" {
-				t.Fatalf("ReversingLabs settings not applied: %#v", cfg.Feeds)
-			}
-		}},
+		{FeedSettings{Name: "osv", Enabled: true, Mode: FeedModeExternal, SyncInterval: -time.Second}, assertOSVFeedSettings},
+		{FeedSettings{Name: "ghsa", Enabled: true, Mode: FeedModeSelf, SyncInterval: time.Hour}, assertGHSAFeedSettings},
+		{FeedSettings{Name: "openssf", Enabled: true, Mode: FeedModeExternal, SyncInterval: 2 * time.Hour}, assertOpenSSFFeedSettings},
+		{FeedSettings{Name: "vulncheck", Enabled: true, Mode: FeedModeSelf, SyncInterval: 3 * time.Hour, APIKey: " vc "}, assertVulnCheckFeedSettings},
+		{FeedSettings{Name: "cisakev", Enabled: true, Mode: FeedModeExternal, SyncInterval: 4 * time.Hour}, assertCISAKEVFeedSettings},
+		{FeedSettings{Name: "epss", Enabled: true, Mode: FeedModeSelf, SyncInterval: 5 * time.Hour}, assertEPSSFeedSettings},
+		{FeedSettings{Name: "nvd", Enabled: true, Mode: FeedModeSelf, SyncInterval: 6 * time.Hour, APIKey: " nvd "}, assertNVDFeedSettings},
+		{FeedSettings{Name: "endoflife", Enabled: true, Mode: FeedModeSelf, SyncInterval: 7 * time.Hour}, assertEndOfLifeFeedSettings},
+		{FeedSettings{Name: "socket", Enabled: true, Mode: FeedModeExternal, APIKey: " socket "}, assertSocketFeedSettings},
+		{FeedSettings{Name: "reversinglabs", Enabled: true, Mode: FeedModeSelf, APIKey: " rl "}, assertReversingLabsFeedSettings},
 	}
 
 	for _, tt := range tests {
 		if err := cfg.SetFeedSettings(tt.feed); err != nil {
 			t.Fatalf("SetFeedSettings(%q) error = %v", tt.feed.Name, err)
 		}
-		tt.want(t)
+		tt.want(t, cfg)
 	}
 
 	if err := cfg.SetFeedSettings(FeedSettings{Name: "reversinglabs", Mode: FeedModeExternal}); err == nil {
@@ -433,6 +393,76 @@ func TestSetFeedSettingsUpdatesEveryFeed(t *testing.T) {
 	}
 	if err := cfg.SetFeedSettings(FeedSettings{Name: "osv", Mode: FeedMode("bad")}); err == nil {
 		t.Fatal("SetFeedSettings(invalid mode) error = nil, want error")
+	}
+}
+
+func assertOSVFeedSettings(t *testing.T, cfg *Config) {
+	t.Helper()
+	if !cfg.Feeds.OSVEnabled || cfg.Feeds.OSVMode != FeedModeExternal || cfg.Feeds.OSVInterval != 0 {
+		t.Fatalf("OSV settings not applied: %#v", cfg.Feeds)
+	}
+}
+
+func assertGHSAFeedSettings(t *testing.T, cfg *Config) {
+	t.Helper()
+	if !cfg.Feeds.GHSAEnabled || cfg.Feeds.GHSAMode != FeedModeSelf || cfg.Feeds.GHSAInterval != time.Hour {
+		t.Fatalf("GHSA settings not applied: %#v", cfg.Feeds)
+	}
+}
+
+func assertOpenSSFFeedSettings(t *testing.T, cfg *Config) {
+	t.Helper()
+	if !cfg.Feeds.OpenSSFEnabled || cfg.Feeds.OpenSSFMode != FeedModeExternal || cfg.Feeds.OpenSSFInterval != 2*time.Hour {
+		t.Fatalf("OpenSSF settings not applied: %#v", cfg.Feeds)
+	}
+}
+
+func assertVulnCheckFeedSettings(t *testing.T, cfg *Config) {
+	t.Helper()
+	if !cfg.Feeds.VulnCheckEnabled || cfg.Feeds.VulnCheckMode != FeedModeSelf || cfg.Feeds.VulnCheckInterval != 3*time.Hour || cfg.Feeds.VulnCheckAPIKey != "vc" {
+		t.Fatalf("VulnCheck settings not applied: %#v", cfg.Feeds)
+	}
+}
+
+func assertCISAKEVFeedSettings(t *testing.T, cfg *Config) {
+	t.Helper()
+	if !cfg.Feeds.CISAKEVEnabled || cfg.Feeds.CISAKEVMode != FeedModeExternal || cfg.Feeds.CISAKEVInterval != 4*time.Hour {
+		t.Fatalf("CISA KEV settings not applied: %#v", cfg.Feeds)
+	}
+}
+
+func assertEPSSFeedSettings(t *testing.T, cfg *Config) {
+	t.Helper()
+	if !cfg.Feeds.EPSSEnabled || cfg.Feeds.EPSSMode != FeedModeSelf || cfg.Feeds.EPSSInterval != 5*time.Hour {
+		t.Fatalf("EPSS settings not applied: %#v", cfg.Feeds)
+	}
+}
+
+func assertNVDFeedSettings(t *testing.T, cfg *Config) {
+	t.Helper()
+	if !cfg.Feeds.NVDEnabled || cfg.Feeds.NVDMode != FeedModeSelf || cfg.Feeds.NVDInterval != 6*time.Hour || cfg.Feeds.NVDAPIKey != "nvd" {
+		t.Fatalf("NVD settings not applied: %#v", cfg.Feeds)
+	}
+}
+
+func assertEndOfLifeFeedSettings(t *testing.T, cfg *Config) {
+	t.Helper()
+	if !cfg.Feeds.EndOfLifeEnabled || cfg.Feeds.EndOfLifeMode != FeedModeSelf || cfg.Feeds.EndOfLifeInterval != 7*time.Hour {
+		t.Fatalf("EndOfLife settings not applied: %#v", cfg.Feeds)
+	}
+}
+
+func assertSocketFeedSettings(t *testing.T, cfg *Config) {
+	t.Helper()
+	if !cfg.Feeds.SocketEnabled || cfg.Feeds.SocketMode != FeedModeExternal || cfg.Feeds.SocketAPIKey != "socket" {
+		t.Fatalf("Socket settings not applied: %#v", cfg.Feeds)
+	}
+}
+
+func assertReversingLabsFeedSettings(t *testing.T, cfg *Config) {
+	t.Helper()
+	if !cfg.Feeds.ReversingLabsEnabled || cfg.Feeds.ReversingLabsMode != FeedModeSelf || cfg.Feeds.ReversingLabsAPIKey != "rl" {
+		t.Fatalf("ReversingLabs settings not applied: %#v", cfg.Feeds)
 	}
 }
 
