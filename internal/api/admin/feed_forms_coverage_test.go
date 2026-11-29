@@ -23,53 +23,11 @@ import (
 
 func TestAdminFeedConfigSaveAndResetFailurePathsPreserveState(t *testing.T) {
 	t.Run("load errors are redacted", func(t *testing.T) {
-		for _, reset := range []bool{false, true} {
-			store := newAdminErrorStore()
-			store.fail["GetFeedConfig"] = errors.New(`postgres secret at C:\private\feed.key`)
-			h, sm := newAdminHandlerForStore(t, store, adminFlowConfig())
-			values := url.Values{"feed_name": {"osv"}, "mode": {"self"}}
-			target := "/admin/feeds/save"
-			if reset {
-				target = "/admin/feeds/reset"
-				values = url.Values{"feed_name": {"osv"}, "confirm_reset": {"on"}}
-			}
-			req, _ := authenticatedAdminFormRequest(t, sm, target, values)
-			rec := httptest.NewRecorder()
-			if reset {
-				h.HandleFeedConfigReset(rec, req)
-			} else {
-				h.HandleFeedConfigSave(rec, req)
-			}
-			location := rec.Header().Get("Location")
-			if rec.Code != http.StatusSeeOther || !strings.Contains(location, "Failed+to+load+feed+configuration") {
-				t.Fatalf("load response = %d %q", rec.Code, location)
-			}
-			for _, secret := range []string{"postgres", "private", "feed.key", "secret"} {
-				if strings.Contains(strings.ToLower(location), strings.ToLower(secret)) {
-					t.Fatalf("redirect leaked %q: %s", secret, location)
-				}
-			}
-			if len(store.audit) != 0 || len(store.feedConfigs) != 0 {
-				t.Fatalf("load failure changed state: configs=%d audit=%d", len(store.feedConfigs), len(store.audit))
-			}
-		}
+		assertFeedConfigLoadErrorsRedacted(t)
 	})
 
 	t.Run("reset callback reports no applied setting", func(t *testing.T) {
-		store := newAdminStoreStub()
-		h, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
-		h.SetFeedConfigResetFunc(func(context.Context, string) (config.FeedSettings, bool, error) {
-			return config.FeedSettings{}, false, nil
-		})
-		req, _ := authenticatedAdminFormRequest(t, sm, "/admin/feeds/reset", url.Values{"feed_name": {"osv"}, "confirm_reset": {"on"}})
-		rec := httptest.NewRecorder()
-		h.HandleFeedConfigReset(rec, req)
-		if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "runtime+reset+is+unavailable") {
-			t.Fatalf("reset false response = %d %q", rec.Code, rec.Header().Get("Location"))
-		}
-		if len(store.audit) != 0 {
-			t.Fatalf("audit = %+v, want none", store.audit)
-		}
+		assertFeedConfigResetUnavailable(t)
 	})
 
 	for _, tt := range []struct {
@@ -81,42 +39,7 @@ func TestAdminFeedConfigSaveAndResetFailurePathsPreserveState(t *testing.T) {
 		{name: "audit failure rolls back", fail: "InsertAdminAuditLog", want: "Failed+to+record+audit+log"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			store := newAdminErrorStore()
-			store.fail[tt.fail] = errors.New("store failed")
-			store.feedConfigs["vulncheck"] = db.FeedConfig{FeedName: "vulncheck", Enabled: true, Mode: string(config.FeedModeSelf), APIKey: "kept"}
-			cfg := adminFlowConfig()
-			previous, _ := cfg.FeedSettings("vulncheck")
-			previous.Enabled = true
-			previous.APIKey = "kept"
-			if err := cfg.SetFeedSettings(previous); err != nil {
-				t.Fatalf("SetFeedSettings(previous): %v", err)
-			}
-			h, sm := newAdminHandlerForStore(t, store, cfg)
-			h.SetFeedConfigApplyFunc(func(_ context.Context, feed config.FeedSettings) error {
-				return cfg.SetFeedSettings(feed)
-			})
-			h.SetFeedConfigResetFunc(func(_ context.Context, feedName string) (config.FeedSettings, bool, error) {
-				reset, ok := cfg.FeedSettings(feedName)
-				reset.Enabled = false
-				reset.APIKey = ""
-				return reset, ok, cfg.SetFeedSettings(reset)
-			})
-			req, _ := authenticatedAdminFormRequest(t, sm, "/admin/feeds/reset", url.Values{"feed_name": {"vulncheck"}, "confirm_reset": {"on"}})
-			rec := httptest.NewRecorder()
-			h.HandleFeedConfigReset(rec, req)
-			if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), tt.want) {
-				t.Fatalf("reset response = %d %q", rec.Code, rec.Header().Get("Location"))
-			}
-			current, _ := cfg.FeedSettings("vulncheck")
-			if !sameRuntimeFeedSettings(current, previous) {
-				t.Fatalf("runtime after rollback = %+v, want %+v", current, previous)
-			}
-			if stored := store.feedConfigs["vulncheck"]; !stored.Enabled || stored.APIKey != "kept" {
-				t.Fatalf("persisted config changed = %+v", stored)
-			}
-			if len(store.audit) != 0 {
-				t.Fatalf("audit = %+v, want none", store.audit)
-			}
+			assertFeedConfigResetRollback(t, tt.fail, tt.want)
 		})
 	}
 }
@@ -268,31 +191,7 @@ func TestConcurrentAdminFeedSyncAdmissionAndAudit(t *testing.T) {
 
 func TestAdminFeedSyncResponsesHandleRendererFailureAndRedirect(t *testing.T) {
 	t.Run("renderer_failure", func(t *testing.T) {
-		var logs bytes.Buffer
-		h := &AdminHandler{
-			renderer: web.NewRendererWithLayoutLinks(fstest.MapFS{}, false, web.LayoutLinks{}),
-			logger:   slog.New(slog.NewJSONHandler(&logs, nil)),
-		}
-		req := httptest.NewRequest(http.MethodPost, "/admin/feeds/sync", nil)
-		req.Header.Set("HX-Request", "true")
-		rec := httptest.NewRecorder()
-		h.respondFeedSyncResult(rec, req, "started", "", http.StatusOK, true)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want currently committed 200", rec.Code)
-		}
-		if got := rec.Header().Get("HX-Trigger"); got != `{"feed-runtime-refresh":"true"}` {
-			t.Fatalf("HX-Trigger = %q", got)
-		}
-		if got := rec.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
-			t.Fatalf("fallback Content-Type = %q", got)
-		}
-		if !strings.Contains(rec.Body.String(), "internal server error") || !strings.Contains(logs.String(), "flash render failed") {
-			t.Fatalf("renderer failure body/log = %q / %q", rec.Body.String(), logs.String())
-		}
-
-		t.Run("desired_http_500", func(t *testing.T) {
-			t.Skip("F064-improvements-2/3: response status is committed before renderer failure, so HTTP 500 is not observable")
-		})
+		assertAdminFeedSyncRendererFailure(t)
 	})
 
 	h := &AdminHandler{}
@@ -325,6 +224,34 @@ func TestAdminFeedSyncResponsesHandleRendererFailureAndRedirect(t *testing.T) {
 			}
 		})
 	}
+}
+
+func assertAdminFeedSyncRendererFailure(t *testing.T) {
+	t.Helper()
+	var logs bytes.Buffer
+	h := &AdminHandler{
+		renderer: web.NewRendererWithLayoutLinks(fstest.MapFS{}, false, web.LayoutLinks{}),
+		logger:   slog.New(slog.NewJSONHandler(&logs, nil)),
+	}
+	req := httptest.NewRequest(http.MethodPost, "/admin/feeds/sync", nil)
+	req.Header.Set("HX-Request", "true")
+	rec := httptest.NewRecorder()
+	h.respondFeedSyncResult(rec, req, "started", "", http.StatusOK, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want currently committed 200", rec.Code)
+	}
+	if got := rec.Header().Get("HX-Trigger"); got != `{"feed-runtime-refresh":"true"}` {
+		t.Fatalf("HX-Trigger = %q", got)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
+		t.Fatalf("fallback Content-Type = %q", got)
+	}
+	if !strings.Contains(rec.Body.String(), "internal server error") || !strings.Contains(logs.String(), "flash render failed") {
+		t.Fatalf("renderer failure body/log = %q / %q", rec.Body.String(), logs.String())
+	}
+	t.Run("desired_http_500", func(t *testing.T) {
+		t.Skip("F064-improvements-2/3: response status is committed before renderer failure, so HTTP 500 is not observable")
+	})
 }
 
 func TestFeedFormDefensiveBranches(t *testing.T) {
@@ -393,4 +320,101 @@ func assertFeedFormRuntimeDefensiveBranches(t *testing.T) {
 		t.Fatal("nil-root background worker did not run")
 	}
 	reacquireManualSyncWithoutSleep(t, h, "osv")
+}
+
+func assertFeedConfigLoadErrorsRedacted(t *testing.T) {
+	t.Helper()
+	for _, reset := range []bool{false, true} {
+		store := newAdminErrorStore()
+		store.fail["GetFeedConfig"] = errors.New(`postgres secret at C:\private\feed.key`)
+		h, sm := newAdminHandlerForStore(t, store, adminFlowConfig())
+		values := url.Values{"feed_name": {"osv"}, "mode": {"self"}}
+		target := "/admin/feeds/save"
+		if reset {
+			target = "/admin/feeds/reset"
+			values = url.Values{"feed_name": {"osv"}, "confirm_reset": {"on"}}
+		}
+		req, _ := authenticatedAdminFormRequest(t, sm, target, values)
+		rec := httptest.NewRecorder()
+		if reset {
+			h.HandleFeedConfigReset(rec, req)
+		} else {
+			h.HandleFeedConfigSave(rec, req)
+		}
+		location := rec.Header().Get("Location")
+		if rec.Code != http.StatusSeeOther || !strings.Contains(location, "Failed+to+load+feed+configuration") {
+			t.Fatalf("load response = %d %q", rec.Code, location)
+		}
+		assertFeedConfigRedirectRedacted(t, location)
+		if len(store.audit) != 0 || len(store.feedConfigs) != 0 {
+			t.Fatalf("load failure changed state: configs=%d audit=%d", len(store.feedConfigs), len(store.audit))
+		}
+	}
+}
+
+func assertFeedConfigRedirectRedacted(t *testing.T, location string) {
+	t.Helper()
+	for _, secret := range []string{"postgres", "private", "feed.key", "secret"} {
+		if strings.Contains(strings.ToLower(location), strings.ToLower(secret)) {
+			t.Fatalf("redirect leaked %q: %s", secret, location)
+		}
+	}
+}
+
+func assertFeedConfigResetUnavailable(t *testing.T) {
+	t.Helper()
+	store := newAdminStoreStub()
+	h, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
+	h.SetFeedConfigResetFunc(func(context.Context, string) (config.FeedSettings, bool, error) {
+		return config.FeedSettings{}, false, nil
+	})
+	req, _ := authenticatedAdminFormRequest(t, sm, "/admin/feeds/reset", url.Values{"feed_name": {"osv"}, "confirm_reset": {"on"}})
+	rec := httptest.NewRecorder()
+	h.HandleFeedConfigReset(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "runtime+reset+is+unavailable") {
+		t.Fatalf("reset false response = %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if len(store.audit) != 0 {
+		t.Fatalf("audit = %+v, want none", store.audit)
+	}
+}
+
+func assertFeedConfigResetRollback(t *testing.T, fail, want string) {
+	t.Helper()
+	store := newAdminErrorStore()
+	store.fail[fail] = errors.New("store failed")
+	store.feedConfigs["vulncheck"] = db.FeedConfig{FeedName: "vulncheck", Enabled: true, Mode: string(config.FeedModeSelf), APIKey: "kept"}
+	cfg := adminFlowConfig()
+	previous, _ := cfg.FeedSettings("vulncheck")
+	previous.Enabled = true
+	previous.APIKey = "kept"
+	if err := cfg.SetFeedSettings(previous); err != nil {
+		t.Fatalf("SetFeedSettings(previous): %v", err)
+	}
+	h, sm := newAdminHandlerForStore(t, store, cfg)
+	h.SetFeedConfigApplyFunc(func(_ context.Context, feed config.FeedSettings) error {
+		return cfg.SetFeedSettings(feed)
+	})
+	h.SetFeedConfigResetFunc(func(_ context.Context, feedName string) (config.FeedSettings, bool, error) {
+		reset, ok := cfg.FeedSettings(feedName)
+		reset.Enabled = false
+		reset.APIKey = ""
+		return reset, ok, cfg.SetFeedSettings(reset)
+	})
+	req, _ := authenticatedAdminFormRequest(t, sm, "/admin/feeds/reset", url.Values{"feed_name": {"vulncheck"}, "confirm_reset": {"on"}})
+	rec := httptest.NewRecorder()
+	h.HandleFeedConfigReset(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), want) {
+		t.Fatalf("reset response = %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	current, _ := cfg.FeedSettings("vulncheck")
+	if !sameRuntimeFeedSettings(current, previous) {
+		t.Fatalf("runtime after rollback = %+v, want %+v", current, previous)
+	}
+	if stored := store.feedConfigs["vulncheck"]; !stored.Enabled || stored.APIKey != "kept" {
+		t.Fatalf("persisted config changed = %+v", stored)
+	}
+	if len(store.audit) != 0 {
+		t.Fatalf("audit = %+v, want none", store.audit)
+	}
 }

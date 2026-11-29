@@ -45,46 +45,51 @@ func TestHandleFeedImportVersionRangesMatchStoreRule(t *testing.T) {
 	for _, tt := range tests {
 		for _, feed := range []string{"osv", "openssf"} {
 			t.Run(feed+"/"+tt.name, func(t *testing.T) {
-				t.Parallel()
-
-				body := `{"vulnerabilities":[{"id":"GHSA-range","summary":"s","severity":"HIGH","affected_packages":[{"ecosystem":"npm","name":"left-pad","version_ranges":` + tt.ranges + `}]}]}`
-				wantPrefix := "vulnerability import affected_packages[0]."
-				if feed == "openssf" {
-					body = `{"malicious":[{"id":"MAL-range","ecosystem":"npm","name":"evil","version_ranges":` + tt.ranges + `}]}`
-					wantPrefix = "malicious import "
-				}
-				store := &stubStore{}
-				h := newTestFeedImportHandler(store)
-				req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/"+feed+"/import", strings.NewReader(body))
-				req.SetPathValue("feed", feed)
-				req.Header.Set("Content-Type", "application/json")
-				rr := httptest.NewRecorder()
-
-				h.HandleImport(rr, req)
-
-				if tt.wantDetail == "" {
-					if rr.Code != http.StatusOK {
-						t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
-					}
-					return
-				}
-				if rr.Code != http.StatusBadRequest {
-					t.Fatalf("status = %d, want 400: %s", rr.Code, rr.Body.String())
-				}
-				var errBody errorJSON
-				if err := json.Unmarshal(rr.Body.Bytes(), &errBody); err != nil {
-					t.Fatalf("error body is not JSON: %v; body=%q", err, rr.Body.String())
-				}
-				if !strings.Contains(errBody.Error, wantPrefix+tt.wantDetail) {
-					t.Fatalf("error = %q, want it to contain %q", errBody.Error, wantPrefix+tt.wantDetail)
-				}
-				if errBody.Error == feedImportStoreRejectedMessage {
-					t.Fatal("range rejection fell through to the generic store message")
-				}
-				if len(store.upsertedMalicious) != 0 || len(store.auditEntries) != 0 {
-					t.Fatalf("rejected import reached the store: malicious=%d audits=%d", len(store.upsertedMalicious), len(store.auditEntries))
-				}
+				assertFeedImportVersionRange(t, feed, tt.ranges, tt.wantDetail)
 			})
 		}
+	}
+}
+
+func assertFeedImportVersionRange(t *testing.T, feed, ranges, wantDetail string) {
+	t.Helper()
+	t.Parallel()
+
+	body := `{"vulnerabilities":[{"id":"GHSA-range","summary":"s","severity":"HIGH","affected_packages":[{"ecosystem":"npm","name":"left-pad","version_ranges":` + ranges + `}]}]}`
+	wantPrefix := "vulnerability import affected_packages[0]."
+	if feed == "openssf" {
+		body = `{"malicious":[{"id":"MAL-range","ecosystem":"npm","name":"evil","version_ranges":` + ranges + `}]}`
+		wantPrefix = "malicious import "
+	}
+	store := &stubStore{}
+	h := newTestFeedImportHandler(store)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/"+feed+"/import", strings.NewReader(body))
+	req.SetPathValue("feed", feed)
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+
+	h.HandleImport(rr, req)
+
+	if wantDetail == "" {
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+		}
+		return
+	}
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", rr.Code, rr.Body.String())
+	}
+	var errBody errorJSON
+	if err := json.Unmarshal(rr.Body.Bytes(), &errBody); err != nil {
+		t.Fatalf("error body is not JSON: %v; body=%q", err, rr.Body.String())
+	}
+	if !strings.Contains(errBody.Error, wantPrefix+wantDetail) {
+		t.Fatalf("error = %q, want it to contain %q", errBody.Error, wantPrefix+wantDetail)
+	}
+	if errBody.Error == feedImportStoreRejectedMessage {
+		t.Fatal("range rejection fell through to the generic store message")
+	}
+	if len(store.upsertedMalicious) != 0 || len(store.auditEntries) != 0 {
+		t.Fatalf("rejected import reached the store: malicious=%d audits=%d", len(store.upsertedMalicious), len(store.auditEntries))
 	}
 }

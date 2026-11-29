@@ -62,99 +62,9 @@ type f070RuntimeSnapshot struct {
 func TestSystemSettingsParsingAndFallbackBoundaries(t *testing.T) {
 	t.Parallel()
 
-	const key = "retention"
-	fallback := 17 * adminRetentionDay
-	retentionCases := []struct {
-		name   string
-		values url.Values
-		want   time.Duration
-		ok     bool
-	}{
-		{name: "omitted", values: url.Values{}, want: fallback, ok: true},
-		{name: "empty slice", values: url.Values{key: []string{}}, ok: false},
-		{name: "blank", values: url.Values{key: {" \t"}}, ok: false},
-		{name: "nonnumeric", values: url.Values{key: {"many"}}, ok: false},
-		{name: "negative", values: url.Values{key: {"-1"}}, ok: false},
-		{name: "over maximum", values: url.Values{key: {strconv.Itoa(MaxAdminRetentionDays + 1)}}, ok: false},
-		{name: "zero", values: url.Values{key: {"0"}}, want: 0, ok: true},
-		{name: "maximum", values: url.Values{key: {strconv.Itoa(MaxAdminRetentionDays)}}, want: MaxAdminRetentionDays * adminRetentionDay, ok: true},
-	}
-	for _, tc := range retentionCases {
-		t.Run("retention "+tc.name, func(t *testing.T) {
-			got, ok := parseRetentionDaysSetting(tc.values, key, fallback)
-			if ok != tc.ok || got != tc.want {
-				t.Fatalf("parseRetentionDaysSetting() = %v, %v, want %v, %v", got, ok, tc.want, tc.ok)
-			}
-		})
-	}
-
-	for _, raw := range []string{"1", " true ", "YeS", "ON"} {
-		if !acknowledgedSetting(raw) {
-			t.Errorf("acknowledgedSetting(%q) = false, want true", raw)
-		}
-	}
-	for _, raw := range []string{"", "0", "false", "no", "off", "truthy"} {
-		if acknowledgedSetting(raw) {
-			t.Errorf("acknowledgedSetting(%q) = true, want false", raw)
-		}
-	}
-
-	for _, raw := range []string{"", " \t"} {
-		got, ok := parseAdminFormRevision(raw)
-		if !ok || !got.IsZero() {
-			t.Errorf("parseAdminFormRevision(%q) = %v, %v, want zero, true", raw, got, ok)
-		}
-	}
-	if _, ok := parseAdminFormRevision("not-a-revision"); ok {
-		t.Fatal("parseAdminFormRevision(malformed) ok = true")
-	}
-	offsetRevision := "2026-08-09T11:12:13.123456789+02:30"
-	wantRevision := time.Date(2026, 8, 9, 8, 42, 13, 123456789, time.UTC)
-	if got, ok := parseAdminFormRevision(offsetRevision); !ok || !got.Equal(wantRevision) || got.Location() != time.UTC {
-		t.Fatalf("parseAdminFormRevision(offset) = %v, %v, want %v UTC", got, ok, wantRevision)
-	}
-
-	if scan, audit := (*AdminHandler)(nil).effectiveSystemMetadataRetention(nil); scan != adminMetadataRetentionDefault || audit != adminMetadataRetentionDefault {
-		t.Fatalf("nil handler retention = %v/%v, want defaults", scan, audit)
-	}
-	cfg := adminFlowConfig()
-	cfg.Retention.ScanLog = 11 * adminRetentionDay
-	cfg.Retention.AdminAuditLog = 12 * adminRetentionDay
-	h := &AdminHandler{cfg: cfg}
-	if scan, audit := h.effectiveSystemMetadataRetention(nil); scan != 11*adminRetentionDay || audit != 12*adminRetentionDay {
-		t.Fatalf("config retention = %v/%v, want 11d/12d", scan, audit)
-	}
-	runtime := config.NewRuntimeSettings("HIGH", 70, 8)
-	runtime.UpdateRetention(21*adminRetentionDay, 22*adminRetentionDay)
-	h.runtime = runtime
-	if scan, audit := h.effectiveSystemMetadataRetention(nil); scan != 21*adminRetentionDay || audit != 22*adminRetentionDay {
-		t.Fatalf("runtime retention = %v/%v, want 21d/22d", scan, audit)
-	}
-	previous := &db.SystemSettings{ScanLogRetention: 31 * adminRetentionDay, AdminAuditRetention: 32 * adminRetentionDay}
-	if scan, audit := h.effectiveSystemMetadataRetention(previous); scan != 31*adminRetentionDay || audit != 32*adminRetentionDay {
-		t.Fatalf("previous retention = %v/%v, want 31d/32d", scan, audit)
-	}
-	previous.ScanLogRetention = -1
-	previous.AdminAuditRetention = -1
-	if scan, audit := h.effectiveSystemMetadataRetention(previous); scan != 21*adminRetentionDay || audit != 22*adminRetentionDay {
-		t.Fatalf("negative previous retention = %v/%v, want runtime fallback", scan, audit)
-	}
-	previous.ScanLogRetention = 0
-	previous.AdminAuditRetention = 0
-	if scan, audit := h.effectiveSystemMetadataRetention(previous); scan != 0 || audit != 0 {
-		t.Fatalf("zero previous retention = %v/%v, want zero", scan, audit)
-	}
-	cfg.Retention.ScanLog = -1
-	cfg.Retention.AdminAuditLog = -1
-	h = &AdminHandler{cfg: cfg}
-	if scan, audit := h.effectiveSystemMetadataRetention(nil); scan != adminMetadataRetentionDefault || audit != adminMetadataRetentionDefault {
-		t.Fatalf("negative config retention = %v/%v, want defaults", scan, audit)
-	}
-	cfg.Retention.ScanLog = 0
-	cfg.Retention.AdminAuditLog = 0
-	if scan, audit := h.effectiveSystemMetadataRetention(nil); scan != 0 || audit != 0 {
-		t.Fatalf("zero config retention = %v/%v, want zero", scan, audit)
-	}
+	assertF070RetentionParsing(t)
+	assertF070AcknowledgementAndRevision(t)
+	assertF070MetadataRetention(t)
 }
 
 func TestHandleSystemSettingsSaveRejectsLoadAndMalformedInputsWithoutMutation(t *testing.T) {
@@ -279,22 +189,11 @@ func TestHandleSystemSettingsSaveRetentionRevisionAndNilRuntime(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetSystemSettings() error = %v", err)
 			}
-			if stored == nil || stored.BlockThreshold != "HIGH" || stored.RateLimitPerMinute != 120 || stored.RateLimitBurst != 25 ||
-				stored.ScanLogRetention != tc.wantScan || stored.AdminAuditRetention != tc.wantAudit || stored.ExpectedUpdatedAt != nil {
-				t.Fatalf("stored settings = %+v, want HIGH 120/25 %v/%v without expected revision", stored, tc.wantScan, tc.wantAudit)
-			}
+			assertF070SavedSettings(t, stored, tc.wantScan, tc.wantAudit)
 			if store.lastSubmitted == nil {
 				t.Fatal("store did not receive submitted settings")
 			}
-			if tc.wantRevision == nil {
-				if store.lastSubmitted.ExpectedUpdatedAt != nil {
-					t.Fatalf("submitted expected revision = %v, want nil", store.lastSubmitted.ExpectedUpdatedAt)
-				}
-			} else if store.lastSubmitted.ExpectedUpdatedAt == nil ||
-				!store.lastSubmitted.ExpectedUpdatedAt.Equal(*tc.wantRevision) ||
-				store.lastSubmitted.ExpectedUpdatedAt.Location() != time.UTC {
-				t.Fatalf("submitted expected revision = %v, want %v UTC", store.lastSubmitted.ExpectedUpdatedAt, *tc.wantRevision)
-			}
+			assertF070ExpectedRevision(t, store.lastSubmitted, tc.wantRevision)
 			assertF070SingleSettingsAudit(t, store, tc.previous, stored)
 			if !tc.nilRuntime {
 				assertF070Runtime(t, handler.runtime, f070RuntimeSnapshot{
@@ -531,5 +430,134 @@ func assertF070ExactAuditDetails(t *testing.T, entry db.AdminAuditLogEntry, want
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("audit details = %v, want exactly %v", got, want)
+	}
+}
+
+func assertF070RetentionParsing(t *testing.T) {
+	t.Helper()
+	const key = "retention"
+	fallback := 17 * adminRetentionDay
+	retentionCases := []struct {
+		name   string
+		values url.Values
+		want   time.Duration
+		ok     bool
+	}{
+		{name: "omitted", values: url.Values{}, want: fallback, ok: true},
+		{name: "empty slice", values: url.Values{key: []string{}}, ok: false},
+		{name: "blank", values: url.Values{key: {" \t"}}, ok: false},
+		{name: "nonnumeric", values: url.Values{key: {"many"}}, ok: false},
+		{name: "negative", values: url.Values{key: {"-1"}}, ok: false},
+		{name: "over maximum", values: url.Values{key: {strconv.Itoa(MaxAdminRetentionDays + 1)}}, ok: false},
+		{name: "zero", values: url.Values{key: {"0"}}, want: 0, ok: true},
+		{name: "maximum", values: url.Values{key: {strconv.Itoa(MaxAdminRetentionDays)}}, want: MaxAdminRetentionDays * adminRetentionDay, ok: true},
+	}
+	for _, tc := range retentionCases {
+		t.Run("retention "+tc.name, func(t *testing.T) {
+			got, ok := parseRetentionDaysSetting(tc.values, key, fallback)
+			if ok != tc.ok || got != tc.want {
+				t.Fatalf("parseRetentionDaysSetting() = %v, %v, want %v, %v", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func assertF070AcknowledgementAndRevision(t *testing.T) {
+	t.Helper()
+	for _, raw := range []string{"1", " true ", "YeS", "ON"} {
+		if !acknowledgedSetting(raw) {
+			t.Errorf("acknowledgedSetting(%q) = false, want true", raw)
+		}
+	}
+	for _, raw := range []string{"", "0", "false", "no", "off", "truthy"} {
+		if acknowledgedSetting(raw) {
+			t.Errorf("acknowledgedSetting(%q) = true, want false", raw)
+		}
+	}
+
+	for _, raw := range []string{"", " \t"} {
+		got, ok := parseAdminFormRevision(raw)
+		if !ok || !got.IsZero() {
+			t.Errorf("parseAdminFormRevision(%q) = %v, %v, want zero, true", raw, got, ok)
+		}
+	}
+	if _, ok := parseAdminFormRevision("not-a-revision"); ok {
+		t.Fatal("parseAdminFormRevision(malformed) ok = true")
+	}
+	offsetRevision := "2026-08-09T11:12:13.123456789+02:30"
+	wantRevision := time.Date(2026, 8, 9, 8, 42, 13, 123456789, time.UTC)
+	if got, ok := parseAdminFormRevision(offsetRevision); !ok || !got.Equal(wantRevision) || got.Location() != time.UTC {
+		t.Fatalf("parseAdminFormRevision(offset) = %v, %v, want %v UTC", got, ok, wantRevision)
+	}
+}
+
+func assertF070MetadataRetention(t *testing.T) {
+	t.Helper()
+	if scan, audit := (*AdminHandler)(nil).effectiveSystemMetadataRetention(nil); scan != adminMetadataRetentionDefault || audit != adminMetadataRetentionDefault {
+		t.Fatalf("nil handler retention = %v/%v, want defaults", scan, audit)
+	}
+	cfg := adminFlowConfig()
+	cfg.Retention.ScanLog = 11 * adminRetentionDay
+	cfg.Retention.AdminAuditLog = 12 * adminRetentionDay
+	h := &AdminHandler{cfg: cfg}
+	if scan, audit := h.effectiveSystemMetadataRetention(nil); scan != 11*adminRetentionDay || audit != 12*adminRetentionDay {
+		t.Fatalf("config retention = %v/%v, want 11d/12d", scan, audit)
+	}
+	runtime := config.NewRuntimeSettings("HIGH", 70, 8)
+	runtime.UpdateRetention(21*adminRetentionDay, 22*adminRetentionDay)
+	h.runtime = runtime
+	if scan, audit := h.effectiveSystemMetadataRetention(nil); scan != 21*adminRetentionDay || audit != 22*adminRetentionDay {
+		t.Fatalf("runtime retention = %v/%v, want 21d/22d", scan, audit)
+	}
+	previous := &db.SystemSettings{ScanLogRetention: 31 * adminRetentionDay, AdminAuditRetention: 32 * adminRetentionDay}
+	if scan, audit := h.effectiveSystemMetadataRetention(previous); scan != 31*adminRetentionDay || audit != 32*adminRetentionDay {
+		t.Fatalf("previous retention = %v/%v, want 31d/32d", scan, audit)
+	}
+	previous.ScanLogRetention = -1
+	previous.AdminAuditRetention = -1
+	if scan, audit := h.effectiveSystemMetadataRetention(previous); scan != 21*adminRetentionDay || audit != 22*adminRetentionDay {
+		t.Fatalf("negative previous retention = %v/%v, want runtime fallback", scan, audit)
+	}
+	previous.ScanLogRetention = 0
+	previous.AdminAuditRetention = 0
+	if scan, audit := h.effectiveSystemMetadataRetention(previous); scan != 0 || audit != 0 {
+		t.Fatalf("zero previous retention = %v/%v, want zero", scan, audit)
+	}
+	assertF070ConfigRetentionFallbacks(t, cfg)
+}
+
+func assertF070SavedSettings(t *testing.T, stored *db.SystemSettings, wantScan, wantAudit time.Duration) {
+	t.Helper()
+	if stored == nil || stored.BlockThreshold != "HIGH" || stored.RateLimitPerMinute != 120 || stored.RateLimitBurst != 25 ||
+		stored.ScanLogRetention != wantScan || stored.AdminAuditRetention != wantAudit || stored.ExpectedUpdatedAt != nil {
+		t.Fatalf("stored settings = %+v, want HIGH 120/25 %v/%v without expected revision", stored, wantScan, wantAudit)
+	}
+}
+
+func assertF070ExpectedRevision(t *testing.T, submitted *db.SystemSettings, wantRevision *time.Time) {
+	t.Helper()
+	if wantRevision == nil {
+		if submitted.ExpectedUpdatedAt != nil {
+			t.Fatalf("submitted expected revision = %v, want nil", submitted.ExpectedUpdatedAt)
+		}
+	} else if submitted.ExpectedUpdatedAt == nil ||
+		!submitted.ExpectedUpdatedAt.Equal(*wantRevision) ||
+		submitted.ExpectedUpdatedAt.Location() != time.UTC {
+		t.Fatalf("submitted expected revision = %v, want %v UTC", submitted.ExpectedUpdatedAt, *wantRevision)
+	}
+}
+
+func assertF070ConfigRetentionFallbacks(t *testing.T, cfg *config.Config) {
+	t.Helper()
+	cfg.Retention.ScanLog = -1
+	cfg.Retention.AdminAuditLog = -1
+	h := &AdminHandler{cfg: cfg}
+	if scan, audit := h.effectiveSystemMetadataRetention(nil); scan != adminMetadataRetentionDefault || audit != adminMetadataRetentionDefault {
+		t.Fatalf("negative config retention = %v/%v, want defaults", scan, audit)
+	}
+	cfg.Retention.ScanLog = 0
+	cfg.Retention.AdminAuditLog = 0
+	if scan, audit := h.effectiveSystemMetadataRetention(nil); scan != 0 || audit != 0 {
+		t.Fatalf("zero config retention = %v/%v, want zero", scan, audit)
 	}
 }

@@ -582,43 +582,59 @@ func f068AssertProtectedRouteGates(t *testing.T, passwordHash string, tc f068Rou
 	t.Helper()
 	for _, gate := range []string{"unauthenticated", "bad csrf"} {
 		t.Run(gate, func(t *testing.T) {
-			store, mux, sm, callbacks, cancel := f068RouteFixture(t, passwordHash)
-			defer cancel()
-			values := tc.setup(t, store)
-			before := f068BusinessSnapshot(t, store)
-			var req *http.Request
-			var sess *auth.Session
-			if gate == "unauthenticated" {
-				req = f068RawFormRequest(tc.path, values)
-			} else {
-				req, sess = authenticatedAdminFormRequest(t, sm, tc.path, values)
-				values.Set(auth.CSRFFieldName, "invalid-token")
-				f068ReplaceForm(req, values)
-			}
-			correlationID := fmt.Sprintf("f068-route-%02d-%s", index+1, strings.ReplaceAll(gate, " ", "-"))
-			req = req.WithContext(requestctx.ContextWithCorrelationID(req.Context(), correlationID))
-			rec := httptest.NewRecorder()
-
-			mux.ServeHTTP(rec, req)
-
-			if gate == "unauthenticated" {
-				if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/login" {
-					t.Fatalf("unauthenticated POST %s = %d %q, want 303 /admin/login", tc.path, rec.Code, rec.Header().Get("Location"))
-				}
-				f068AssertNoAudit(t, store)
-			} else {
-				wantLocation := f068CSRFErrorLocation(tc.path)
-				if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != wantLocation {
-					t.Fatalf("bad-CSRF POST %s = %d %q, want 303 %q", tc.path, rec.Code, rec.Header().Get("Location"), wantLocation)
-				}
-				f068AssertRejectedAudit(t, store, correlationID, tc.targetAction, tc.path)
-				if got := sm.Get(req); got == nil || got.ID != sess.ID || !got.Admin {
-					t.Fatalf("bad-CSRF POST %s changed authenticated session: got %+v, want %s", tc.path, got, sess.ID)
-				}
-			}
-			f068AssertBusinessUnchanged(t, store, before)
-			f068AssertCallbackCounts(t, callbacks, "")
+			f068AssertProtectedRouteGate(t, passwordHash, tc, index, gate)
 		})
+	}
+}
+
+func f068AssertProtectedRouteGate(t *testing.T, passwordHash string, tc f068RouteCase, index int, gate string) {
+	t.Helper()
+	store, mux, sm, callbacks, cancel := f068RouteFixture(t, passwordHash)
+	defer cancel()
+	values := tc.setup(t, store)
+	before := f068BusinessSnapshot(t, store)
+	var req *http.Request
+	var sess *auth.Session
+	if gate == "unauthenticated" {
+		req = f068RawFormRequest(tc.path, values)
+	} else {
+		req, sess = authenticatedAdminFormRequest(t, sm, tc.path, values)
+		values.Set(auth.CSRFFieldName, "invalid-token")
+		f068ReplaceForm(req, values)
+	}
+	correlationID := fmt.Sprintf("f068-route-%02d-%s", index+1, strings.ReplaceAll(gate, " ", "-"))
+	req = req.WithContext(requestctx.ContextWithCorrelationID(req.Context(), correlationID))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	f068AssertProtectedGateResult(t, gate, tc, store, f068GateResult{sm: sm, req: req, sess: sess, rec: rec, correlationID: correlationID})
+	f068AssertBusinessUnchanged(t, store, before)
+	f068AssertCallbackCounts(t, callbacks, "")
+}
+
+type f068GateResult struct {
+	sm            *auth.SessionManager
+	req           *http.Request
+	sess          *auth.Session
+	rec           *httptest.ResponseRecorder
+	correlationID string
+}
+
+func f068AssertProtectedGateResult(t *testing.T, gate string, tc f068RouteCase, store *adminFlowStoreStub, result f068GateResult) {
+	t.Helper()
+	if gate == "unauthenticated" {
+		if result.rec.Code != http.StatusSeeOther || result.rec.Header().Get("Location") != "/admin/login" {
+			t.Fatalf("unauthenticated POST %s = %d %q, want 303 /admin/login", tc.path, result.rec.Code, result.rec.Header().Get("Location"))
+		}
+		f068AssertNoAudit(t, store)
+		return
+	}
+	wantLocation := f068CSRFErrorLocation(tc.path)
+	if result.rec.Code != http.StatusSeeOther || result.rec.Header().Get("Location") != wantLocation {
+		t.Fatalf("bad-CSRF POST %s = %d %q, want 303 %q", tc.path, result.rec.Code, result.rec.Header().Get("Location"), wantLocation)
+	}
+	f068AssertRejectedAudit(t, store, result.correlationID, tc.targetAction, tc.path)
+	if got := result.sm.Get(result.req); got == nil || got.ID != result.sess.ID || !got.Admin {
+		t.Fatalf("bad-CSRF POST %s changed authenticated session: got %+v, want %s", tc.path, got, result.sess.ID)
 	}
 }
 
