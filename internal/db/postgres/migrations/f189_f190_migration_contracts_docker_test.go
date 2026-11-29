@@ -11,11 +11,19 @@ import (
 	"github.com/8linkz-sec/packmon/internal/ioutils"
 )
 
-var f189F190ScoreConstraints = []struct {
+type f189F190ScoreConstraint struct {
 	name   string
 	column string
 	upper  string
-}{
+}
+
+type f189F190MatrixValue struct {
+	name  string
+	sql   string
+	valid bool
+}
+
+var f189F190ScoreConstraints = []f189F190ScoreConstraint{
 	{"vulnerabilities_cvss_score_range_check", "cvss_score", "10"},
 	{"vulnerabilities_epss_score_range_check", "epss_score", "1"},
 	{"vulnerabilities_epss_percentile_range_check", "epss_percentile", "1"},
@@ -179,11 +187,7 @@ func f189F190AssertUnrelatedConstraint(t *testing.T, leaf f159F164Leaf) {
 func f189F190AssertScoreWriteMatrix(t *testing.T, leaf f159F164Leaf) {
 	t.Helper()
 	for _, constraint := range f189F190ScoreConstraints {
-		values := []struct {
-			name  string
-			sql   string
-			valid bool
-		}{
+		values := []f189F190MatrixValue{
 			{"null", "NULL", true},
 			{"zero", "0", true},
 			{"upper", constraint.upper, true},
@@ -196,38 +200,41 @@ func f189F190AssertScoreWriteMatrix(t *testing.T, leaf f159F164Leaf) {
 			for _, operation := range []string{"insert", "update"} {
 				name := strings.TrimPrefix(constraint.column, "epss_") + "_" + value.name + "_" + operation
 				t.Run(name, func(t *testing.T) {
-					id := "f190-matrix-" + constraint.column + "-" + value.name + "-" + operation
-					var err error
-					if operation == "insert" {
-						query := fmt.Sprintf(`INSERT INTO vulnerabilities(id,summary,published,modified,%s) VALUES ($1,'matrix insert','2026-02-01Z','2026-02-01Z',%s)`, constraint.column, value.sql)
-						_, err = leaf.conn.ExecContext(leaf.ctx, query, id)
-					} else {
-						f159F164Exec(t, leaf, `INSERT INTO vulnerabilities(id,summary,published,modified,cvss_score,epss_score,epss_percentile) VALUES ($1,'matrix update','2026-02-01Z','2026-02-01Z',5,0.5,0.5)`, id)
-						query := fmt.Sprintf(`UPDATE vulnerabilities SET %s=%s WHERE id=$1`, constraint.column, value.sql)
-						_, err = leaf.conn.ExecContext(leaf.ctx, query, id)
-					}
-
-					if value.valid {
-						if err != nil {
-							t.Fatalf("valid %s %s=%s: %v", operation, constraint.column, value.sql, err)
-						}
-					} else {
-						f159F164ExpectConstraint(t, err, constraint.name)
-					}
-
-					var rows int
-					if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FROM vulnerabilities WHERE id=$1`, id).Scan(&rows); err != nil {
-						t.Fatalf("count matrix row %s: %v", id, err)
-					}
-					wantRows := 1
-					if operation == "insert" && !value.valid {
-						wantRows = 0
-					}
-					if rows != wantRows {
-						t.Fatalf("matrix row count after %s %s=%s = %d, want %d", operation, constraint.column, value.sql, rows, wantRows)
-					}
+					f189F190AssertScoreWriteCase(t, leaf, constraint, value, operation)
 				})
 			}
 		}
+	}
+}
+
+func f189F190AssertScoreWriteCase(t *testing.T, leaf f159F164Leaf, constraint f189F190ScoreConstraint, value f189F190MatrixValue, operation string) {
+	t.Helper()
+	id := "f190-matrix-" + constraint.column + "-" + value.name + "-" + operation
+	var err error
+	if operation == "insert" {
+		query := fmt.Sprintf(`INSERT INTO vulnerabilities(id,summary,published,modified,%s) VALUES ($1,'matrix insert','2026-02-01Z','2026-02-01Z',%s)`, constraint.column, value.sql) // #nosec G201 -- column and value are fixed matrix fixtures.
+		_, err = leaf.conn.ExecContext(leaf.ctx, query, id)
+	} else {
+		f159F164Exec(t, leaf, `INSERT INTO vulnerabilities(id,summary,published,modified,cvss_score,epss_score,epss_percentile) VALUES ($1,'matrix update','2026-02-01Z','2026-02-01Z',5,0.5,0.5)`, id)
+		query := fmt.Sprintf(`UPDATE vulnerabilities SET %s=%s WHERE id=$1`, constraint.column, value.sql) // #nosec G201 -- column and value are fixed matrix fixtures.
+		_, err = leaf.conn.ExecContext(leaf.ctx, query, id)
+	}
+	if value.valid {
+		if err != nil {
+			t.Fatalf("valid %s %s=%s: %v", operation, constraint.column, value.sql, err)
+		}
+	} else {
+		f159F164ExpectConstraint(t, err, constraint.name)
+	}
+	var rows int
+	if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FROM vulnerabilities WHERE id=$1`, id).Scan(&rows); err != nil {
+		t.Fatalf("count matrix row %s: %v", id, err)
+	}
+	wantRows := 1
+	if operation == "insert" && !value.valid {
+		wantRows = 0
+	}
+	if rows != wantRows {
+		t.Fatalf("matrix row count after %s %s=%s = %d, want %d", operation, constraint.column, value.sql, rows, wantRows)
 	}
 }

@@ -57,116 +57,15 @@ func TestF165F170MigrationContractsAgainstPostgres(t *testing.T) {
 	}
 
 	t.Run("migration_029", func(t *testing.T) {
-		t.Run("mixed_deleted_forward_repeat_down_repeat_reapply_preserves_references", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 28)
-			f165F170SeedAPIKeys(t, leaf)
-			untouched := f165F170Snapshot(t, leaf, `
-				SELECT 'key' AS kind,id::text AS id,name,key_hash,created_at::text,COALESCE(revoked_at::text,''),COALESCE(last_used_at::text,''),COALESCE(deleted_at::text,''),xmin::text
-				FROM api_keys WHERE id IN (101,102)
-				UNION ALL
-				SELECT 'scan',id::text,scan_id,COALESCE(api_key_name,''),scanned_at::text,'','','',xmin::text FROM scan_log
-				ORDER BY kind,id`)
-			deletedMetadata := f165F170Snapshot(t, leaf, `SELECT id,created_at,revoked_at,last_used_at,deleted_at FROM api_keys WHERE id IN (103,104) ORDER BY id`)
-			references := f165F170Snapshot(t, leaf, `SELECT scan_id,api_key_id,api_key_name,scanned_at FROM scan_log ORDER BY scan_id`)
-
-			f159F164Apply(t, leaf, 29, MigrationDirectionUp)
-			f165F170AssertDeletedKeysScrubbed(t, leaf)
-			f165F170AssertEqual(t, "untouched active/revoked keys and scans after 029", f165F170Snapshot(t, leaf, `
-				SELECT 'key' AS kind,id::text AS id,name,key_hash,created_at::text,COALESCE(revoked_at::text,''),COALESCE(last_used_at::text,''),COALESCE(deleted_at::text,''),xmin::text
-				FROM api_keys WHERE id IN (101,102)
-				UNION ALL
-				SELECT 'scan',id::text,scan_id,COALESCE(api_key_name,''),scanned_at::text,'','','',xmin::text FROM scan_log
-				ORDER BY kind,id`), untouched)
-			f165F170AssertEqual(t, "deleted key metadata after 029", f165F170Snapshot(t, leaf, `SELECT id,created_at,revoked_at,last_used_at,deleted_at FROM api_keys WHERE id IN (103,104) ORDER BY id`), deletedMetadata)
-			f165F170AssertEqual(t, "scan references after 029", f165F170Snapshot(t, leaf, `SELECT scan_id,api_key_id,api_key_name,scanned_at FROM scan_log ORDER BY scan_id`), references)
-
-			f159F164Apply(t, leaf, 29, MigrationDirectionUp)
-			f165F170AssertDeletedKeysScrubbed(t, leaf)
-			f159F164ApplyDownAndDelete(t, leaf, 29)
-			f159F164ApplyDownAndDelete(t, leaf, 29)
-			f165F170AssertDeletedKeysScrubbed(t, leaf)
-			f159F164Apply(t, leaf, 29, MigrationDirectionUp)
-			f165F170AssertDeletedKeysScrubbed(t, leaf)
-			f165F170AssertEqual(t, "deleted key metadata after 029 round trip", f165F170Snapshot(t, leaf, `SELECT id,created_at,revoked_at,last_used_at,deleted_at FROM api_keys WHERE id IN (103,104) ORDER BY id`), deletedMetadata)
-			f165F170AssertEqual(t, "scan references after 029 round trip", f165F170Snapshot(t, leaf, `SELECT scan_id,api_key_id,api_key_name,scanned_at FROM scan_log ORDER BY scan_id`), references)
-		})
+		f165F170ContractsMigration029(t, newLeaf)
 	})
 
 	t.Run("migration_030", func(t *testing.T) {
-		t.Run("absent_column_upgrade_catalog_inserts_and_privacy_export", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 29)
-			f159F164Exec(t, leaf, `ALTER TABLE scan_log DROP COLUMN client_version`)
-			f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,repo_name,packages_count,findings_count,duration_ms) VALUES ('legacy-absent','f168/repo',1,0,2)`)
-			legacy := f165F170Snapshot(t, leaf, `SELECT id,scan_id,repo_name,packages_count,findings_count,duration_ms,scanned_at,xmin::text FROM scan_log ORDER BY id`)
-
-			f159F164Apply(t, leaf, 30, MigrationDirectionUp)
-			f165F170AssertClientVersionCatalog(t, leaf)
-			f165F170AssertEqual(t, "legacy scan after absent-column 030 up", f165F170Snapshot(t, leaf, `SELECT id,scan_id,repo_name,packages_count,findings_count,duration_ms,scanned_at,xmin::text FROM scan_log ORDER BY id`), legacy)
-			f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,repo_name,packages_count,findings_count,duration_ms) VALUES ('omitted-version','f168/repo',1,0,2)`)
-			f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,repo_name,packages_count,findings_count,duration_ms,client_version) VALUES ('empty-version','f168/repo',1,0,2,''),('value-version','f168/repo',1,0,2,'packmon/30.1')`)
-			f165F170AssertClientVersionValues(t, leaf)
-
-			packmondb.ClearAdminAuditDigestHMACKey()
-			t.Cleanup(packmondb.ClearAdminAuditDigestHMACKey)
-			packmondb.SetAdminAuditDigestHMACKey([]byte("f165-f170-fixed-test-hmac-key"))
-			store, err := postgresstore.New(leaf.ctx, leaf.dsn, nil, nil)
-			if err != nil {
-				t.Fatalf("postgres.New() error = %v", err)
-			}
-			t.Cleanup(func() { _ = store.Close() })
-			recent, err := store.ListRecentScans(leaf.ctx, 10, 0)
-			if err != nil {
-				t.Fatalf("ListRecentScans() error = %v", err)
-			}
-			versions := map[string]string{}
-			for _, scan := range recent {
-				versions[scan.ScanID] = scan.ClientVersion
-			}
-			if versions["legacy-absent"] != "" || versions["omitted-version"] != "" || versions["empty-version"] != "" || versions["value-version"] != "packmon/30.1" {
-				t.Fatalf("ListRecentScans client versions = %v", versions)
-			}
-			export, err := store.ExportPrivacyMetadata(leaf.ctx, packmondb.PrivacyExportSelector{Type: packmondb.PrivacySelectorRepoName, Value: "f168/repo"}, &packmondb.AdminAuditEntry{Action: "f168.privacy_export"})
-			if err != nil {
-				t.Fatalf("ExportPrivacyMetadata() error = %v", err)
-			}
-			if export.ScanLogCount != 4 {
-				t.Fatalf("privacy scan count = %d, want 4", export.ScanLogCount)
-			}
-			exported := map[string]string{}
-			for _, scan := range export.ScanLogs {
-				exported[scan.ScanID] = scan.ClientVersion
-			}
-			if !reflect.DeepEqual(exported, versions) {
-				t.Fatalf("privacy client versions = %v, recent = %v", exported, versions)
-			}
-		})
-
-		t.Run("baseline_present_repeat_down_repeat_reapply_preserves_null_empty_and_value", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 29)
-			f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms,client_version) VALUES ('null-version',1,0,1,NULL),('empty-version',1,0,1,''),('value-version',1,0,1,'packmon/29.9')`)
-			catalog := f165F170ClientVersionIdentity(t, leaf)
-			rows := f165F170Snapshot(t, leaf, `SELECT id,scan_id,client_version,scanned_at,xmin::text FROM scan_log ORDER BY id`)
-			f159F164Apply(t, leaf, 30, MigrationDirectionUp)
-			f159F164Apply(t, leaf, 30, MigrationDirectionUp)
-			if got := f165F170ClientVersionIdentity(t, leaf); got != catalog {
-				t.Fatalf("client_version identity after repeat = %q, want %q", got, catalog)
-			}
-			f159F164ApplyDownAndDelete(t, leaf, 30)
-			f159F164ApplyDownAndDelete(t, leaf, 30)
-			f159F164Apply(t, leaf, 30, MigrationDirectionUp)
-			if got := f165F170ClientVersionIdentity(t, leaf); got != catalog {
-				t.Fatalf("client_version identity after down/reapply = %q, want %q", got, catalog)
-			}
-			f165F170AssertEqual(t, "030 baseline rows", f165F170Snapshot(t, leaf, `SELECT id,scan_id,client_version,scanned_at,xmin::text FROM scan_log ORDER BY id`), rows)
-			f165F170AssertClientVersionValues(t, leaf)
-		})
+		f165F170ContractsMigration030(t, newLeaf)
 	})
 
 	t.Run("migration_031", func(t *testing.T) {
-		f165F170Run031Tests(t, newLeaf)
+		f165F170ContractsMigration031(t, newLeaf)
 	})
 }
 
@@ -706,4 +605,125 @@ func f165F170All031Rows(t *testing.T, leaf f159F164Leaf) string {
 func f165F170AllConstraintSnapshot(t *testing.T, leaf f159F164Leaf) string {
 	t.Helper()
 	return f165F170Snapshot(t, leaf, `SELECT rel.relname AS table_name,c.conname,c.contype::text,pg_get_constraintdef(c.oid) AS definition,c.convalidated,c.oid::text FROM pg_constraint c JOIN pg_class rel ON rel.oid=c.conrelid JOIN pg_namespace n ON n.oid=rel.relnamespace WHERE n.nspname=current_schema() ORDER BY rel.relname,c.conname`)
+}
+
+func f165F170ContractsMigration029(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Run("mixed_deleted_forward_repeat_down_repeat_reapply_preserves_references", func(t *testing.T) {
+		leaf := newLeaf(t)
+		f159F164ApplyThrough(t, leaf, 28)
+		f165F170SeedAPIKeys(t, leaf)
+		untouched := f165F170Snapshot(t, leaf, `
+				SELECT 'key' AS kind,id::text AS id,name,key_hash,created_at::text,COALESCE(revoked_at::text,''),COALESCE(last_used_at::text,''),COALESCE(deleted_at::text,''),xmin::text
+				FROM api_keys WHERE id IN (101,102)
+				UNION ALL
+				SELECT 'scan',id::text,scan_id,COALESCE(api_key_name,''),scanned_at::text,'','','',xmin::text FROM scan_log
+				ORDER BY kind,id`)
+		deletedMetadata := f165F170Snapshot(t, leaf, `SELECT id,created_at,revoked_at,last_used_at,deleted_at FROM api_keys WHERE id IN (103,104) ORDER BY id`)
+		references := f165F170Snapshot(t, leaf, `SELECT scan_id,api_key_id,api_key_name,scanned_at FROM scan_log ORDER BY scan_id`)
+
+		f159F164Apply(t, leaf, 29, MigrationDirectionUp)
+		f165F170AssertDeletedKeysScrubbed(t, leaf)
+		f165F170AssertEqual(t, "untouched active/revoked keys and scans after 029", f165F170Snapshot(t, leaf, `
+				SELECT 'key' AS kind,id::text AS id,name,key_hash,created_at::text,COALESCE(revoked_at::text,''),COALESCE(last_used_at::text,''),COALESCE(deleted_at::text,''),xmin::text
+				FROM api_keys WHERE id IN (101,102)
+				UNION ALL
+				SELECT 'scan',id::text,scan_id,COALESCE(api_key_name,''),scanned_at::text,'','','',xmin::text FROM scan_log
+				ORDER BY kind,id`), untouched)
+		f165F170AssertEqual(t, "deleted key metadata after 029", f165F170Snapshot(t, leaf, `SELECT id,created_at,revoked_at,last_used_at,deleted_at FROM api_keys WHERE id IN (103,104) ORDER BY id`), deletedMetadata)
+		f165F170AssertEqual(t, "scan references after 029", f165F170Snapshot(t, leaf, `SELECT scan_id,api_key_id,api_key_name,scanned_at FROM scan_log ORDER BY scan_id`), references)
+
+		f159F164Apply(t, leaf, 29, MigrationDirectionUp)
+		f165F170AssertDeletedKeysScrubbed(t, leaf)
+		f159F164ApplyDownAndDelete(t, leaf, 29)
+		f159F164ApplyDownAndDelete(t, leaf, 29)
+		f165F170AssertDeletedKeysScrubbed(t, leaf)
+		f159F164Apply(t, leaf, 29, MigrationDirectionUp)
+		f165F170AssertDeletedKeysScrubbed(t, leaf)
+		f165F170AssertEqual(t, "deleted key metadata after 029 round trip", f165F170Snapshot(t, leaf, `SELECT id,created_at,revoked_at,last_used_at,deleted_at FROM api_keys WHERE id IN (103,104) ORDER BY id`), deletedMetadata)
+		f165F170AssertEqual(t, "scan references after 029 round trip", f165F170Snapshot(t, leaf, `SELECT scan_id,api_key_id,api_key_name,scanned_at FROM scan_log ORDER BY scan_id`), references)
+	})
+}
+
+func f165F170ContractsMigration030(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Run("absent_column_upgrade_catalog_inserts_and_privacy_export", func(t *testing.T) {
+		f165F170V30AbsentColumnUpgrade(t, newLeaf)
+	})
+
+	t.Run("baseline_present_repeat_down_repeat_reapply_preserves_null_empty_and_value", func(t *testing.T) {
+		f165F170V30BaselineRoundTrip(t, newLeaf)
+	})
+}
+
+func f165F170ContractsMigration031(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	f165F170Run031Tests(t, newLeaf)
+}
+
+func f165F170V30AbsentColumnUpgrade(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 29)
+	f159F164Exec(t, leaf, `ALTER TABLE scan_log DROP COLUMN client_version`)
+	f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,repo_name,packages_count,findings_count,duration_ms) VALUES ('legacy-absent','f168/repo',1,0,2)`)
+	legacy := f165F170Snapshot(t, leaf, `SELECT id,scan_id,repo_name,packages_count,findings_count,duration_ms,scanned_at,xmin::text FROM scan_log ORDER BY id`)
+
+	f159F164Apply(t, leaf, 30, MigrationDirectionUp)
+	f165F170AssertClientVersionCatalog(t, leaf)
+	f165F170AssertEqual(t, "legacy scan after absent-column 030 up", f165F170Snapshot(t, leaf, `SELECT id,scan_id,repo_name,packages_count,findings_count,duration_ms,scanned_at,xmin::text FROM scan_log ORDER BY id`), legacy)
+	f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,repo_name,packages_count,findings_count,duration_ms) VALUES ('omitted-version','f168/repo',1,0,2)`)
+	f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,repo_name,packages_count,findings_count,duration_ms,client_version) VALUES ('empty-version','f168/repo',1,0,2,''),('value-version','f168/repo',1,0,2,'packmon/30.1')`)
+	f165F170AssertClientVersionValues(t, leaf)
+
+	packmondb.ClearAdminAuditDigestHMACKey()
+	t.Cleanup(packmondb.ClearAdminAuditDigestHMACKey)
+	packmondb.SetAdminAuditDigestHMACKey([]byte("f165-f170-fixed-test-hmac-key"))
+	store, err := postgresstore.New(leaf.ctx, leaf.dsn, nil, nil)
+	if err != nil {
+		t.Fatalf("postgres.New() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	recent, err := store.ListRecentScans(leaf.ctx, 10, 0)
+	if err != nil {
+		t.Fatalf("ListRecentScans() error = %v", err)
+	}
+	versions := map[string]string{}
+	for _, scan := range recent {
+		versions[scan.ScanID] = scan.ClientVersion
+	}
+	if versions["legacy-absent"] != "" || versions["omitted-version"] != "" || versions["empty-version"] != "" || versions["value-version"] != "packmon/30.1" {
+		t.Fatalf("ListRecentScans client versions = %v", versions)
+	}
+	export, err := store.ExportPrivacyMetadata(leaf.ctx, packmondb.PrivacyExportSelector{Type: packmondb.PrivacySelectorRepoName, Value: "f168/repo"}, &packmondb.AdminAuditEntry{Action: "f168.privacy_export"})
+	if err != nil {
+		t.Fatalf("ExportPrivacyMetadata() error = %v", err)
+	}
+	if export.ScanLogCount != 4 {
+		t.Fatalf("privacy scan count = %d, want 4", export.ScanLogCount)
+	}
+	exported := map[string]string{}
+	for _, scan := range export.ScanLogs {
+		exported[scan.ScanID] = scan.ClientVersion
+	}
+	if !reflect.DeepEqual(exported, versions) {
+		t.Fatalf("privacy client versions = %v, recent = %v", exported, versions)
+	}
+}
+
+func f165F170V30BaselineRoundTrip(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 29)
+	f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms,client_version) VALUES ('null-version',1,0,1,NULL),('empty-version',1,0,1,''),('value-version',1,0,1,'packmon/29.9')`)
+	catalog := f165F170ClientVersionIdentity(t, leaf)
+	rows := f165F170Snapshot(t, leaf, `SELECT id,scan_id,client_version,scanned_at,xmin::text FROM scan_log ORDER BY id`)
+	f159F164Apply(t, leaf, 30, MigrationDirectionUp)
+	f159F164Apply(t, leaf, 30, MigrationDirectionUp)
+	if got := f165F170ClientVersionIdentity(t, leaf); got != catalog {
+		t.Fatalf("client_version identity after repeat = %q, want %q", got, catalog)
+	}
+	f159F164ApplyDownAndDelete(t, leaf, 30)
+	f159F164ApplyDownAndDelete(t, leaf, 30)
+	f159F164Apply(t, leaf, 30, MigrationDirectionUp)
+	if got := f165F170ClientVersionIdentity(t, leaf); got != catalog {
+		t.Fatalf("client_version identity after down/reapply = %q, want %q", got, catalog)
+	}
+	f165F170AssertEqual(t, "030 baseline rows", f165F170Snapshot(t, leaf, `SELECT id,scan_id,client_version,scanned_at,xmin::text FROM scan_log ORDER BY id`), rows)
+	f165F170AssertClientVersionValues(t, leaf)
 }

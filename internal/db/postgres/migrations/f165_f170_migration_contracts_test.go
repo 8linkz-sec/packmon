@@ -83,29 +83,34 @@ func TestF165F170EmbeddedSQLContracts(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			embedded, err := ReadEmbeddedMigration(tt.version, tt.direction)
-			if err != nil {
-				t.Fatalf("ReadEmbeddedMigration(%03d, %s) error = %v", tt.version, tt.direction, err)
-			}
-			if tt.wantRaw != "" && embedded.SQL != tt.wantRaw {
-				t.Fatalf("%s raw SQL = %q, want exact comment-only %q", embedded.Name, embedded.SQL, tt.wantRaw)
-			}
-			migration := migrationFile{version: embedded.Version, name: embedded.Name, direction: embedded.Direction, sql: embedded.SQL}
-			statements, err := splitSQLStatements(migration.sql)
-			if err != nil {
-				t.Fatalf("splitSQLStatements(%s) error = %v", migration.name, err)
-			}
-			got := make([]string, len(statements))
-			for i, statement := range statements {
-				got[i] = f165F170NormalizeSQL(statement)
-			}
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Fatalf("%s statements = %#v, want exact ordered %#v", migration.name, got, tt.want)
-			}
-			if !migrationRunsInTransaction(migration) {
-				t.Fatalf("migrationRunsInTransaction(%s) = false, want transactional migration", migration.name)
-			}
+			f165F170AssertEmbeddedSQL(t, tt.version, tt.direction, tt.want, tt.wantRaw)
 		})
+	}
+}
+
+func f165F170AssertEmbeddedSQL(t *testing.T, version int, direction MigrationDirection, want []string, wantRaw string) {
+	t.Helper()
+	embedded, err := ReadEmbeddedMigration(version, direction)
+	if err != nil {
+		t.Fatalf("ReadEmbeddedMigration(%03d, %s) error = %v", version, direction, err)
+	}
+	if wantRaw != "" && embedded.SQL != wantRaw {
+		t.Fatalf("%s raw SQL = %q, want exact comment-only %q", embedded.Name, embedded.SQL, wantRaw)
+	}
+	migration := migrationFile{version: embedded.Version, name: embedded.Name, direction: embedded.Direction, sql: embedded.SQL}
+	statements, err := splitSQLStatements(migration.sql)
+	if err != nil {
+		t.Fatalf("splitSQLStatements(%s) error = %v", migration.name, err)
+	}
+	got := make([]string, len(statements))
+	for i, statement := range statements {
+		got[i] = f165F170NormalizeSQL(statement)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s statements = %#v, want exact ordered %#v", migration.name, got, want)
+	}
+	if !migrationRunsInTransaction(migration) {
+		t.Fatalf("migrationRunsInTransaction(%s) = false, want transactional migration", migration.name)
 	}
 }
 

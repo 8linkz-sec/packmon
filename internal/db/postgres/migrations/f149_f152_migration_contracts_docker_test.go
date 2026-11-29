@@ -56,290 +56,31 @@ func TestF149F152MigrationContractsAgainstPostgres(t *testing.T) {
 	database.SetMaxOpenConns(6)
 
 	t.Run("restricted_extension_failure_admin_recovery_and_public_opclass", func(t *testing.T) {
-		leaf := f149F152PrepareLeaf(t, database, instance.dsn)
-		f149F152Exec(t, leaf, `CREATE ROLE packmon_f149 LOGIN PASSWORD 'packmon_f149'`)
-		f149F152Exec(t, leaf, `GRANT CONNECT ON DATABASE packmon TO packmon_f149`)
-		f149F152Exec(t, leaf, `GRANT ALL ON SCHEMA public TO packmon_f149`)
-		f149F152Exec(t, leaf, `ALTER TABLE schema_migrations OWNER TO packmon_f149`)
-		f149F152Exec(t, leaf, `ALTER TABLE schema_migration_events OWNER TO packmon_f149`)
-		restrictedDSN := strings.Replace(instance.dsn, "packmon:packmon@", "packmon_f149:packmon_f149@", 1)
-		restricted := f149F152OpenLeaf(t, restrictedDSN)
-		if err := ensureVersionTable(restricted.ctx, restricted.conn); err != nil {
-			t.Fatalf("ensure migration metadata as restricted role: %v", err)
-		}
-		f149F152ApplyThrough(t, restricted, 20)
-
-		up := f149F152Embedded(t, 21, MigrationDirectionUp)
-		err := applyMigration(restricted.ctx, restricted.conn, up)
-		if err == nil || (!strings.Contains(strings.ToLower(err.Error()), "permission denied") && !strings.Contains(strings.ToLower(err.Error()), "superuser")) {
-			t.Fatalf("restricted 021 up error = %v, want extension privilege failure", err)
-		}
-		f149F152AssertDirty(t, restricted, up)
-		f149F152AssertIndexes(t, restricted, false)
-		f149F152AssertExtensionSchema(t, restricted, "", false)
-
-		f149F152Exec(t, leaf, `CREATE EXTENSION pg_trgm WITH SCHEMA public`)
-		f149F152ClearDirty(t, restricted, 21)
-		f149F152Apply(t, restricted, 21, MigrationDirectionUp)
-		f149F152AssertClean(t, restricted, up)
-		f149F152AssertExtensionSchema(t, restricted, "public", true)
-		f149F152AssertIndexes(t, restricted, true)
-		var opclassSchema string
-		if err := restricted.conn.QueryRowContext(restricted.ctx, `
-			SELECT n.nspname
-			FROM pg_opclass opc
-			JOIN pg_namespace n ON n.oid=opc.opcnamespace
-			WHERE opc.opcname='gin_trgm_ops'`).Scan(&opclassSchema); err != nil {
-			t.Fatalf("read gin_trgm_ops schema: %v", err)
-		}
-		if opclassSchema != "public" {
-			t.Fatalf("gin_trgm_ops schema = %q, want public", opclassSchema)
-		}
+		f149F152ContractRestrictedExtensionRecovery(t, database, instance.dsn)
 	})
 
 	t.Run("populated_021_catalog_plans_replay_roundtrip", func(t *testing.T) {
-		leaf := f149F152PrepareLeaf(t, database, instance.dsn)
-		f149F152ApplyThrough(t, leaf, 20)
-		f149F152SeedSearchTables(t, leaf)
-		before := f149F152SearchCounts(t, leaf)
-
-		f149F152Apply(t, leaf, 21, MigrationDirectionUp)
-		f149F152AssertExtensionSchema(t, leaf, "public", true)
-		f149F152AssertIndexes(t, leaf, true)
-		f149F152AssertSearchPlans(t, leaf)
-		if got := f149F152SearchCounts(t, leaf); got != before {
-			t.Fatalf("021 up changed search rows: got %q, want %q", got, before)
-		}
-
-		f149F152Apply(t, leaf, 21, MigrationDirectionUp)
-		f149F152AssertIndexes(t, leaf, true)
-		if got := f149F152SearchCounts(t, leaf); got != before {
-			t.Fatalf("021 replay changed search rows: got %q, want %q", got, before)
-		}
-
-		f149F152ApplyDownAndDelete(t, leaf, 21)
-		f149F152AssertIndexes(t, leaf, false)
-		f149F152AssertExtensionSchema(t, leaf, "public", true)
-		if got := f149F152SearchCounts(t, leaf); got != before {
-			t.Fatalf("021 down changed search rows: got %q, want %q", got, before)
-		}
-		f149F152Apply(t, leaf, 21, MigrationDirectionUp)
-		f149F152AssertIndexes(t, leaf, true)
-		f149F152AssertSearchPlans(t, leaf)
+		f149F152ContractPopulated021RoundTrip(t, database, instance.dsn)
 	})
 
 	t.Run("partial_concurrent_021_build_failure_and_recovery", func(t *testing.T) {
-		leaf := f149F152PrepareLeaf(t, database, instance.dsn)
-		f149F152ApplyThrough(t, leaf, 20)
-		f149F152SeedSearchTables(t, leaf)
-		before := f149F152SearchCounts(t, leaf)
-		f149F152Exec(t, leaf, `CREATE TABLE idx_package_reputation_cache_name_trgm(id integer)`)
-
-		up := f149F152Embedded(t, 21, MigrationDirectionUp)
-		err := applyMigration(leaf.ctx, leaf.conn, up)
-		if err == nil || !strings.Contains(err.Error(), "idx_package_reputation_cache_name_trgm") {
-			t.Fatalf("partial 021 up error = %v, want third-index name collision", err)
-		}
-		f149F152AssertDirty(t, leaf, up)
-		f149F152AssertTrigramIndex(t, leaf, f149F152TrigramIndexes[0])
-		f149F152AssertTrigramIndex(t, leaf, f149F152TrigramIndexes[1])
-		f149F152AssertRelationKind(t, leaf, f149F152TrigramIndexes[2].name, "r")
-		f149F152AssertRelationAbsent(t, leaf, f149F152TrigramIndexes[3].name)
-		if got := f149F152SearchCounts(t, leaf); got != before {
-			t.Fatalf("failed 021 up changed search rows: got %q, want %q", got, before)
-		}
-		f149F152AssertRunRefusesDirty(t, leaf, 21)
-
-		f149F152ClearDirty(t, leaf, 21)
-		f149F152Exec(t, leaf, `DROP TABLE idx_package_reputation_cache_name_trgm`)
-		f149F152Apply(t, leaf, 21, MigrationDirectionUp)
-		f149F152AssertIndexes(t, leaf, true)
-		f149F152AssertSearchPlans(t, leaf)
+		f149F152ContractPartial021BuildRecovery(t, database, instance.dsn)
 	})
 
 	t.Run("partial_and_repeated_021_down_then_reapply", func(t *testing.T) {
-		leaf := f149F152PrepareLeaf(t, database, instance.dsn)
-		f149F152ApplyThrough(t, leaf, 21)
-		f149F152SeedSearchTables(t, leaf)
-		before := f149F152SearchCounts(t, leaf)
-		down := f149F152Embedded(t, 21, MigrationDirectionDown)
-		statements, err := splitSQLStatements(down.sql)
-		if err != nil {
-			t.Fatalf("split 021 down: %v", err)
-		}
-		for _, statement := range statements[:2] {
-			f149F152Exec(t, leaf, statement)
-		}
-		f149F152AssertRelationAbsent(t, leaf, f149F152TrigramIndexes[3].name)
-		f149F152AssertRelationAbsent(t, leaf, f149F152TrigramIndexes[2].name)
-		f149F152AssertTrigramIndex(t, leaf, f149F152TrigramIndexes[0])
-		f149F152AssertTrigramIndex(t, leaf, f149F152TrigramIndexes[1])
-
-		f149F152Apply(t, leaf, 21, MigrationDirectionDown)
-		f149F152DeleteSuccessfulDown(t, leaf, down)
-		f149F152AssertIndexes(t, leaf, false)
-		f149F152Apply(t, leaf, 21, MigrationDirectionDown)
-		f149F152DeleteSuccessfulDown(t, leaf, down)
-		f149F152AssertIndexes(t, leaf, false)
-		f149F152Apply(t, leaf, 21, MigrationDirectionUp)
-		f149F152AssertIndexes(t, leaf, true)
-		if got := f149F152SearchCounts(t, leaf); got != before {
-			t.Fatalf("partial/repeated 021 down changed search rows: got %q, want %q", got, before)
-		}
+		f149F152ContractPartial021DownReapply(t, database, instance.dsn)
 	})
 
 	t.Run("cancelled_021_down_is_dirty_and_recoverable", func(t *testing.T) {
-		leaf := f149F152PrepareLeaf(t, database, instance.dsn)
-		f149F152ApplyThrough(t, leaf, 21)
-		f149F152SeedSearchTables(t, leaf)
-		before := f149F152SearchCounts(t, leaf)
-		locker, err := database.BeginTx(leaf.ctx, nil)
-		if err != nil {
-			t.Fatalf("begin cancellation blocker: %v", err)
-		}
-		if _, err := locker.ExecContext(leaf.ctx, `LOCK TABLE lifecycle_package_map IN ACCESS EXCLUSIVE MODE`); err != nil {
-			_ = locker.Rollback()
-			t.Fatalf("lock lifecycle_package_map: %v", err)
-		}
-
-		cancelConn, err := database.Conn(leaf.ctx)
-		if err != nil {
-			_ = locker.Rollback()
-			t.Fatalf("acquire cancellation connection: %v", err)
-		}
-		defer ioutils.CloseSilently(cancelConn)
-		down := f149F152Embedded(t, 21, MigrationDirectionDown)
-		cancelCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-		err = applyMigration(cancelCtx, cancelConn, down)
-		cancel()
-		if rollbackErr := locker.Rollback(); rollbackErr != nil {
-			t.Fatalf("release cancellation blocker: %v", rollbackErr)
-		}
-		if err == nil || (!strings.Contains(strings.ToLower(err.Error()), "context deadline") && !strings.Contains(strings.ToLower(err.Error()), "cancel")) {
-			t.Fatalf("cancelled 021 down error = %v, want context cancellation", err)
-		}
-		f149F152AssertDirty(t, leaf, down)
-		var exists, belongsToLifecycle bool
-		if err := leaf.conn.QueryRowContext(leaf.ctx, `
-			SELECT to_regclass('idx_lifecycle_package_map_name_trgm') IS NOT NULL,
-			       EXISTS(SELECT 1 FROM pg_index i WHERE i.indexrelid=to_regclass('idx_lifecycle_package_map_name_trgm') AND i.indrelid='lifecycle_package_map'::regclass)`).Scan(&exists, &belongsToLifecycle); err != nil {
-			t.Fatalf("inspect cancelled lifecycle trigram drop: %v", err)
-		}
-		if exists && !belongsToLifecycle {
-			t.Fatal("cancelled first concurrent drop left the lifecycle trigram name bound to an unexpected relation")
-		}
-		for _, index := range f149F152TrigramIndexes[:3] {
-			f149F152AssertTrigramIndex(t, leaf, index)
-		}
-		if got := f149F152SearchCounts(t, leaf); got != before {
-			t.Fatalf("cancelled 021 down changed search rows: got %q, want %q", got, before)
-		}
-
-		f149F152ClearDirty(t, leaf, 21)
-		f149F152Apply(t, leaf, 21, MigrationDirectionDown)
-		f149F152DeleteSuccessfulDown(t, leaf, down)
-		f149F152AssertIndexes(t, leaf, false)
-		f149F152Apply(t, leaf, 21, MigrationDirectionUp)
-		f149F152AssertIndexes(t, leaf, true)
+		f149F152ContractCancelled021DownRecovery(t, database, instance.dsn)
 	})
 
 	t.Run("populated_022_catalog_retention_roundtrip_and_plans", func(t *testing.T) {
-		leaf := f149F152PrepareLeaf(t, database, instance.dsn)
-		f149F152ApplyThrough(t, leaf, 21)
-		f149F152SeedQueue(t, leaf)
-		before := f149F152QueueSnapshot(t, leaf)
-		unrelatedIndexOID, unrelatedIndexDefinition := f149F152QueueIndexIdentity(t, leaf, "idx_queue_priority")
-
-		f149F152Apply(t, leaf, 22, MigrationDirectionUp)
-		f149F152AssertQueueIndex(t, leaf, true)
-		f149F152AssertPrunePlan(t, leaf, false)
-		if got := f149F152QueueSnapshot(t, leaf); got != before {
-			t.Fatalf("022 up changed queue rows\ngot:  %s\nwant: %s", got, before)
-		}
-
-		f149F152ApplyDownAndDelete(t, leaf, 22)
-		f149F152AssertQueueIndex(t, leaf, false)
-		if got := f149F152QueueSnapshot(t, leaf); got != before {
-			t.Fatalf("022 down changed queue rows\ngot:  %s\nwant: %s", got, before)
-		}
-		f149F152AssertQueueIndexIdentity(t, leaf, "idx_queue_priority", unrelatedIndexOID, unrelatedIndexDefinition)
-
-		f149F152ApplyDownAndDelete(t, leaf, 22)
-		f149F152AssertQueueIndex(t, leaf, false)
-		if got := f149F152QueueSnapshot(t, leaf); got != before {
-			t.Fatalf("repeated 022 down with target index absent changed queue rows\ngot:  %s\nwant: %s", got, before)
-		}
-		f149F152AssertQueueIndexIdentity(t, leaf, "idx_queue_priority", unrelatedIndexOID, unrelatedIndexDefinition)
-
-		f149F152Apply(t, leaf, 22, MigrationDirectionUp)
-		f149F152AssertQueueIndex(t, leaf, true)
-		f149F152AssertQueueIndexIdentity(t, leaf, "idx_queue_priority", unrelatedIndexOID, unrelatedIndexDefinition)
-		f149F152AssertPrunePlan(t, leaf, true)
-
-		store, err := postgresstore.New(leaf.ctx, leaf.dsn, nil, &postgresstore.PoolConfig{MaxConns: 1, MinConns: 1})
-		if err != nil {
-			t.Fatalf("postgres.New() error = %v", err)
-		}
-		defer func() {
-			if err := store.Close(); err != nil {
-				t.Errorf("Close(queue prune store) error = %v", err)
-			}
-		}()
-		pruned, err := store.PruneRefreshQueue(leaf.ctx, 24*time.Hour)
-		if err != nil {
-			t.Fatalf("PruneRefreshQueue() error = %v", err)
-		}
-		if pruned != 2 {
-			t.Fatalf("PruneRefreshQueue() = %d, want 2 old terminal rows", pruned)
-		}
-		var ids []int64
-		rows, err := leaf.conn.QueryContext(leaf.ctx, `SELECT id FROM refresh_queue ORDER BY id`)
-		if err != nil {
-			t.Fatalf("list retained queue IDs: %v", err)
-		}
-		defer ioutils.CloseSilently(rows)
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				t.Fatalf("scan retained queue ID: %v", err)
-			}
-			ids = append(ids, id)
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatalf("iterate retained queue IDs: %v", err)
-		}
-		if want := []int64{2203, 2204, 2205, 2206}; !reflect.DeepEqual(ids, want) {
-			t.Fatalf("retained queue IDs = %v, want %v", ids, want)
-		}
+		f149F152ContractPopulated022Retention(t, database, instance.dsn)
 	})
 
 	t.Run("022_collision_is_atomic_dirty_and_recoverable", func(t *testing.T) {
-		leaf := f149F152PrepareLeaf(t, database, instance.dsn)
-		f149F152ApplyThrough(t, leaf, 21)
-		f149F152SeedQueue(t, leaf)
-		before := f149F152QueueSnapshot(t, leaf)
-		f149F152Exec(t, leaf, `CREATE TABLE idx_queue_terminal_processed_at(id integer)`)
-
-		up := f149F152Embedded(t, 22, MigrationDirectionUp)
-		err := applyMigration(leaf.ctx, leaf.conn, up)
-		if err == nil || !strings.Contains(err.Error(), "idx_queue_terminal_processed_at") {
-			t.Fatalf("022 collision error = %v, want index-name conflict", err)
-		}
-		f149F152AssertDirty(t, leaf, up)
-		f149F152AssertRelationKind(t, leaf, "idx_queue_terminal_processed_at", "r")
-		if got := f149F152QueueSnapshot(t, leaf); got != before {
-			t.Fatalf("failed transactional 022 up changed queue rows\ngot:  %s\nwant: %s", got, before)
-		}
-		f149F152AssertRunRefusesDirty(t, leaf, 22)
-
-		f149F152ClearDirty(t, leaf, 22)
-		f149F152Exec(t, leaf, `DROP TABLE idx_queue_terminal_processed_at`)
-		f149F152Apply(t, leaf, 22, MigrationDirectionUp)
-		f149F152AssertQueueIndex(t, leaf, true)
-		f149F152ApplyDownAndDelete(t, leaf, 22)
-		f149F152AssertQueueIndex(t, leaf, false)
-		f149F152Apply(t, leaf, 22, MigrationDirectionUp)
-		f149F152AssertQueueIndex(t, leaf, true)
+		f149F152ContractCollision022Recovery(t, database, instance.dsn)
 	})
 }
 
@@ -648,31 +389,38 @@ func f149F152PruneRefreshQueueSourceSQL(t *testing.T) string {
 		if !ok || function.Name.Name != "PruneRefreshQueue" || function.Body == nil {
 			continue
 		}
-		ast.Inspect(function.Body, func(node ast.Node) bool {
-			call, ok := node.(*ast.CallExpr)
-			if !ok || len(call.Args) < 2 {
-				return true
-			}
-			selector, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || selector.Sel.Name != "Exec" {
-				return true
-			}
-			literal, ok := call.Args[1].(*ast.BasicLit)
-			if !ok || literal.Kind != token.STRING {
-				return true
-			}
-			query, err := strconv.Unquote(literal.Value)
-			if err != nil {
-				t.Fatalf("decode production prune SQL literal: %v", err)
-			}
-			queries = append(queries, query)
-			return true
-		})
+		queries = append(queries, f149F152ExecSQLLiterals(t, function)...)
 	}
 	if len(queries) != 1 {
 		t.Fatalf("PruneRefreshQueue production Exec SQL literals = %d, want exactly 1", len(queries))
 	}
 	return queries[0]
+}
+
+func f149F152ExecSQLLiterals(t *testing.T, function *ast.FuncDecl) []string {
+	t.Helper()
+	var queries []string
+	ast.Inspect(function.Body, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok || len(call.Args) < 2 {
+			return true
+		}
+		selector, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || selector.Sel.Name != "Exec" {
+			return true
+		}
+		literal, ok := call.Args[1].(*ast.BasicLit)
+		if !ok || literal.Kind != token.STRING {
+			return true
+		}
+		query, err := strconv.Unquote(literal.Value)
+		if err != nil {
+			t.Fatalf("decode production prune SQL literal: %v", err)
+		}
+		queries = append(queries, query)
+		return true
+	})
+	return queries
 }
 
 func f149F152NormalizeSQL(query string) string {
@@ -784,4 +532,291 @@ func f149F152AssertRelationKind(t *testing.T, leaf f149F152Leaf, name, want stri
 	if kind != want {
 		t.Fatalf("relation %s kind = %q, want %q", name, kind, want)
 	}
+}
+
+func f149F152ContractRestrictedExtensionRecovery(t *testing.T, database *sql.DB, dsn string) {
+	leaf := f149F152PrepareLeaf(t, database, dsn)
+	f149F152Exec(t, leaf, `CREATE ROLE packmon_f149 LOGIN PASSWORD 'packmon_f149'`)
+	f149F152Exec(t, leaf, `GRANT CONNECT ON DATABASE packmon TO packmon_f149`)
+	f149F152Exec(t, leaf, `GRANT ALL ON SCHEMA public TO packmon_f149`)
+	f149F152Exec(t, leaf, `ALTER TABLE schema_migrations OWNER TO packmon_f149`)
+	f149F152Exec(t, leaf, `ALTER TABLE schema_migration_events OWNER TO packmon_f149`)
+	restrictedDSN := strings.Replace(dsn, "packmon:packmon@", "packmon_f149:packmon_f149@", 1)
+	restricted := f149F152OpenLeaf(t, restrictedDSN)
+	if err := ensureVersionTable(restricted.ctx, restricted.conn); err != nil {
+		t.Fatalf("ensure migration metadata as restricted role: %v", err)
+	}
+	f149F152ApplyThrough(t, restricted, 20)
+
+	up := f149F152Embedded(t, 21, MigrationDirectionUp)
+	err := applyMigration(restricted.ctx, restricted.conn, up)
+	if err == nil || (!strings.Contains(strings.ToLower(err.Error()), "permission denied") && !strings.Contains(strings.ToLower(err.Error()), "superuser")) {
+		t.Fatalf("restricted 021 up error = %v, want extension privilege failure", err)
+	}
+	f149F152AssertDirty(t, restricted, up)
+	f149F152AssertIndexes(t, restricted, false)
+	f149F152AssertExtensionSchema(t, restricted, "", false)
+
+	f149F152Exec(t, leaf, `CREATE EXTENSION pg_trgm WITH SCHEMA public`)
+	f149F152ClearDirty(t, restricted, 21)
+	f149F152Apply(t, restricted, 21, MigrationDirectionUp)
+	f149F152AssertClean(t, restricted, up)
+	f149F152AssertExtensionSchema(t, restricted, "public", true)
+	f149F152AssertIndexes(t, restricted, true)
+	var opclassSchema string
+	if err := restricted.conn.QueryRowContext(restricted.ctx, `
+			SELECT n.nspname
+			FROM pg_opclass opc
+			JOIN pg_namespace n ON n.oid=opc.opcnamespace
+			WHERE opc.opcname='gin_trgm_ops'`).Scan(&opclassSchema); err != nil {
+		t.Fatalf("read gin_trgm_ops schema: %v", err)
+	}
+	if opclassSchema != "public" {
+		t.Fatalf("gin_trgm_ops schema = %q, want public", opclassSchema)
+	}
+}
+
+func f149F152ContractPopulated021RoundTrip(t *testing.T, database *sql.DB, dsn string) {
+	leaf := f149F152PrepareLeaf(t, database, dsn)
+	f149F152ApplyThrough(t, leaf, 20)
+	f149F152SeedSearchTables(t, leaf)
+	before := f149F152SearchCounts(t, leaf)
+
+	f149F152Apply(t, leaf, 21, MigrationDirectionUp)
+	f149F152AssertExtensionSchema(t, leaf, "public", true)
+	f149F152AssertIndexes(t, leaf, true)
+	f149F152AssertSearchPlans(t, leaf)
+	if got := f149F152SearchCounts(t, leaf); got != before {
+		t.Fatalf("021 up changed search rows: got %q, want %q", got, before)
+	}
+
+	f149F152Apply(t, leaf, 21, MigrationDirectionUp)
+	f149F152AssertIndexes(t, leaf, true)
+	if got := f149F152SearchCounts(t, leaf); got != before {
+		t.Fatalf("021 replay changed search rows: got %q, want %q", got, before)
+	}
+
+	f149F152ApplyDownAndDelete(t, leaf, 21)
+	f149F152AssertIndexes(t, leaf, false)
+	f149F152AssertExtensionSchema(t, leaf, "public", true)
+	if got := f149F152SearchCounts(t, leaf); got != before {
+		t.Fatalf("021 down changed search rows: got %q, want %q", got, before)
+	}
+	f149F152Apply(t, leaf, 21, MigrationDirectionUp)
+	f149F152AssertIndexes(t, leaf, true)
+	f149F152AssertSearchPlans(t, leaf)
+}
+
+func f149F152ContractPartial021BuildRecovery(t *testing.T, database *sql.DB, dsn string) {
+	leaf := f149F152PrepareLeaf(t, database, dsn)
+	f149F152ApplyThrough(t, leaf, 20)
+	f149F152SeedSearchTables(t, leaf)
+	before := f149F152SearchCounts(t, leaf)
+	f149F152Exec(t, leaf, `CREATE TABLE idx_package_reputation_cache_name_trgm(id integer)`)
+
+	up := f149F152Embedded(t, 21, MigrationDirectionUp)
+	err := applyMigration(leaf.ctx, leaf.conn, up)
+	if err == nil || !strings.Contains(err.Error(), "idx_package_reputation_cache_name_trgm") {
+		t.Fatalf("partial 021 up error = %v, want third-index name collision", err)
+	}
+	f149F152AssertDirty(t, leaf, up)
+	f149F152AssertTrigramIndex(t, leaf, f149F152TrigramIndexes[0])
+	f149F152AssertTrigramIndex(t, leaf, f149F152TrigramIndexes[1])
+	f149F152AssertRelationKind(t, leaf, f149F152TrigramIndexes[2].name, "r")
+	f149F152AssertRelationAbsent(t, leaf, f149F152TrigramIndexes[3].name)
+	if got := f149F152SearchCounts(t, leaf); got != before {
+		t.Fatalf("failed 021 up changed search rows: got %q, want %q", got, before)
+	}
+	f149F152AssertRunRefusesDirty(t, leaf, 21)
+
+	f149F152ClearDirty(t, leaf, 21)
+	f149F152Exec(t, leaf, `DROP TABLE idx_package_reputation_cache_name_trgm`)
+	f149F152Apply(t, leaf, 21, MigrationDirectionUp)
+	f149F152AssertIndexes(t, leaf, true)
+	f149F152AssertSearchPlans(t, leaf)
+}
+
+func f149F152ContractPartial021DownReapply(t *testing.T, database *sql.DB, dsn string) {
+	leaf := f149F152PrepareLeaf(t, database, dsn)
+	f149F152ApplyThrough(t, leaf, 21)
+	f149F152SeedSearchTables(t, leaf)
+	before := f149F152SearchCounts(t, leaf)
+	down := f149F152Embedded(t, 21, MigrationDirectionDown)
+	statements, err := splitSQLStatements(down.sql)
+	if err != nil {
+		t.Fatalf("split 021 down: %v", err)
+	}
+	for _, statement := range statements[:2] {
+		f149F152Exec(t, leaf, statement)
+	}
+	f149F152AssertRelationAbsent(t, leaf, f149F152TrigramIndexes[3].name)
+	f149F152AssertRelationAbsent(t, leaf, f149F152TrigramIndexes[2].name)
+	f149F152AssertTrigramIndex(t, leaf, f149F152TrigramIndexes[0])
+	f149F152AssertTrigramIndex(t, leaf, f149F152TrigramIndexes[1])
+
+	f149F152Apply(t, leaf, 21, MigrationDirectionDown)
+	f149F152DeleteSuccessfulDown(t, leaf, down)
+	f149F152AssertIndexes(t, leaf, false)
+	f149F152Apply(t, leaf, 21, MigrationDirectionDown)
+	f149F152DeleteSuccessfulDown(t, leaf, down)
+	f149F152AssertIndexes(t, leaf, false)
+	f149F152Apply(t, leaf, 21, MigrationDirectionUp)
+	f149F152AssertIndexes(t, leaf, true)
+	if got := f149F152SearchCounts(t, leaf); got != before {
+		t.Fatalf("partial/repeated 021 down changed search rows: got %q, want %q", got, before)
+	}
+}
+
+func f149F152ContractCancelled021DownRecovery(t *testing.T, database *sql.DB, dsn string) {
+	leaf := f149F152PrepareLeaf(t, database, dsn)
+	f149F152ApplyThrough(t, leaf, 21)
+	f149F152SeedSearchTables(t, leaf)
+	before := f149F152SearchCounts(t, leaf)
+	locker, err := database.BeginTx(leaf.ctx, nil)
+	if err != nil {
+		t.Fatalf("begin cancellation blocker: %v", err)
+	}
+	if _, err := locker.ExecContext(leaf.ctx, `LOCK TABLE lifecycle_package_map IN ACCESS EXCLUSIVE MODE`); err != nil {
+		_ = locker.Rollback()
+		t.Fatalf("lock lifecycle_package_map: %v", err)
+	}
+
+	cancelConn, err := database.Conn(leaf.ctx)
+	if err != nil {
+		_ = locker.Rollback()
+		t.Fatalf("acquire cancellation connection: %v", err)
+	}
+	defer ioutils.CloseSilently(cancelConn)
+	down := f149F152Embedded(t, 21, MigrationDirectionDown)
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	err = applyMigration(cancelCtx, cancelConn, down)
+	cancel()
+	if rollbackErr := locker.Rollback(); rollbackErr != nil {
+		t.Fatalf("release cancellation blocker: %v", rollbackErr)
+	}
+	if err == nil || (!strings.Contains(strings.ToLower(err.Error()), "context deadline") && !strings.Contains(strings.ToLower(err.Error()), "cancel")) {
+		t.Fatalf("cancelled 021 down error = %v, want context cancellation", err)
+	}
+	f149F152AssertDirty(t, leaf, down)
+	var exists, belongsToLifecycle bool
+	if err := leaf.conn.QueryRowContext(leaf.ctx, `
+			SELECT to_regclass('idx_lifecycle_package_map_name_trgm') IS NOT NULL,
+			       EXISTS(SELECT 1 FROM pg_index i WHERE i.indexrelid=to_regclass('idx_lifecycle_package_map_name_trgm') AND i.indrelid='lifecycle_package_map'::regclass)`).Scan(&exists, &belongsToLifecycle); err != nil {
+		t.Fatalf("inspect cancelled lifecycle trigram drop: %v", err)
+	}
+	if exists && !belongsToLifecycle {
+		t.Fatal("cancelled first concurrent drop left the lifecycle trigram name bound to an unexpected relation")
+	}
+	for _, index := range f149F152TrigramIndexes[:3] {
+		f149F152AssertTrigramIndex(t, leaf, index)
+	}
+	if got := f149F152SearchCounts(t, leaf); got != before {
+		t.Fatalf("cancelled 021 down changed search rows: got %q, want %q", got, before)
+	}
+
+	f149F152ClearDirty(t, leaf, 21)
+	f149F152Apply(t, leaf, 21, MigrationDirectionDown)
+	f149F152DeleteSuccessfulDown(t, leaf, down)
+	f149F152AssertIndexes(t, leaf, false)
+	f149F152Apply(t, leaf, 21, MigrationDirectionUp)
+	f149F152AssertIndexes(t, leaf, true)
+}
+
+func f149F152ContractPopulated022Retention(t *testing.T, database *sql.DB, dsn string) {
+	leaf := f149F152PrepareLeaf(t, database, dsn)
+	f149F152ApplyThrough(t, leaf, 21)
+	f149F152SeedQueue(t, leaf)
+	before := f149F152QueueSnapshot(t, leaf)
+	unrelatedIndexOID, unrelatedIndexDefinition := f149F152QueueIndexIdentity(t, leaf, "idx_queue_priority")
+
+	f149F152Apply(t, leaf, 22, MigrationDirectionUp)
+	f149F152AssertQueueIndex(t, leaf, true)
+	f149F152AssertPrunePlan(t, leaf, false)
+	if got := f149F152QueueSnapshot(t, leaf); got != before {
+		t.Fatalf("022 up changed queue rows\ngot:  %s\nwant: %s", got, before)
+	}
+
+	f149F152ApplyDownAndDelete(t, leaf, 22)
+	f149F152AssertQueueIndex(t, leaf, false)
+	if got := f149F152QueueSnapshot(t, leaf); got != before {
+		t.Fatalf("022 down changed queue rows\ngot:  %s\nwant: %s", got, before)
+	}
+	f149F152AssertQueueIndexIdentity(t, leaf, "idx_queue_priority", unrelatedIndexOID, unrelatedIndexDefinition)
+
+	f149F152ApplyDownAndDelete(t, leaf, 22)
+	f149F152AssertQueueIndex(t, leaf, false)
+	if got := f149F152QueueSnapshot(t, leaf); got != before {
+		t.Fatalf("repeated 022 down with target index absent changed queue rows\ngot:  %s\nwant: %s", got, before)
+	}
+	f149F152AssertQueueIndexIdentity(t, leaf, "idx_queue_priority", unrelatedIndexOID, unrelatedIndexDefinition)
+
+	f149F152Apply(t, leaf, 22, MigrationDirectionUp)
+	f149F152AssertQueueIndex(t, leaf, true)
+	f149F152AssertQueueIndexIdentity(t, leaf, "idx_queue_priority", unrelatedIndexOID, unrelatedIndexDefinition)
+	f149F152AssertPrunePlan(t, leaf, true)
+
+	store, err := postgresstore.New(leaf.ctx, leaf.dsn, nil, &postgresstore.PoolConfig{MaxConns: 1, MinConns: 1})
+	if err != nil {
+		t.Fatalf("postgres.New() error = %v", err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Close(queue prune store) error = %v", err)
+		}
+	}()
+	pruned, err := store.PruneRefreshQueue(leaf.ctx, 24*time.Hour)
+	if err != nil {
+		t.Fatalf("PruneRefreshQueue() error = %v", err)
+	}
+	if pruned != 2 {
+		t.Fatalf("PruneRefreshQueue() = %d, want 2 old terminal rows", pruned)
+	}
+	var ids []int64
+	rows, err := leaf.conn.QueryContext(leaf.ctx, `SELECT id FROM refresh_queue ORDER BY id`)
+	if err != nil {
+		t.Fatalf("list retained queue IDs: %v", err)
+	}
+	defer ioutils.CloseSilently(rows)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("scan retained queue ID: %v", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate retained queue IDs: %v", err)
+	}
+	if want := []int64{2203, 2204, 2205, 2206}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("retained queue IDs = %v, want %v", ids, want)
+	}
+}
+
+func f149F152ContractCollision022Recovery(t *testing.T, database *sql.DB, dsn string) {
+	leaf := f149F152PrepareLeaf(t, database, dsn)
+	f149F152ApplyThrough(t, leaf, 21)
+	f149F152SeedQueue(t, leaf)
+	before := f149F152QueueSnapshot(t, leaf)
+	f149F152Exec(t, leaf, `CREATE TABLE idx_queue_terminal_processed_at(id integer)`)
+
+	up := f149F152Embedded(t, 22, MigrationDirectionUp)
+	err := applyMigration(leaf.ctx, leaf.conn, up)
+	if err == nil || !strings.Contains(err.Error(), "idx_queue_terminal_processed_at") {
+		t.Fatalf("022 collision error = %v, want index-name conflict", err)
+	}
+	f149F152AssertDirty(t, leaf, up)
+	f149F152AssertRelationKind(t, leaf, "idx_queue_terminal_processed_at", "r")
+	if got := f149F152QueueSnapshot(t, leaf); got != before {
+		t.Fatalf("failed transactional 022 up changed queue rows\ngot:  %s\nwant: %s", got, before)
+	}
+	f149F152AssertRunRefusesDirty(t, leaf, 22)
+
+	f149F152ClearDirty(t, leaf, 22)
+	f149F152Exec(t, leaf, `DROP TABLE idx_queue_terminal_processed_at`)
+	f149F152Apply(t, leaf, 22, MigrationDirectionUp)
+	f149F152AssertQueueIndex(t, leaf, true)
+	f149F152ApplyDownAndDelete(t, leaf, 22)
+	f149F152AssertQueueIndex(t, leaf, false)
+	f149F152Apply(t, leaf, 22, MigrationDirectionUp)
+	f149F152AssertQueueIndex(t, leaf, true)
 }
