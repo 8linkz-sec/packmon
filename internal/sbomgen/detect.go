@@ -52,34 +52,7 @@ func Detect(root string, maxDepth int) ([]Detection, error) {
 		return nil, err
 	}
 
-	detectManifestNames := autoSBOMDetectManifestNames()
-	var manifests []string
-	err = walkDir(absRoot, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return fmt.Errorf("walk %s: %w", relDisplay(absRoot, p), walkErr)
-		}
-		if d.IsDir() {
-			if p == absRoot {
-				return nil
-			}
-			name := d.Name()
-			if _, skip := skipDirs[name]; skip || strings.HasPrefix(name, ".") {
-				return filepath.SkipDir
-			}
-			if depthExceeded(absRoot, p, maxDepth) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-
-		if _, ok := detectManifestNames[d.Name()]; ok {
-			if err := bounds.requireExisting(p); err != nil {
-				return err
-			}
-			manifests = append(manifests, p)
-		}
-		return nil
-	})
+	manifests, err := collectManifests(bounds, maxDepth)
 	if err != nil {
 		return nil, err
 	}
@@ -95,6 +68,40 @@ func Detect(root string, maxDepth int) ([]Detection, error) {
 		}
 	}
 	return suppressCovered(detections)
+}
+
+func collectManifests(bounds scanRootBounds, maxDepth int) ([]string, error) {
+	names := autoSBOMDetectManifestNames()
+	var manifests []string
+	err := walkDir(bounds.absRoot, func(p string, d fs.DirEntry, walkErr error) error {
+		found, err := manifestWalkEntry(bounds, maxDepth, names, p, d, walkErr)
+		if found {
+			manifests = append(manifests, p)
+		}
+		return err
+	})
+	return manifests, err
+}
+
+func manifestWalkEntry(bounds scanRootBounds, maxDepth int, names map[string]struct{}, p string, d fs.DirEntry, walkErr error) (bool, error) {
+	if walkErr != nil {
+		return false, fmt.Errorf("walk %s: %w", relDisplay(bounds.absRoot, p), walkErr)
+	}
+	if d.IsDir() {
+		if p != bounds.absRoot {
+			if _, skip := skipDirs[d.Name()]; skip || strings.HasPrefix(d.Name(), ".") || depthExceeded(bounds.absRoot, p, maxDepth) {
+				return false, filepath.SkipDir
+			}
+		}
+		return false, nil
+	}
+	if _, ok := names[d.Name()]; !ok {
+		return false, nil
+	}
+	if err := bounds.requireExisting(p); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func depthExceeded(root, dir string, maxDepth int) bool {
@@ -118,38 +125,40 @@ func classifyManifest(bounds scanRootBounds, manifest string) (Detection, bool, 
 	display := relDisplay(bounds.absRoot, manifest)
 	switch descriptor.Kind {
 	case autoSBOMManifestKindDetect:
-		if descriptor.Name == "package.json" {
-			hasUnsupportedLockfile, err := npmHasUnsupportedLockfileScoped(bounds.absRoot, dir)
-			if err != nil {
-				return Detection{}, false, err
-			}
-			hasNPMLockfile, err := npmHasLockfileScoped(bounds.absRoot, dir)
-			if err != nil {
-				return Detection{}, false, err
-			}
-			if hasUnsupportedLockfile && !hasNPMLockfile {
-				return Detection{}, false, nil
-			}
-		}
-		if descriptor.Name == "requirements.txt" {
-			if err := validateRequirementsIncludesWithinRoot(bounds.absRoot, manifest); err != nil {
-				return Detection{}, false, err
-			}
-		}
-		return Detection{Ecosystem: descriptor.Ecosystem, ScanRoot: bounds.absRoot, ProjectDir: dir, ManifestPath: manifest, InputKind: descriptor.InputKind, DisplayPath: display}, true, nil
-	case autoSBOMManifestKindPoetryPyproject:
-		ok, err := isPoetryProjectForDetection(bounds.absRoot, manifest)
-		if err != nil {
+		ok, err := shouldDetectManifest(bounds.absRoot, dir, manifest, descriptor.Name)
+		if err != nil || !ok {
 			return Detection{}, false, err
 		}
-		if ok {
-			if err := checkPoetryLockReadable(bounds.absRoot, dir); err != nil {
-				return Detection{}, false, err
-			}
-			return Detection{Ecosystem: descriptor.Ecosystem, ScanRoot: bounds.absRoot, ProjectDir: dir, ManifestPath: manifest, InputKind: descriptor.InputKind, DisplayPath: display}, true, nil
+	case autoSBOMManifestKindPoetryPyproject:
+		ok, err := isPoetryProjectForDetection(bounds.absRoot, manifest)
+		if err != nil || !ok {
+			return Detection{}, false, err
 		}
+		if err := checkPoetryLockReadable(bounds.absRoot, dir); err != nil {
+			return Detection{}, false, err
+		}
+	default:
+		return Detection{}, false, nil
 	}
-	return Detection{}, false, nil
+	return Detection{Ecosystem: descriptor.Ecosystem, ScanRoot: bounds.absRoot, ProjectDir: dir, ManifestPath: manifest, InputKind: descriptor.InputKind, DisplayPath: display}, true, nil
+}
+
+func shouldDetectManifest(root, dir, manifest, name string) (bool, error) {
+	if name == "requirements.txt" {
+		return true, validateRequirementsIncludesWithinRoot(root, manifest)
+	}
+	if name != "package.json" {
+		return true, nil
+	}
+	unsupported, err := npmHasUnsupportedLockfileScoped(root, dir)
+	if err != nil {
+		return false, err
+	}
+	npm, err := npmHasLockfileScoped(root, dir)
+	if err != nil {
+		return false, err
+	}
+	return !unsupported || npm, nil
 }
 
 func npmHasUnsupportedLockfileScoped(root, projectDir string) (bool, error) {
@@ -224,43 +233,41 @@ func checkPoetryLockReadable(root, projectDir string) error {
 
 func suppressCovered(ds []Detection) ([]Detection, error) {
 	suppressed := map[string]struct{}{}
-	key := func(ecosystem domain.Ecosystem, dir string) string {
-		return string(ecosystem) + "\x00" + filepath.Clean(dir)
-	}
-
 	for _, d := range ds {
-		switch d.Ecosystem {
-		case domain.EcosystemNPM:
-			children, err := npmWorkspaceChildren(d)
-			if err != nil {
-				return nil, err
-			}
-			for _, child := range children {
-				if filepath.Clean(child) != filepath.Clean(d.ProjectDir) {
-					suppressed[key(domain.EcosystemNPM, child)] = struct{}{}
-				}
-			}
-		case domain.EcosystemMaven:
-			children, err := mavenModuleChildren(d)
-			if err != nil {
-				return nil, err
-			}
-			for _, child := range children {
-				if filepath.Clean(child) != filepath.Clean(d.ProjectDir) {
-					suppressed[key(domain.EcosystemMaven, child)] = struct{}{}
-				}
+		children, err := coveredChildren(d)
+		if err != nil {
+			return nil, err
+		}
+		for _, child := range children {
+			if filepath.Clean(child) != filepath.Clean(d.ProjectDir) {
+				suppressed[detectionKey(d.Ecosystem, child)] = struct{}{}
 			}
 		}
 	}
 
 	out := make([]Detection, 0, len(ds))
 	for _, d := range ds {
-		if _, ok := suppressed[key(d.Ecosystem, d.ProjectDir)]; ok {
+		if _, ok := suppressed[detectionKey(d.Ecosystem, d.ProjectDir)]; ok {
 			continue
 		}
 		out = append(out, d)
 	}
 	return out, nil
+}
+
+func detectionKey(ecosystem domain.Ecosystem, dir string) string {
+	return string(ecosystem) + "\x00" + filepath.Clean(dir)
+}
+
+func coveredChildren(d Detection) ([]string, error) {
+	switch d.Ecosystem {
+	case domain.EcosystemNPM:
+		return npmWorkspaceChildren(d)
+	case domain.EcosystemMaven:
+		return mavenModuleChildren(d)
+	default:
+		return nil, nil
+	}
 }
 
 func npmWorkspaceChildren(d Detection) ([]string, error) {
@@ -281,18 +288,28 @@ func npmWorkspaceChildren(d Detection) ([]string, error) {
 		if pattern == "" {
 			continue
 		}
-		if err := validateNPMWorkspacePattern(bounds, d.ProjectDir, pattern); err != nil {
+		matches, err := npmWorkspaceMatches(bounds, d.ProjectDir, pattern)
+		if err != nil {
 			return nil, err
 		}
-		matches, _ := filepath.Glob(filepath.Join(d.ProjectDir, filepath.FromSlash(pattern)))
-		for _, match := range matches {
-			if err := bounds.requireDerived(match); err != nil {
-				return nil, err
-			}
-			info, err := os.Stat(match)
-			if err == nil && info.IsDir() {
-				children = append(children, filepath.Clean(match))
-			}
+		children = append(children, matches...)
+	}
+	return children, nil
+}
+
+func npmWorkspaceMatches(bounds scanRootBounds, projectDir, pattern string) ([]string, error) {
+	if err := validateNPMWorkspacePattern(bounds, projectDir, pattern); err != nil {
+		return nil, err
+	}
+	matches, _ := filepath.Glob(filepath.Join(projectDir, filepath.FromSlash(pattern)))
+	children := make([]string, 0, len(matches))
+	for _, match := range matches {
+		if err := bounds.requireDerived(match); err != nil {
+			return nil, err
+		}
+		info, err := os.Stat(match)
+		if err == nil && info.IsDir() {
+			children = append(children, filepath.Clean(match))
 		}
 	}
 	return children, nil
@@ -370,22 +387,29 @@ func mavenModulesWalk(root, dir string, visited map[string]struct{}) ([]string, 
 		if module == "" {
 			continue
 		}
-		child := filepath.Clean(filepath.Join(dir, filepath.FromSlash(module)))
-		if strings.TrimSpace(root) != "" {
-			bounds, err := newScanRootBounds(root)
-			if err != nil {
-				return nil, err
-			}
-			if err := bounds.requireDerived(child); err != nil {
-				return nil, err
-			}
-		}
-		children = append(children, child)
-		grandchildren, err := mavenModulesWalk(root, child, visited)
+		found, err := mavenModuleDescendants(root, dir, module, visited)
 		if err != nil {
 			return nil, err
 		}
-		children = append(children, grandchildren...)
+		children = append(children, found...)
 	}
 	return children, nil
+}
+
+func mavenModuleDescendants(root, dir, module string, visited map[string]struct{}) ([]string, error) {
+	child := filepath.Clean(filepath.Join(dir, filepath.FromSlash(module)))
+	if strings.TrimSpace(root) != "" {
+		bounds, err := newScanRootBounds(root)
+		if err != nil {
+			return nil, err
+		}
+		if err := bounds.requireDerived(child); err != nil {
+			return nil, err
+		}
+	}
+	grandchildren, err := mavenModulesWalk(root, child, visited)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{child}, grandchildren...), nil
 }
