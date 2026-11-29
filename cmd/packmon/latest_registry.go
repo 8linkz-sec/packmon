@@ -129,67 +129,27 @@ func (c latestRegistryConfig) withDefaults() latestRegistryConfig {
 	} else if len(c.ChocolateyFeedURLs) != 1 || c.ChocolateyFeedURLs[0] != defaultChocolateyFeedURL {
 		c.ChocolateyFeedURLsConfigured = true
 	}
-	if c.NPMRegistryBaseURL == "" {
-		c.NPMRegistryBaseURL = defaultNPMRegistryBaseURL
-	} else if c.NPMRegistryBaseURL != defaultNPMRegistryBaseURL {
-		c.NPMRegistryBaseURLConfigured = true
-	}
-	if c.PyPIAPIBaseURL == "" {
-		c.PyPIAPIBaseURL = defaultPyPIAPIBaseURL
-	} else if c.PyPIAPIBaseURL != defaultPyPIAPIBaseURL {
-		c.PyPIAPIBaseURLConfigured = true
-	}
-	if c.RubyGemsAPIBaseURL == "" {
-		c.RubyGemsAPIBaseURL = defaultRubyGemsAPIBaseURL
-	} else if c.RubyGemsAPIBaseURL != defaultRubyGemsAPIBaseURL {
-		c.RubyGemsAPIBaseURLConfigured = true
-	}
-	if c.CargoRegistryAPIBaseURL == "" {
-		c.CargoRegistryAPIBaseURL = defaultCargoRegistryAPIBaseURL
-	} else if c.CargoRegistryAPIBaseURL != defaultCargoRegistryAPIBaseURL {
-		c.CargoRegistryAPIBaseURLConfigured = true
-	}
-	if c.CocoaPodsTrunkAPIBaseURL == "" {
-		c.CocoaPodsTrunkAPIBaseURL = defaultCocoaPodsTrunkAPIBaseURL
-	} else if c.CocoaPodsTrunkAPIBaseURL != defaultCocoaPodsTrunkAPIBaseURL {
-		c.CocoaPodsTrunkAPIBaseURLConfigured = true
-	}
-	if c.ComposerRepositoryBaseURL == "" {
-		c.ComposerRepositoryBaseURL = defaultComposerRepositoryBaseURL
-	} else if c.ComposerRepositoryBaseURL != defaultComposerRepositoryBaseURL {
-		c.ComposerRepositoryBaseURLConfigured = true
-	}
-	if c.GoModuleProxyURL == "" {
-		c.GoModuleProxyURL = defaultGoModuleProxyURL
-	} else if c.GoModuleProxyURL != defaultGoModuleProxyURL {
-		c.GoModuleProxyURLConfigured = true
-	}
-	if c.MavenRepositoryBaseURL == "" {
-		c.MavenRepositoryBaseURL = defaultMavenRepositoryBaseURL
-	} else if c.MavenRepositoryBaseURL != defaultMavenRepositoryBaseURL {
-		c.MavenRepositoryBaseURLConfigured = true
-	}
-	if c.CRANMirrorURL == "" {
-		c.CRANMirrorURL = defaultCRANMirrorURL
-	} else if c.CRANMirrorURL != defaultCRANMirrorURL {
-		c.CRANMirrorURLConfigured = true
-	}
-	if c.PubHostedURL == "" {
-		c.PubHostedURL = defaultPubHostedURL
-	} else if c.PubHostedURL != defaultPubHostedURL {
-		c.PubHostedURLConfigured = true
-	}
-	if c.HexAPIBaseURL == "" {
-		c.HexAPIBaseURL = defaultHexAPIBaseURL
-	} else if c.HexAPIBaseURL != defaultHexAPIBaseURL {
-		c.HexAPIBaseURLConfigured = true
-	}
-	if c.NuGetV3BaseURL == "" {
-		c.NuGetV3BaseURL = defaultNuGetV3BaseURL
-	} else if c.NuGetV3BaseURL != defaultNuGetV3BaseURL {
-		c.NuGetV3BaseURLConfigured = true
-	}
+	setDefaultRegistryURL(&c.NPMRegistryBaseURL, &c.NPMRegistryBaseURLConfigured, defaultNPMRegistryBaseURL)
+	setDefaultRegistryURL(&c.PyPIAPIBaseURL, &c.PyPIAPIBaseURLConfigured, defaultPyPIAPIBaseURL)
+	setDefaultRegistryURL(&c.RubyGemsAPIBaseURL, &c.RubyGemsAPIBaseURLConfigured, defaultRubyGemsAPIBaseURL)
+	setDefaultRegistryURL(&c.CargoRegistryAPIBaseURL, &c.CargoRegistryAPIBaseURLConfigured, defaultCargoRegistryAPIBaseURL)
+	setDefaultRegistryURL(&c.CocoaPodsTrunkAPIBaseURL, &c.CocoaPodsTrunkAPIBaseURLConfigured, defaultCocoaPodsTrunkAPIBaseURL)
+	setDefaultRegistryURL(&c.ComposerRepositoryBaseURL, &c.ComposerRepositoryBaseURLConfigured, defaultComposerRepositoryBaseURL)
+	setDefaultRegistryURL(&c.GoModuleProxyURL, &c.GoModuleProxyURLConfigured, defaultGoModuleProxyURL)
+	setDefaultRegistryURL(&c.MavenRepositoryBaseURL, &c.MavenRepositoryBaseURLConfigured, defaultMavenRepositoryBaseURL)
+	setDefaultRegistryURL(&c.CRANMirrorURL, &c.CRANMirrorURLConfigured, defaultCRANMirrorURL)
+	setDefaultRegistryURL(&c.PubHostedURL, &c.PubHostedURLConfigured, defaultPubHostedURL)
+	setDefaultRegistryURL(&c.HexAPIBaseURL, &c.HexAPIBaseURLConfigured, defaultHexAPIBaseURL)
+	setDefaultRegistryURL(&c.NuGetV3BaseURL, &c.NuGetV3BaseURLConfigured, defaultNuGetV3BaseURL)
 	return c
+}
+
+func setDefaultRegistryURL(value *string, configured *bool, fallback string) {
+	if *value == "" {
+		*value = fallback
+	} else if *value != fallback {
+		*configured = true
+	}
 }
 
 func (c latestRegistryConfig) inheritFallback(fallback latestRegistryConfig) latestRegistryConfig {
@@ -225,18 +185,7 @@ func (c latestRegistryConfig) inheritFallback(fallback latestRegistryConfig) lat
 		c.MavenRepositoryBaseURL = fallback.MavenRepositoryBaseURL
 		c.MavenRepositoryBaseURLConfigured = fallback.MavenRepositoryBaseURLConfigured
 	}
-	if len(c.DockerRegistryMirrors) == 0 && len(fallback.DockerRegistryMirrors) > 0 {
-		c.DockerRegistryMirrors = cloneStringMap(fallback.DockerRegistryMirrors)
-		c.DockerRegistryMirrorsConfigured = fallback.DockerRegistryMirrorsConfigured
-	}
-	if len(c.SwiftPMGitAllowedHosts) == 0 && len(fallback.SwiftPMGitAllowedHosts) > 0 {
-		c.SwiftPMGitAllowedHosts = append([]string(nil), fallback.SwiftPMGitAllowedHosts...)
-		c.SwiftPMGitAllowedHostsConfigured = fallback.SwiftPMGitAllowedHostsConfigured
-	}
-	if len(c.ChocolateyFeedURLs) == 0 && len(fallback.ChocolateyFeedURLs) > 0 {
-		c.ChocolateyFeedURLs = append([]string(nil), fallback.ChocolateyFeedURLs...)
-		c.ChocolateyFeedURLsConfigured = fallback.ChocolateyFeedURLsConfigured
-	}
+	c = c.inheritRegistryCollections(fallback)
 	if strings.TrimSpace(c.CRANMirrorURL) == "" {
 		c.CRANMirrorURL = fallback.CRANMirrorURL
 		c.CRANMirrorURLConfigured = fallback.CRANMirrorURLConfigured
@@ -252,6 +201,22 @@ func (c latestRegistryConfig) inheritFallback(fallback latestRegistryConfig) lat
 	if strings.TrimSpace(c.NuGetV3BaseURL) == "" {
 		c.NuGetV3BaseURL = fallback.NuGetV3BaseURL
 		c.NuGetV3BaseURLConfigured = fallback.NuGetV3BaseURLConfigured
+	}
+	return c
+}
+
+func (c latestRegistryConfig) inheritRegistryCollections(fallback latestRegistryConfig) latestRegistryConfig {
+	if len(c.DockerRegistryMirrors) == 0 && len(fallback.DockerRegistryMirrors) > 0 {
+		c.DockerRegistryMirrors = cloneStringMap(fallback.DockerRegistryMirrors)
+		c.DockerRegistryMirrorsConfigured = fallback.DockerRegistryMirrorsConfigured
+	}
+	if len(c.SwiftPMGitAllowedHosts) == 0 && len(fallback.SwiftPMGitAllowedHosts) > 0 {
+		c.SwiftPMGitAllowedHosts = append([]string(nil), fallback.SwiftPMGitAllowedHosts...)
+		c.SwiftPMGitAllowedHostsConfigured = fallback.SwiftPMGitAllowedHostsConfigured
+	}
+	if len(c.ChocolateyFeedURLs) == 0 && len(fallback.ChocolateyFeedURLs) > 0 {
+		c.ChocolateyFeedURLs = append([]string(nil), fallback.ChocolateyFeedURLs...)
+		c.ChocolateyFeedURLsConfigured = fallback.ChocolateyFeedURLsConfigured
 	}
 	return c
 }
@@ -429,118 +394,66 @@ func applyCLIRegistryConfig(settings *scanSettings, cfg cliRegistryConfig) {
 	}
 }
 
+type registryURLEnvSetting struct {
+	name       string
+	value      *string
+	configured *bool
+	normalize  func(string, string) (string, error)
+}
+
+func applyLatestRegistryURLEnv(settings []registryURLEnvSetting) error {
+	for _, setting := range settings {
+		raw := strings.TrimSpace(strings.TrimRight(os.Getenv(setting.name), "/"))
+		if raw == "" {
+			continue
+		}
+		baseURL, err := setting.normalize(setting.name, raw)
+		if err != nil {
+			return err
+		}
+		*setting.value = baseURL
+		*setting.configured = true
+	}
+	return nil
+}
+
 func applyLatestRegistryEnvSettings(settings *scanSettings) error {
-	if raw := strings.TrimSpace(strings.TrimRight(os.Getenv("PACKMON_NPM_REGISTRY_BASE_URL"), "/")); raw != "" {
-		baseURL, err := normalizeLatestRegistryBaseURL("PACKMON_NPM_REGISTRY_BASE_URL", raw)
-		if err != nil {
-			return err
-		}
-		settings.LatestRegistry.NPMRegistryBaseURL = baseURL
-		settings.LatestRegistry.NPMRegistryBaseURLConfigured = true
-	}
-	if raw := strings.TrimSpace(strings.TrimRight(os.Getenv("PACKMON_PYPI_API_BASE_URL"), "/")); raw != "" {
-		baseURL, err := normalizeLatestRegistryBaseURL("PACKMON_PYPI_API_BASE_URL", raw)
-		if err != nil {
-			return err
-		}
-		settings.LatestRegistry.PyPIAPIBaseURL = baseURL
-		settings.LatestRegistry.PyPIAPIBaseURLConfigured = true
-	}
-	if raw := strings.TrimSpace(strings.TrimRight(os.Getenv("PACKMON_RUBYGEMS_API_BASE_URL"), "/")); raw != "" {
-		baseURL, err := normalizeLatestRegistryBaseURL("PACKMON_RUBYGEMS_API_BASE_URL", raw)
-		if err != nil {
-			return err
-		}
-		settings.LatestRegistry.RubyGemsAPIBaseURL = baseURL
-		settings.LatestRegistry.RubyGemsAPIBaseURLConfigured = true
-	}
-	if raw := strings.TrimSpace(strings.TrimRight(os.Getenv("PACKMON_CARGO_REGISTRY_API_BASE_URL"), "/")); raw != "" {
-		baseURL, err := normalizeLatestRegistryBaseURL("PACKMON_CARGO_REGISTRY_API_BASE_URL", raw)
-		if err != nil {
-			return err
-		}
-		settings.LatestRegistry.CargoRegistryAPIBaseURL = baseURL
-		settings.LatestRegistry.CargoRegistryAPIBaseURLConfigured = true
-	}
-	if raw := strings.TrimSpace(strings.TrimRight(os.Getenv("PACKMON_COCOAPODS_TRUNK_API_BASE_URL"), "/")); raw != "" {
-		baseURL, err := normalizeLatestRegistryBaseURL("PACKMON_COCOAPODS_TRUNK_API_BASE_URL", raw)
-		if err != nil {
-			return err
-		}
-		settings.LatestRegistry.CocoaPodsTrunkAPIBaseURL = baseURL
-		settings.LatestRegistry.CocoaPodsTrunkAPIBaseURLConfigured = true
-	}
-	if raw := strings.TrimSpace(strings.TrimRight(os.Getenv("PACKMON_COMPOSER_REPOSITORY_BASE_URL"), "/")); raw != "" {
-		baseURL, err := normalizeLatestRegistryBaseURL("PACKMON_COMPOSER_REPOSITORY_BASE_URL", raw)
-		if err != nil {
-			return err
-		}
-		settings.LatestRegistry.ComposerRepositoryBaseURL = baseURL
-		settings.LatestRegistry.ComposerRepositoryBaseURLConfigured = true
-	}
-	if raw := strings.TrimSpace(strings.TrimRight(os.Getenv("PACKMON_GO_PROXY_URL"), "/")); raw != "" {
-		baseURL, err := normalizeGoModuleProxyURL("PACKMON_GO_PROXY_URL", raw)
-		if err != nil {
-			return err
-		}
-		settings.LatestRegistry.GoModuleProxyURL = baseURL
-		settings.LatestRegistry.GoModuleProxyURLConfigured = true
-	}
-	if raw := strings.TrimSpace(strings.TrimRight(os.Getenv("PACKMON_MAVEN_REPOSITORY_BASE_URL"), "/")); raw != "" {
-		baseURL, err := normalizeLatestRegistryBaseURL("PACKMON_MAVEN_REPOSITORY_BASE_URL", raw)
-		if err != nil {
-			return err
-		}
-		settings.LatestRegistry.MavenRepositoryBaseURL = baseURL
-		settings.LatestRegistry.MavenRepositoryBaseURLConfigured = true
+	registry := &settings.LatestRegistry
+	if err := applyLatestRegistryURLEnv([]registryURLEnvSetting{
+		{"PACKMON_NPM_REGISTRY_BASE_URL", &registry.NPMRegistryBaseURL, &registry.NPMRegistryBaseURLConfigured, normalizeLatestRegistryBaseURL},
+		{"PACKMON_PYPI_API_BASE_URL", &registry.PyPIAPIBaseURL, &registry.PyPIAPIBaseURLConfigured, normalizeLatestRegistryBaseURL},
+		{"PACKMON_RUBYGEMS_API_BASE_URL", &registry.RubyGemsAPIBaseURL, &registry.RubyGemsAPIBaseURLConfigured, normalizeLatestRegistryBaseURL},
+		{"PACKMON_CARGO_REGISTRY_API_BASE_URL", &registry.CargoRegistryAPIBaseURL, &registry.CargoRegistryAPIBaseURLConfigured, normalizeLatestRegistryBaseURL},
+		{"PACKMON_COCOAPODS_TRUNK_API_BASE_URL", &registry.CocoaPodsTrunkAPIBaseURL, &registry.CocoaPodsTrunkAPIBaseURLConfigured, normalizeLatestRegistryBaseURL},
+		{"PACKMON_COMPOSER_REPOSITORY_BASE_URL", &registry.ComposerRepositoryBaseURL, &registry.ComposerRepositoryBaseURLConfigured, normalizeLatestRegistryBaseURL},
+		{"PACKMON_GO_PROXY_URL", &registry.GoModuleProxyURL, &registry.GoModuleProxyURLConfigured, normalizeGoModuleProxyURL},
+		{"PACKMON_MAVEN_REPOSITORY_BASE_URL", &registry.MavenRepositoryBaseURL, &registry.MavenRepositoryBaseURLConfigured, normalizeLatestRegistryBaseURL},
+	}); err != nil {
+		return err
 	}
 	if raw := strings.TrimSpace(os.Getenv("PACKMON_DOCKER_REGISTRY_MIRRORS")); raw != "" {
 		mirrors, err := parseDockerRegistryMirrorEnv(raw)
 		if err != nil {
 			return err
 		}
-		settings.LatestRegistry.DockerRegistryMirrors = mergeStringMaps(settings.LatestRegistry.DockerRegistryMirrors, mirrors)
-		settings.LatestRegistry.DockerRegistryMirrorsConfigured = true
+		registry.DockerRegistryMirrors = mergeStringMaps(registry.DockerRegistryMirrors, mirrors)
+		registry.DockerRegistryMirrorsConfigured = true
 	}
 	if raw := strings.TrimSpace(os.Getenv("PACKMON_SWIFTPM_GIT_ALLOWED_HOSTS")); raw != "" {
 		hosts, err := normalizeSwiftPMGitAllowedHosts("PACKMON_SWIFTPM_GIT_ALLOWED_HOSTS", splitCSV(raw))
 		if err != nil {
 			return err
 		}
-		settings.LatestRegistry.SwiftPMGitAllowedHosts = hosts
-		settings.LatestRegistry.SwiftPMGitAllowedHostsConfigured = true
+		registry.SwiftPMGitAllowedHosts = hosts
+		registry.SwiftPMGitAllowedHostsConfigured = true
 	}
-	if raw := strings.TrimSpace(strings.TrimRight(os.Getenv("PACKMON_CRAN_MIRROR_URL"), "/")); raw != "" {
-		baseURL, err := normalizeLatestRegistryBaseURL("PACKMON_CRAN_MIRROR_URL", raw)
-		if err != nil {
-			return err
-		}
-		settings.LatestRegistry.CRANMirrorURL = baseURL
-		settings.LatestRegistry.CRANMirrorURLConfigured = true
-	}
-	if raw := strings.TrimSpace(strings.TrimRight(os.Getenv("PACKMON_PUB_HOSTED_URL"), "/")); raw != "" {
-		baseURL, err := normalizeLatestRegistryBaseURL("PACKMON_PUB_HOSTED_URL", raw)
-		if err != nil {
-			return err
-		}
-		settings.LatestRegistry.PubHostedURL = baseURL
-		settings.LatestRegistry.PubHostedURLConfigured = true
-	}
-	if raw := strings.TrimSpace(strings.TrimRight(os.Getenv("PACKMON_HEX_API_BASE_URL"), "/")); raw != "" {
-		baseURL, err := normalizeLatestRegistryBaseURL("PACKMON_HEX_API_BASE_URL", raw)
-		if err != nil {
-			return err
-		}
-		settings.LatestRegistry.HexAPIBaseURL = baseURL
-		settings.LatestRegistry.HexAPIBaseURLConfigured = true
-	}
-	if raw := strings.TrimSpace(strings.TrimRight(os.Getenv("PACKMON_NUGET_V3_BASE_URL"), "/")); raw != "" {
-		baseURL, err := normalizeLatestRegistryBaseURL("PACKMON_NUGET_V3_BASE_URL", raw)
-		if err != nil {
-			return err
-		}
-		settings.LatestRegistry.NuGetV3BaseURL = baseURL
-		settings.LatestRegistry.NuGetV3BaseURLConfigured = true
+	if err := applyLatestRegistryURLEnv([]registryURLEnvSetting{
+		{"PACKMON_CRAN_MIRROR_URL", &registry.CRANMirrorURL, &registry.CRANMirrorURLConfigured, normalizeLatestRegistryBaseURL},
+		{"PACKMON_PUB_HOSTED_URL", &registry.PubHostedURL, &registry.PubHostedURLConfigured, normalizeLatestRegistryBaseURL},
+		{"PACKMON_HEX_API_BASE_URL", &registry.HexAPIBaseURL, &registry.HexAPIBaseURLConfigured, normalizeLatestRegistryBaseURL},
+		{"PACKMON_NUGET_V3_BASE_URL", &registry.NuGetV3BaseURL, &registry.NuGetV3BaseURLConfigured, normalizeLatestRegistryBaseURL},
+	}); err != nil {
+		return err
 	}
 	if raw := strings.TrimSpace(os.Getenv("PACKMON_CHOCOLATEY_FEED_URLS")); raw != "" {
 		feeds, err := normalizeFeedURLList("PACKMON_CHOCOLATEY_FEED_URLS", splitCSV(raw))
@@ -548,8 +461,8 @@ func applyLatestRegistryEnvSettings(settings *scanSettings) error {
 			return err
 		}
 		if len(feeds) > 0 {
-			settings.LatestRegistry.ChocolateyFeedURLs = feeds
-			settings.LatestRegistry.ChocolateyFeedURLsConfigured = true
+			registry.ChocolateyFeedURLs = feeds
+			registry.ChocolateyFeedURLsConfigured = true
 		}
 	}
 	return nil
@@ -592,16 +505,23 @@ func normalizeSwiftPMGitAllowedHost(name, raw string) (string, error) {
 		return "", fmt.Errorf("%s entries must be non-local hostnames", name)
 	}
 	for _, label := range strings.Split(host, ".") {
-		if label == "" || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+		if !validRegistryDNSLabel(label) {
 			return "", fmt.Errorf("%s entries must be DNS hostnames", name)
-		}
-		for _, r := range label {
-			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
-				return "", fmt.Errorf("%s entries must be DNS hostnames", name)
-			}
 		}
 	}
 	return host, nil
+}
+
+func validRegistryDNSLabel(label string) bool {
+	if label == "" || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+		return false
+	}
+	for _, r := range label {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 func parseDockerRegistryMirrorEnv(raw string) (map[string]string, error) {

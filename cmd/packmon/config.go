@@ -585,38 +585,46 @@ func redactRegistryEnvValue(key, value string) string {
 		return "off"
 	}
 	if upper == "PACKMON_DOCKER_REGISTRY_MIRRORS" {
-		parts := splitCSV(value)
-		if len(parts) == 0 {
-			return redactedURLPlaceholder
-		}
-		for index, part := range parts {
-			name, mirror, found := strings.Cut(part, "=")
-			if !found || strings.TrimSpace(name) == "" {
-				return redactedURLPlaceholder
-			}
-			redactedMirror := redactRegistryURL(mirror)
-			if redactedMirror == redactedURLPlaceholder {
-				return redactedURLPlaceholder
-			}
-			parts[index] = strings.TrimSpace(name) + "=" + redactedMirror
-		}
-		return strings.Join(parts, ",")
+		return redactDockerRegistryMirrors(value)
 	}
 	if upper == "PACKMON_CHOCOLATEY_FEED_URLS" {
-		parts := splitCSV(value)
-		if len(parts) == 0 {
-			return redactedURLPlaceholder
-		}
-		for index, part := range parts {
-			redactedURL := redactRegistryURL(part)
-			if redactedURL == redactedURLPlaceholder {
-				return redactedURLPlaceholder
-			}
-			parts[index] = redactedURL
-		}
-		return strings.Join(parts, ",")
+		return redactRegistryURLList(value)
 	}
 	return redactRegistryURL(value)
+}
+
+func redactDockerRegistryMirrors(value string) string {
+	parts := splitCSV(value)
+	if len(parts) == 0 {
+		return redactedURLPlaceholder
+	}
+	for index, part := range parts {
+		name, mirror, found := strings.Cut(part, "=")
+		if !found || strings.TrimSpace(name) == "" {
+			return redactedURLPlaceholder
+		}
+		redactedMirror := redactRegistryURL(mirror)
+		if redactedMirror == redactedURLPlaceholder {
+			return redactedURLPlaceholder
+		}
+		parts[index] = strings.TrimSpace(name) + "=" + redactedMirror
+	}
+	return strings.Join(parts, ",")
+}
+
+func redactRegistryURLList(value string) string {
+	parts := splitCSV(value)
+	if len(parts) == 0 {
+		return redactedURLPlaceholder
+	}
+	for index, part := range parts {
+		redactedURL := redactRegistryURL(part)
+		if redactedURL == redactedURLPlaceholder {
+			return redactedURLPlaceholder
+		}
+		parts[index] = redactedURL
+	}
+	return strings.Join(parts, ",")
 }
 
 func redactRegistryURL(raw string) string {
