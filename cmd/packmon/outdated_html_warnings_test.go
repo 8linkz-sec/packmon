@@ -20,62 +20,71 @@ import (
 func TestRunOutdatedHTMLCarriesParseErrorWarningWithFileNamesOnly(t *testing.T) {
 	for _, quiet := range []bool{false, true} {
 		t.Run(fmt.Sprintf("quiet=%v", quiet), func(t *testing.T) {
-			dir := writeOutdatedPartialParseFixture(t)
-			htmlPath := filepath.Join(t.TempDir(), "outdated.html")
-			resolver := packageUpdateResolver{
-				fetchLatest: func(context.Context, domain.Ecosystem, string) string { return "2.0.0" },
-			}
-
-			var err error
-			captureStdout(t, func() {
-				_ = captureScanStderr(t, func() {
-					err = runOutdatedWithOptions([]string{dir}, outdatedOptions{
-						Context:    context.Background(),
-						Ecosystems: "npm",
-						MaxDepth:   3,
-						IncludeDev: true,
-						OutputHTML: htmlPath,
-						Quiet:      quiet,
-						resolver:   resolver,
-						Timeout:    5,
-					})
-				})
-			})
-			if code := exitCodeForError(err); code != ExitParser {
-				t.Fatalf("runOutdatedWithOptions error = %v (exit %d), want parser exit %d", err, code, ExitParser)
-			}
-			data, readErr := os.ReadFile(htmlPath) // #nosec G304 -- test reads a generated temp-file path.
-			if readErr != nil {
-				t.Fatalf("read HTML: %v", readErr)
-			}
-			out := string(data)
-
-			const block = `<div class="warning"><bdi dir="auto">Inventory incomplete: 1 file could not be parsed: package-lock.json</bdi></div>`
-			if !strings.Contains(out, block) {
-				t.Fatalf("outdated HTML missing parse-error warning block %q:\n%s", block, out)
-			}
-			// The block sits at the top, after the summary badges and before
-			// the outdated package listing.
-			summary := strings.Index(out, `<div class="summary">`)
-			warning := strings.Index(out, block)
-			legend := strings.Index(out, `<div id="outdated-provenance-legend"`)
-			if summary < 0 || legend < 0 || summary >= warning || warning >= legend {
-				t.Fatalf("warning block position summary=%d warning=%d legend=%d, want summary < warning < legend", summary, warning, legend)
-			}
-			if !strings.Contains(out, cliHTMLReportWarningCSS) {
-				t.Fatalf("outdated HTML missing the shared .warning style:\n%s", out)
-			}
-			for _, leak := range []string{
-				dir,
-				filepath.ToSlash(dir),
-				"broken/package-lock.json",
-				`broken\package-lock.json`,
-			} {
-				if strings.Contains(out, leak) {
-					t.Fatalf("outdated HTML leaks path %q:\n%s", leak, out)
-				}
-			}
+			assertOutdatedHTMLParseWarning(t, quiet)
 		})
+	}
+}
+
+func assertOutdatedHTMLParseWarning(t *testing.T, quiet bool) {
+	t.Helper()
+	dir := writeOutdatedPartialParseFixture(t)
+	htmlPath := filepath.Join(t.TempDir(), "outdated.html")
+	resolver := packageUpdateResolver{
+		fetchLatest: func(context.Context, domain.Ecosystem, string) string { return "2.0.0" },
+	}
+
+	var err error
+	captureStdout(t, func() {
+		_ = captureScanStderr(t, func() {
+			err = runOutdatedWithOptions([]string{dir}, outdatedOptions{
+				Context:    context.Background(),
+				Ecosystems: "npm",
+				MaxDepth:   3,
+				IncludeDev: true,
+				OutputHTML: htmlPath,
+				Quiet:      quiet,
+				resolver:   resolver,
+				Timeout:    5,
+			})
+		})
+	})
+	if code := exitCodeForError(err); code != ExitParser {
+		t.Fatalf("runOutdatedWithOptions error = %v (exit %d), want parser exit %d", err, code, ExitParser)
+	}
+	data, readErr := os.ReadFile(htmlPath) // #nosec G304 -- test reads a generated temp-file path.
+	if readErr != nil {
+		t.Fatalf("read HTML: %v", readErr)
+	}
+	out := string(data)
+	assertOutdatedHTMLWarningContent(t, out, dir)
+}
+
+func assertOutdatedHTMLWarningContent(t *testing.T, out, dir string) {
+	t.Helper()
+	const block = `<div class="warning"><bdi dir="auto">Inventory incomplete: 1 file could not be parsed: package-lock.json</bdi></div>`
+	if !strings.Contains(out, block) {
+		t.Fatalf("outdated HTML missing parse-error warning block %q:\n%s", block, out)
+	}
+	// The block sits at the top, after the summary badges and before
+	// the outdated package listing.
+	summary := strings.Index(out, `<div class="summary">`)
+	warning := strings.Index(out, block)
+	legend := strings.Index(out, `<div id="outdated-provenance-legend"`)
+	if summary < 0 || legend < 0 || summary >= warning || warning >= legend {
+		t.Fatalf("warning block position summary=%d warning=%d legend=%d, want summary < warning < legend", summary, warning, legend)
+	}
+	if !strings.Contains(out, cliHTMLReportWarningCSS) {
+		t.Fatalf("outdated HTML missing the shared .warning style:\n%s", out)
+	}
+	for _, leak := range []string{
+		dir,
+		filepath.ToSlash(dir),
+		"broken/package-lock.json",
+		`broken\package-lock.json`,
+	} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("outdated HTML leaks path %q:\n%s", leak, out)
+		}
 	}
 }
 

@@ -256,7 +256,13 @@ func TestInheritFallbackCoversTheCollectionFields(t *testing.T) {
 
 func TestChocolateyFeedURLsConfigDefaultsInheritanceAndValidation(t *testing.T) {
 	t.Parallel()
+	assertChocolateyFeedDefaults(t)
+	assertChocolateyFeedFallback(t)
+	assertChocolateyFeedValidation(t)
+}
 
+func assertChocolateyFeedDefaults(t *testing.T) {
+	t.Helper()
 	defaults := latestRegistryConfig{}.withDefaults()
 	if len(defaults.ChocolateyFeedURLs) != 1 || defaults.ChocolateyFeedURLs[0] != defaultChocolateyFeedURL || defaults.ChocolateyFeedURLsConfigured {
 		t.Fatalf("default chocolatey feeds = %v (configured=%v), want [%s] unconfigured", defaults.ChocolateyFeedURLs, defaults.ChocolateyFeedURLsConfigured, defaultChocolateyFeedURL)
@@ -272,7 +278,10 @@ func TestChocolateyFeedURLsConfigDefaultsInheritanceAndValidation(t *testing.T) 
 	if !latestRegistryMirrorConfigured(explicit, domain.EcosystemChocolatey) {
 		t.Fatal("latestRegistryMirrorConfigured(chocolatey) = false, want true for explicit feeds")
 	}
+}
 
+func assertChocolateyFeedFallback(t *testing.T) {
+	t.Helper()
 	fallback := latestRegistryConfig{ChocolateyFeedURLs: []string{"https://feeds.internal/api/v2"}, ChocolateyFeedURLsConfigured: true}
 	merged := latestRegistryConfig{}.inheritFallback(fallback)
 	if len(merged.ChocolateyFeedURLs) != 1 || merged.ChocolateyFeedURLs[0] != "https://feeds.internal/api/v2" || !merged.ChocolateyFeedURLsConfigured {
@@ -286,7 +295,10 @@ func TestChocolateyFeedURLsConfigDefaultsInheritanceAndValidation(t *testing.T) 
 	if len(own.ChocolateyFeedURLs) != 1 || own.ChocolateyFeedURLs[0] != "https://own.internal/api/v2" {
 		t.Fatalf("own chocolatey feeds = %v, want the explicit list kept", own.ChocolateyFeedURLs)
 	}
+}
 
+func assertChocolateyFeedValidation(t *testing.T) {
+	t.Helper()
 	cfg := cliRegistryConfig{ChocolateyFeedURLs: []string{"https://www.myget.org/F/vm-packages/api/v2", "http://127.0.0.1:8081/api/v2"}}
 	if err := normalizeCLIRegistryConfig(&cfg); err != nil {
 		t.Fatalf("normalizeCLIRegistryConfig(valid feeds) error = %v", err)

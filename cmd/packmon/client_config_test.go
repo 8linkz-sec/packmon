@@ -827,7 +827,12 @@ func TestOverlayCLISectionHelpersPreserveSparseSemantics(t *testing.T) {
 	overlayCLIRegistryConfig(&dst.Registries, src.Registries)
 	overlayCLIReposConfig(dst, src)
 	src.Repos[0].Name = "mutated"
+	assertOverlayCLISections(t, dst)
+	assertOverlayCLIRegistryAndRepos(t, dst)
+}
 
+func assertOverlayCLISections(t *testing.T, dst *cliConfig) {
+	t.Helper()
 	if dst.SendRepoMetadata == nil || !*dst.SendRepoMetadata {
 		t.Fatalf("send_repo_metadata = %+v, want true override", dst.SendRepoMetadata)
 	}
@@ -846,6 +851,10 @@ func TestOverlayCLISectionHelpersPreserveSparseSemantics(t *testing.T) {
 	if dst.DB.Path != "base-db" || dst.DB.SyncSource != "server" {
 		t.Fatalf("db = %+v, want base path and override sync source", dst.DB)
 	}
+}
+
+func assertOverlayCLIRegistryAndRepos(t *testing.T, dst *cliConfig) {
+	t.Helper()
 	if dst.Registries.NPMRegistryBaseURL != "https://npm-base.example/registry" ||
 		dst.Registries.PyPIAPIBaseURL != "https://pypi-override.example/pypi" ||
 		dst.Registries.RubyGemsAPIBaseURL != "https://rubygems-base.example/api/v1/gems" ||
@@ -911,7 +920,11 @@ func TestNormalizeTopLevelCLIConfigOnlyHandlesTopLevelScope(t *testing.T) {
 	if err := normalizeTopLevelCLIConfig(cfg, baseDir); err != nil {
 		t.Fatalf("normalizeTopLevelCLIConfig() error = %v", err)
 	}
+	assertNormalizedTopLevelCLIConfig(t, cfg, baseDir)
+}
 
+func assertNormalizedTopLevelCLIConfig(t *testing.T, cfg *cliConfig, baseDir string) {
+	t.Helper()
 	if cfg.Server != "https://packmon.example" || cfg.APIKey != "inline-key" || cfg.APIKeyEnv != "PACKMON_API_KEY" {
 		t.Fatalf("top-level connection fields were not normalized: %+v", cfg)
 	}
@@ -927,6 +940,11 @@ func TestNormalizeTopLevelCLIConfigOnlyHandlesTopLevelScope(t *testing.T) {
 	if cfg.Output.Format != "json" || cfg.Output.File != "result.json" {
 		t.Fatalf("output fields were not normalized: %+v", cfg.Output)
 	}
+	assertNormalizedTopLevelCLIConfigTail(t, cfg, baseDir)
+}
+
+func assertNormalizedTopLevelCLIConfigTail(t *testing.T, cfg *cliConfig, baseDir string) {
+	t.Helper()
 	if cfg.Log.Level != "WARN" || cfg.Log.Format != "json" {
 		t.Fatalf("log fields were not normalized: %+v", cfg.Log)
 	}
@@ -1092,7 +1110,13 @@ func TestBuildScanTargets(t *testing.T) {
 
 func TestCLIConfigHelperBranches(t *testing.T) {
 	t.Parallel()
+	assertCLIConfigOutputBranches(t)
+	assertCLIConfigLogBranches(t)
+	assertCLIConfigScalarBranches(t)
+}
 
+func assertCLIConfigOutputBranches(t *testing.T) {
+	t.Helper()
 	outputCases := []struct {
 		name string
 		cfg  cliOutputConfig
@@ -1107,7 +1131,10 @@ func TestCLIConfigHelperBranches(t *testing.T) {
 			t.Fatalf("validateOutputConfig(%s) = %v, want %q", tt.name, err, tt.want)
 		}
 	}
+}
 
+func assertCLIConfigLogBranches(t *testing.T) {
+	t.Helper()
 	logCases := []struct {
 		name string
 		cfg  cliLogConfig
@@ -1122,7 +1149,10 @@ func TestCLIConfigHelperBranches(t *testing.T) {
 			t.Fatalf("validateLogConfig(%s) = %v, want %q", tt.name, err, tt.want)
 		}
 	}
+}
 
+func assertCLIConfigScalarBranches(t *testing.T) {
+	t.Helper()
 	if got := normalizeLogLevel(" warn "); got != "WARN" {
 		t.Fatalf("normalizeLogLevel() = %q, want WARN", got)
 	}

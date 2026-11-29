@@ -10,17 +10,19 @@ import (
 	htmlnode "golang.org/x/net/html"
 )
 
+type outdatedTimestampCase struct {
+	name             string
+	scannedAt        string
+	scannedDateTime  string
+	wantMetaText     string
+	wantTime         bool
+	wantTimeDateTime string
+}
+
 func TestOutdatedHTMLRendersMissingAndUnparseableTimestampFallbacks(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name             string
-		scannedAt        string
-		scannedDateTime  string
-		wantMetaText     string
-		wantTime         bool
-		wantTimeDateTime string
-	}{
+	tests := []outdatedTimestampCase{
 		{
 			name:         "missing timestamp has no orphaned separator",
 			wantMetaText: "Packmon Outdated Report · 1 package",
@@ -41,30 +43,35 @@ func TestOutdatedHTMLRendersMissingAndUnparseableTimestampFallbacks(t *testing.T
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			doc := renderF040OutdatedDocument(t, outdatedReport{
-				ScannedAt:         tt.scannedAt,
-				ScannedAtDateTime: tt.scannedDateTime,
-				Total:             1,
-				PackageWord:       "package",
-			})
-			meta := f040SingleElementByClass(t, doc, "meta")
-			if got := f040NormalizedText(meta); got != tt.wantMetaText {
-				t.Fatalf("metadata text = %q, want %q", got, tt.wantMetaText)
-			}
-			times := f040ElementsByName(meta, "time")
-			if tt.wantTime {
-				if len(times) != 1 {
-					t.Fatalf("metadata time element count = %d, want 1", len(times))
-				}
-				if got, _ := f040NodeAttr(times[0], "datetime"); got != tt.wantTimeDateTime {
-					t.Fatalf("time datetime = %q, want %q", got, tt.wantTimeDateTime)
-				}
-				return
-			}
-			if len(times) != 0 {
-				t.Fatalf("metadata contains %d time element(s), want none", len(times))
-			}
+			assertOutdatedTimestampFallback(t, tt)
 		})
+	}
+}
+
+func assertOutdatedTimestampFallback(t *testing.T, tt outdatedTimestampCase) {
+	t.Helper()
+	doc := renderF040OutdatedDocument(t, outdatedReport{
+		ScannedAt:         tt.scannedAt,
+		ScannedAtDateTime: tt.scannedDateTime,
+		Total:             1,
+		PackageWord:       "package",
+	})
+	meta := f040SingleElementByClass(t, doc, "meta")
+	if got := f040NormalizedText(meta); got != tt.wantMetaText {
+		t.Fatalf("metadata text = %q, want %q", got, tt.wantMetaText)
+	}
+	times := f040ElementsByName(meta, "time")
+	if tt.wantTime {
+		if len(times) != 1 {
+			t.Fatalf("metadata time element count = %d, want 1", len(times))
+		}
+		if got, _ := f040NodeAttr(times[0], "datetime"); got != tt.wantTimeDateTime {
+			t.Fatalf("time datetime = %q, want %q", got, tt.wantTimeDateTime)
+		}
+		return
+	}
+	if len(times) != 0 {
+		t.Fatalf("metadata contains %d time element(s), want none", len(times))
 	}
 }
 
@@ -79,7 +86,13 @@ func TestOutdatedHTMLRendersAllCurrentEmptyStateWithoutOutdatedViews(t *testing.
 		SBOMFiles:   1,
 		PackageWord: "packages",
 	})
+	assertOutdatedCurrentSummaryBadges(t, doc)
+	assertOutdatedCurrentEmptyState(t, doc)
+	assertOutdatedCurrentAbsentViews(t, doc)
+}
 
+func assertOutdatedCurrentSummaryBadges(t *testing.T, doc *htmlnode.Node) {
+	t.Helper()
 	badges := f040ElementsByClass(doc, "badge")
 	if len(badges) != 3 {
 		t.Fatalf("summary badge count = %d, want 3", len(badges))
@@ -90,6 +103,10 @@ func TestOutdatedHTMLRendersAllCurrentEmptyStateWithoutOutdatedViews(t *testing.
 			t.Errorf("badge %d text = %q, want %q", i, got, want)
 		}
 	}
+}
+
+func assertOutdatedCurrentEmptyState(t *testing.T, doc *htmlnode.Node) {
+	t.Helper()
 	empty := f040SingleElementByClass(t, doc, "empty")
 	if empty.Type != htmlnode.ElementNode || empty.Data != "div" {
 		t.Errorf("empty-state node = type %v <%s>, want a div element", empty.Type, empty.Data)
@@ -105,6 +122,10 @@ func TestOutdatedHTMLRendersAllCurrentEmptyStateWithoutOutdatedViews(t *testing.
 	if f040HasClass(empty, "empty-unknown") {
 		t.Error("all-current empty state unexpectedly has empty-unknown class")
 	}
+}
+
+func assertOutdatedCurrentAbsentViews(t *testing.T, doc *htmlnode.Node) {
+	t.Helper()
 	for _, forbiddenClass := range []string{"provenance-legend", "mobile-list", "mobile-card", "table-scroll"} {
 		if got := len(f040ElementsByClass(doc, forbiddenClass)); got != 0 {
 			t.Errorf("all-current report renders %d .%s element(s)", got, forbiddenClass)

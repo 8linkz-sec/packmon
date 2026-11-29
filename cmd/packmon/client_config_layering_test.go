@@ -378,46 +378,51 @@ func TestLoadCLIConfigProjectRepoCannotReEnableATrustedRepoMetadataOptOut(t *tes
 	}
 	for name, metadataLine := range cases {
 		t.Run(name, func(t *testing.T) {
-			isolateCLIConfigDiscovery(t)
-			t.Setenv("PACKMON_NO_REPO_METADATA", "")
-			privatePath, _ := trustedRepoLayeringFixture(t)
-			writeProjectConfig(t, `
+			assertProjectRepoTrustedMetadataOptOut(t, metadataLine)
+		})
+	}
+}
+
+func assertProjectRepoTrustedMetadataOptOut(t *testing.T, metadataLine string) {
+	t.Helper()
+	isolateCLIConfigDiscovery(t)
+	t.Setenv("PACKMON_NO_REPO_METADATA", "")
+	privatePath, _ := trustedRepoLayeringFixture(t)
+	writeProjectConfig(t, `
 repos:
   - name: private
     path: `+yamlQuote(privatePath)+`
     fail_on: LOW
 `+metadataLine)
 
-			cfg, _, err := loadCLIConfigWithOptions("", cliConfigLoadOptions{})
-			if err != nil {
-				t.Fatalf("loadCLIConfigWithOptions: %v", err)
-			}
-			repo := cfg.findRepo("private")
-			if repo == nil {
-				t.Fatalf("repos = %+v, want the trusted repo kept", cfg.Repos)
-			}
-			if repo.SendRepoMetadata == nil || *repo.SendRepoMetadata {
-				t.Fatalf("SendRepoMetadata = %v, want the trusted opt-out preserved", repo.SendRepoMetadata)
-			}
-			if repo.Server != "https://packmon.internal" || repo.Webhook.URL != "https://hooks.internal/packmon" {
-				t.Fatalf("trusted per-repo routing lost: %+v", repo)
-			}
-			if repo.FailOn != "LOW" {
-				t.Fatalf("FailOn = %q, want the project policy override applied", repo.FailOn)
-			}
+	cfg, _, err := loadCLIConfigWithOptions("", cliConfigLoadOptions{})
+	if err != nil {
+		t.Fatalf("loadCLIConfigWithOptions: %v", err)
+	}
+	repo := cfg.findRepo("private")
+	if repo == nil {
+		t.Fatalf("repos = %+v, want the trusted repo kept", cfg.Repos)
+	}
+	if repo.SendRepoMetadata == nil || *repo.SendRepoMetadata {
+		t.Fatalf("SendRepoMetadata = %v, want the trusted opt-out preserved", repo.SendRepoMetadata)
+	}
+	if repo.Server != "https://packmon.internal" || repo.Webhook.URL != "https://hooks.internal/packmon" {
+		t.Fatalf("trusted per-repo routing lost: %+v", repo)
+	}
+	if repo.FailOn != "LOW" {
+		t.Fatalf("FailOn = %q, want the project policy override applied", repo.FailOn)
+	}
 
-			targets, err := buildScanTargets(cfg, nil, scanFlagValues{Repo: "private"})
-			if err != nil {
-				t.Fatalf("buildScanTargets: %v", err)
-			}
-			settings, err := resolveScanSettings(newScanCmd(), cfg, targets[0], scanFlagValues{})
-			if err != nil {
-				t.Fatalf("resolveScanSettings: %v", err)
-			}
-			if !settings.OmitRepoMetadata {
-				t.Fatal("OmitRepoMetadata = false, want the trusted opt-out to reach the scan")
-			}
-		})
+	targets, err := buildScanTargets(cfg, nil, scanFlagValues{Repo: "private"})
+	if err != nil {
+		t.Fatalf("buildScanTargets: %v", err)
+	}
+	settings, err := resolveScanSettings(newScanCmd(), cfg, targets[0], scanFlagValues{})
+	if err != nil {
+		t.Fatalf("resolveScanSettings: %v", err)
+	}
+	if !settings.OmitRepoMetadata {
+		t.Fatal("OmitRepoMetadata = false, want the trusted opt-out to reach the scan")
 	}
 }
 

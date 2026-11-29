@@ -233,74 +233,82 @@ func TestCachedPackageUpdateLookupWaitersHonorCancellation(t *testing.T) {
 }
 
 func TestCachedPackageUpdateLookupBoundsDuplicateWorkerPoolJobs(t *testing.T) {
-	t.Run("duplicate keys", func(t *testing.T) {
-		items := make([]string, maxConcurrentRegistryRequests*3)
-		for i := range items {
-			items[i] = "shared"
-		}
-		var calls atomic.Int32
-		resolverStarted := make(chan struct{}, 1)
-		release := make(chan struct{})
-		var releaseOnce sync.Once
-		t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-		lookup := newCachedPackageUpdateLookupWithResolver(packageUpdateResolver{
-			fetchLatest: func(context.Context, domain.Ecosystem, string) string {
-				calls.Add(1)
-				resolverStarted <- struct{}{}
-				<-release
-				return "2.0.0"
-			},
-		})
+	t.Run("duplicate keys", assertDuplicateLookupWorkerPoolJobs)
+	t.Run("empty input", assertEmptyLookupWorkerPoolJobs)
+}
 
-		var workerStarts atomic.Int32
-		workerPoolSaturated := make(chan struct{})
-		var workerPoolOnce sync.Once
-		done := make(chan []packageLatestStatus, 1)
-		go func() {
-			done <- resolveLatestWithWorkerPool(context.Background(), items, func(ctx context.Context, name string) packageLatestStatus {
-				if workerStarts.Add(1) == maxConcurrentRegistryRequests {
-					workerPoolOnce.Do(func() { close(workerPoolSaturated) })
-				}
-				return packageLatestStatus{Latest: lookup.fetchLatest(ctx, domain.EcosystemNPM, name), Update: "yes"}
-			})
-		}()
-
-		f050AwaitSignal(t, resolverStarted, "the one resolver call")
-		f050AwaitSignal(t, workerPoolSaturated, "the bounded worker pool to start")
-		releaseOnce.Do(func() { close(release) })
-
-		var results []packageLatestStatus
-		select {
-		case results = <-done:
-		case <-time.After(f050TestTimeout):
-			t.Fatal("duplicate-key worker pool did not finish")
-		}
-		if len(results) != len(items) {
-			t.Fatalf("results = %d, want %d", len(results), len(items))
-		}
-		for i, got := range results {
-			if got != (packageLatestStatus{Latest: "2.0.0", Update: "yes"}) {
-				t.Fatalf("result[%d] = %+v, want the shared resolved status", i, got)
-			}
-		}
-		if got := calls.Load(); got != 1 {
-			t.Fatalf("resolver calls = %d, want 1 for duplicate keys", got)
-		}
-	})
-
-	t.Run("empty input", func(t *testing.T) {
-		var calls atomic.Int32
-		results := resolveLatestWithWorkerPool(context.Background(), []string(nil), func(context.Context, string) packageLatestStatus {
+func assertDuplicateLookupWorkerPoolJobs(t *testing.T) {
+	items := make([]string, maxConcurrentRegistryRequests*3)
+	for i := range items {
+		items[i] = "shared"
+	}
+	var calls atomic.Int32
+	resolverStarted := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	lookup := newCachedPackageUpdateLookupWithResolver(packageUpdateResolver{
+		fetchLatest: func(context.Context, domain.Ecosystem, string) string {
 			calls.Add(1)
-			return packageLatestStatus{}
-		})
-		if len(results) != 0 {
-			t.Fatalf("empty results = %+v, want no results", results)
-		}
-		if got := calls.Load(); got != 0 {
-			t.Fatalf("empty input resolver calls = %d, want 0", got)
-		}
+			resolverStarted <- struct{}{}
+			<-release
+			return "2.0.0"
+		},
 	})
+
+	var workerStarts atomic.Int32
+	workerPoolSaturated := make(chan struct{})
+	var workerPoolOnce sync.Once
+	done := make(chan []packageLatestStatus, 1)
+	go func() {
+		done <- resolveLatestWithWorkerPool(context.Background(), items, func(ctx context.Context, name string) packageLatestStatus {
+			if workerStarts.Add(1) == maxConcurrentRegistryRequests {
+				workerPoolOnce.Do(func() { close(workerPoolSaturated) })
+			}
+			return packageLatestStatus{Latest: lookup.fetchLatest(ctx, domain.EcosystemNPM, name), Update: "yes"}
+		})
+	}()
+
+	f050AwaitSignal(t, resolverStarted, "the one resolver call")
+	f050AwaitSignal(t, workerPoolSaturated, "the bounded worker pool to start")
+	releaseOnce.Do(func() { close(release) })
+
+	var results []packageLatestStatus
+	select {
+	case results = <-done:
+	case <-time.After(f050TestTimeout):
+		t.Fatal("duplicate-key worker pool did not finish")
+	}
+	if len(results) != len(items) {
+		t.Fatalf("results = %d, want %d", len(results), len(items))
+	}
+	assertDuplicateLookupResults(t, results)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("resolver calls = %d, want 1 for duplicate keys", got)
+	}
+}
+
+func assertDuplicateLookupResults(t *testing.T, results []packageLatestStatus) {
+	t.Helper()
+	for i, got := range results {
+		if got != (packageLatestStatus{Latest: "2.0.0", Update: "yes"}) {
+			t.Fatalf("result[%d] = %+v, want the shared resolved status", i, got)
+		}
+	}
+}
+
+func assertEmptyLookupWorkerPoolJobs(t *testing.T) {
+	var calls atomic.Int32
+	results := resolveLatestWithWorkerPool(context.Background(), []string(nil), func(context.Context, string) packageLatestStatus {
+		calls.Add(1)
+		return packageLatestStatus{}
+	})
+	if len(results) != 0 {
+		t.Fatalf("empty results = %+v, want no results", results)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("empty input resolver calls = %d, want 0", got)
+	}
 }
 
 func TestResolveNPMWantedVersionFallbackContracts(t *testing.T) {

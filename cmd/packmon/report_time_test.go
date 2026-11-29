@@ -22,27 +22,38 @@ func TestGeneratedHTMLReportLocaleScriptUsesValidDateTimeFormatOptions(t *testin
 		t.Fatalf("found %d parsable Intl.DateTimeFormat option objects, want every call parsed", len(calls))
 	}
 	for _, call := range calls {
-		options := map[string]bool{}
-		for _, entry := range strings.Split(call[1], ",") {
-			key, _, ok := strings.Cut(entry, ":")
-			if !ok {
-				t.Fatalf("unparsable DateTimeFormat option %q in {%s}", entry, call[1])
-			}
-			options[strings.TrimSpace(key)] = true
+		options := parseDateTimeFormatOptions(t, call[1])
+		assertDateTimeFormatOptions(t, call[1], options)
+	}
+}
+
+func parseDateTimeFormatOptions(t *testing.T, raw string) map[string]bool {
+	t.Helper()
+	options := map[string]bool{}
+	for _, entry := range strings.Split(raw, ",") {
+		key, _, ok := strings.Cut(entry, ":")
+		if !ok {
+			t.Fatalf("unparsable DateTimeFormat option %q in {%s}", entry, raw)
 		}
-		if options["dateStyle"] || options["timeStyle"] {
-			for key := range options {
-				if key != "dateStyle" && key != "timeStyle" {
-					t.Fatalf("DateTimeFormat options {%s} combine dateStyle/timeStyle with %q; conforming engines throw", call[1], key)
-				}
+		options[strings.TrimSpace(key)] = true
+	}
+	return options
+}
+
+func assertDateTimeFormatOptions(t *testing.T, raw string, options map[string]bool) {
+	t.Helper()
+	if options["dateStyle"] || options["timeStyle"] {
+		for key := range options {
+			if key != "dateStyle" && key != "timeStyle" {
+				t.Fatalf("DateTimeFormat options {%s} combine dateStyle/timeStyle with %q; conforming engines throw", raw, key)
 			}
 		}
-		// The localized text must keep what the UTC fallback shows: date,
-		// time to the minute, and the time zone.
-		for _, want := range []string{"year", "month", "day", "hour", "minute", "timeZoneName"} {
-			if !options[want] {
-				t.Fatalf("DateTimeFormat options {%s} miss %q", call[1], want)
-			}
+	}
+	// The localized text must keep what the UTC fallback shows: date,
+	// time to the minute, and the time zone.
+	for _, want := range []string{"year", "month", "day", "hour", "minute", "timeZoneName"} {
+		if !options[want] {
+			t.Fatalf("DateTimeFormat options {%s} miss %q", raw, want)
 		}
 	}
 }

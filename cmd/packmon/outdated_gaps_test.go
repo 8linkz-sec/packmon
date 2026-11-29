@@ -120,30 +120,10 @@ func TestResolveOutdatedStatusesReportsBreakerWarningsUnlessQuietOrCanceled(t *t
 		"2 lookups were skipped after 20 consecutive registry request failures; latest-version lookups were aborted. Check network connectivity and proxy settings, then rerun the scan.",
 	}
 
-	newOptions := func(ctx context.Context, quiet bool) outdatedOptions {
-		var mutate sync.Once
-		return outdatedOptions{
-			Context: ctx,
-			Quiet:   quiet,
-			resolver: packageUpdateResolver{fetchLatest: func(ctx context.Context, _ domain.Ecosystem, _ string) string {
-				mutate.Do(func() {
-					phase := registryLookupPhaseFrom(ctx)
-					for range registryBreakerThreshold {
-						phase.recordRefusal()
-					}
-					for range 2 {
-						phase.recordSkipped()
-					}
-				})
-				return ""
-			}},
-		}
-	}
-
 	t.Run("normal", func(t *testing.T) {
 		var warnings []string
 		stderr := captureScanStderr(t, func() {
-			_, warnings = resolveOutdatedStatuses(packages, newOptions(context.Background(), false))
+			_, warnings = resolveOutdatedStatuses(packages, newOutdatedBreakerOptions(context.Background(), false))
 		})
 		if stderr != wantStderr {
 			t.Fatalf("normal lookup stderr = %q, want %q", stderr, wantStderr)
@@ -156,7 +136,7 @@ func TestResolveOutdatedStatusesReportsBreakerWarningsUnlessQuietOrCanceled(t *t
 	t.Run("quiet", func(t *testing.T) {
 		var warnings []string
 		stderr := captureScanStderr(t, func() {
-			_, warnings = resolveOutdatedStatuses(packages, newOptions(context.Background(), true))
+			_, warnings = resolveOutdatedStatuses(packages, newOutdatedBreakerOptions(context.Background(), true))
 		})
 		if stderr != "" {
 			t.Fatalf("quiet lookup stderr = %q, want empty", stderr)
@@ -171,7 +151,7 @@ func TestResolveOutdatedStatusesReportsBreakerWarningsUnlessQuietOrCanceled(t *t
 		cancel()
 		var warnings []string
 		stderr := captureScanStderr(t, func() {
-			_, warnings = resolveOutdatedStatuses(packages, newOptions(ctx, true))
+			_, warnings = resolveOutdatedStatuses(packages, newOutdatedBreakerOptions(ctx, true))
 		})
 		if stderr != "" {
 			t.Fatalf("canceled lookup stderr = %q, want empty", stderr)
@@ -180,6 +160,26 @@ func TestResolveOutdatedStatusesReportsBreakerWarningsUnlessQuietOrCanceled(t *t
 			t.Fatalf("canceled lookup warnings = %#v, want nil", warnings)
 		}
 	})
+}
+
+func newOutdatedBreakerOptions(ctx context.Context, quiet bool) outdatedOptions {
+	var mutate sync.Once
+	return outdatedOptions{
+		Context: ctx,
+		Quiet:   quiet,
+		resolver: packageUpdateResolver{fetchLatest: func(ctx context.Context, _ domain.Ecosystem, _ string) string {
+			mutate.Do(func() {
+				phase := registryLookupPhaseFrom(ctx)
+				for range registryBreakerThreshold {
+					phase.recordRefusal()
+				}
+				for range 2 {
+					phase.recordSkipped()
+				}
+			})
+			return ""
+		}},
+	}
 }
 
 func TestApplyOutdatedStatusesSortsByEcosystemThenName(t *testing.T) {

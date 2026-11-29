@@ -51,20 +51,7 @@ func TestRunSingleScanHistoryFailureStillWritesArtifactsAndWebhook(t *testing.T)
 	handlerErrors := make(chan string, 1)
 	webhooks := make(chan domain.WebhookEnvelope, 1)
 	webhookServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		for format, path := range paths {
-			data, err := os.ReadFile(path) // #nosec G304 -- test reads its own generated artifacts.
-			if err != nil || len(data) == 0 {
-				reportHandlerError(w, handlerErrors, http.StatusInternalServerError, "%s artifact was not ready before webhook delivery: %v", format, err)
-				return
-			}
-		}
-		var envelope domain.WebhookEnvelope
-		if err := json.NewDecoder(r.Body).Decode(&envelope); err != nil {
-			reportHandlerError(w, handlerErrors, http.StatusBadRequest, "decode webhook: %v", err)
-			return
-		}
-		webhooks <- envelope
-		w.WriteHeader(http.StatusAccepted)
+		handleHistoryFailureWebhook(w, r, paths, handlerErrors, webhooks)
 	}))
 	defer webhookServer.Close()
 
@@ -90,7 +77,28 @@ func TestRunSingleScanHistoryFailureStillWritesArtifactsAndWebhook(t *testing.T)
 		t.Fatalf("runSingleScan() exit = %d, want %d", exitCode, ExitOperational)
 	}
 	assertNoHandlerError(t, handlerErrors)
+	assertHistoryFailureWebhookAndArtifacts(t, webhooks, paths)
+}
 
+func handleHistoryFailureWebhook(w http.ResponseWriter, r *http.Request, paths map[string]string, handlerErrors chan<- string, webhooks chan<- domain.WebhookEnvelope) {
+	for format, path := range paths {
+		data, err := os.ReadFile(path) // #nosec G304 -- test reads its own generated artifacts.
+		if err != nil || len(data) == 0 {
+			reportHandlerError(w, handlerErrors, http.StatusInternalServerError, "%s artifact was not ready before webhook delivery: %v", format, err)
+			return
+		}
+	}
+	var envelope domain.WebhookEnvelope
+	if err := json.NewDecoder(r.Body).Decode(&envelope); err != nil {
+		reportHandlerError(w, handlerErrors, http.StatusBadRequest, "decode webhook: %v", err)
+		return
+	}
+	webhooks <- envelope
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func assertHistoryFailureWebhookAndArtifacts(t *testing.T, webhooks <-chan domain.WebhookEnvelope, paths map[string]string) {
+	t.Helper()
 	var webhook domain.WebhookEnvelope
 	select {
 	case webhook = <-webhooks:

@@ -225,92 +225,96 @@ func TestListAllHTMLTemplateUsesMessageDataForStaticReportLabels(t *testing.T) {
 }
 
 func TestListAllHTMLSummaryLinksResolveToUniqueSectionTargets(t *testing.T) {
-	t.Run("populated report", func(t *testing.T) {
-		htmlPath := filepath.Join(t.TempDir(), "list-all.html")
-		report := listAllPackageReport{
-			Rows: []listAllRow{
-				{Name: "outdated", Installed: "1.0.0", Latest: "2.0.0", Update: "yes", Ecosystem: "npm", Source: "lockfile", Scope: "runtime", Relation: "direct", Vuln: "-"},
-				{Name: "unknown", Installed: "1.0.0", Latest: "unknown", Update: "unknown", Ecosystem: "npm", Source: "lockfile", Scope: "dev", Relation: "direct", Vuln: "-"},
-				{Name: "vulnerable", Installed: "1.0.0", Latest: "1.0.0", Update: "-", Ecosystem: "npm", Source: "lockfile", Scope: "runtime", Relation: "direct", Vuln: "yes"},
-			},
-			Sources: []listAllSourceRow{{Kind: "lockfile", Path: "package-lock.json"}},
-		}
-		result := &domain.ScanResult{Mode: "remote", Findings: []domain.Finding{{
-			Name: "vulnerable", Version: "1.0.0", Ecosystem: domain.EcosystemNPM,
-			Type: domain.FindingTypeVulnerability, Severity: domain.SeverityHigh,
-			AdvisoryID: "GHSA-test", Title: "Example vulnerability", Source: "osv",
-		}}}
-		if err := writeListAllHTML(htmlPath, "test", result, report); err != nil {
-			t.Fatalf("writeListAllHTML: %v", err)
-		}
-		data, err := os.ReadFile(htmlPath) // #nosec G304 -- test reads generated report.
-		if err != nil {
-			t.Fatalf("read HTML: %v", err)
-		}
-		out := string(data)
-		for _, want := range []string{
-			`<a class="badge summary-link" href="#all-packages">3 packages</a>`,
-			`<a class="badge warn summary-link" href="#available-updates">1 with update</a>`,
-			`<a class="badge bad summary-link" href="#security-findings">1 vulnerability</a>`,
-			`<a class="badge summary-link" href="#all-packages">1 unknown</a>`,
-			`<a class="badge summary-link" href="#all-packages">runtime 2</a>`,
-			`<a class="badge summary-link" href="#all-packages">dev 1</a>`,
-		} {
-			if !strings.Contains(out, want) {
-				t.Fatalf("summary navigation missing %q:\n%s", want, out)
-			}
-		}
-		for _, id := range []string{
-			"packages-needing-attention", "security-findings", "available-updates",
-			"all-packages", "checked-inventory-sources",
-		} {
-			marker := `id="` + id + `"`
-			if got := strings.Count(out, marker); got != 1 {
-				t.Fatalf("section target %s occurs %d times, want once:\n%s", marker, got, out)
-			}
-		}
-	})
+	t.Run("populated report", assertPopulatedListAllSummaryLinks)
+	t.Run("missing optional update section", assertListAllSummaryWithoutUpdateSection)
+	t.Run("empty inventory fallback", assertEmptyListAllSummaryLink)
+}
 
-	t.Run("missing optional update section", func(t *testing.T) {
-		htmlPath := filepath.Join(t.TempDir(), "list-all.html")
-		report := listAllPackageReport{Rows: []listAllRow{{
-			Name: "current", Installed: "1.0.0", Latest: "1.0.0", Update: "-",
-			Ecosystem: "npm", Source: "lockfile", Scope: "runtime", Relation: "direct", Vuln: "-",
-		}}}
-		if err := writeListAllHTML(htmlPath, "test", &domain.ScanResult{Mode: "remote"}, report); err != nil {
-			t.Fatalf("writeListAllHTML: %v", err)
+func assertPopulatedListAllSummaryLinks(t *testing.T) {
+	htmlPath := filepath.Join(t.TempDir(), "list-all.html")
+	report := listAllPackageReport{
+		Rows: []listAllRow{
+			{Name: "outdated", Installed: "1.0.0", Latest: "2.0.0", Update: "yes", Ecosystem: "npm", Source: "lockfile", Scope: "runtime", Relation: "direct", Vuln: "-"},
+			{Name: "unknown", Installed: "1.0.0", Latest: "unknown", Update: "unknown", Ecosystem: "npm", Source: "lockfile", Scope: "dev", Relation: "direct", Vuln: "-"},
+			{Name: "vulnerable", Installed: "1.0.0", Latest: "1.0.0", Update: "-", Ecosystem: "npm", Source: "lockfile", Scope: "runtime", Relation: "direct", Vuln: "yes"},
+		},
+		Sources: []listAllSourceRow{{Kind: "lockfile", Path: "package-lock.json"}},
+	}
+	result := &domain.ScanResult{Mode: "remote", Findings: []domain.Finding{{
+		Name: "vulnerable", Version: "1.0.0", Ecosystem: domain.EcosystemNPM,
+		Type: domain.FindingTypeVulnerability, Severity: domain.SeverityHigh,
+		AdvisoryID: "GHSA-test", Title: "Example vulnerability", Source: "osv",
+	}}}
+	if err := writeListAllHTML(htmlPath, "test", result, report); err != nil {
+		t.Fatalf("writeListAllHTML: %v", err)
+	}
+	data, err := os.ReadFile(htmlPath) // #nosec G304 -- test reads generated report.
+	if err != nil {
+		t.Fatalf("read HTML: %v", err)
+	}
+	out := string(data)
+	for _, want := range []string{
+		`<a class="badge summary-link" href="#all-packages">3 packages</a>`,
+		`<a class="badge warn summary-link" href="#available-updates">1 with update</a>`,
+		`<a class="badge bad summary-link" href="#security-findings">1 vulnerability</a>`,
+		`<a class="badge summary-link" href="#all-packages">1 unknown</a>`,
+		`<a class="badge summary-link" href="#all-packages">runtime 2</a>`,
+		`<a class="badge summary-link" href="#all-packages">dev 1</a>`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("summary navigation missing %q:\n%s", want, out)
 		}
-		data, err := os.ReadFile(htmlPath) // #nosec G304 -- test reads generated report.
-		if err != nil {
-			t.Fatalf("read HTML: %v", err)
+	}
+	for _, id := range []string{
+		"packages-needing-attention", "security-findings", "available-updates",
+		"all-packages", "checked-inventory-sources",
+	} {
+		marker := `id="` + id + `"`
+		if got := strings.Count(out, marker); got != 1 {
+			t.Fatalf("section target %s occurs %d times, want once:\n%s", marker, got, out)
 		}
-		out := string(data)
-		if !strings.Contains(out, `<span class="badge warn">0 with updates</span>`) {
-			t.Fatalf("zero-update badge should remain visible and inert:\n%s", out)
-		}
-		for _, unwanted := range []string{`href="#available-updates"`, `id="available-updates"`} {
-			if strings.Contains(out, unwanted) {
-				t.Fatalf("report without update section contains %q:\n%s", unwanted, out)
-			}
-		}
-	})
+	}
+}
 
-	t.Run("empty inventory fallback", func(t *testing.T) {
-		htmlPath := filepath.Join(t.TempDir(), "list-all.html")
-		if err := writeListAllHTML(htmlPath, "test", &domain.ScanResult{Mode: "local"}, listAllPackageReport{}); err != nil {
-			t.Fatalf("writeListAllHTML: %v", err)
+func assertListAllSummaryWithoutUpdateSection(t *testing.T) {
+	htmlPath := filepath.Join(t.TempDir(), "list-all.html")
+	report := listAllPackageReport{Rows: []listAllRow{{
+		Name: "current", Installed: "1.0.0", Latest: "1.0.0", Update: "-",
+		Ecosystem: "npm", Source: "lockfile", Scope: "runtime", Relation: "direct", Vuln: "-",
+	}}}
+	if err := writeListAllHTML(htmlPath, "test", &domain.ScanResult{Mode: "remote"}, report); err != nil {
+		t.Fatalf("writeListAllHTML: %v", err)
+	}
+	data, err := os.ReadFile(htmlPath) // #nosec G304 -- test reads generated report.
+	if err != nil {
+		t.Fatalf("read HTML: %v", err)
+	}
+	out := string(data)
+	if !strings.Contains(out, `<span class="badge warn">0 with updates</span>`) {
+		t.Fatalf("zero-update badge should remain visible and inert:\n%s", out)
+	}
+	for _, unwanted := range []string{`href="#available-updates"`, `id="available-updates"`} {
+		if strings.Contains(out, unwanted) {
+			t.Fatalf("report without update section contains %q:\n%s", unwanted, out)
 		}
-		data, err := os.ReadFile(htmlPath) // #nosec G304 -- test reads generated report.
-		if err != nil {
-			t.Fatalf("read HTML: %v", err)
-		}
-		out := string(data)
-		if !strings.Contains(out, `<a class="badge summary-link" href="#all-packages">0 packages</a>`) ||
-			!strings.Contains(out, `<h2 id="all-packages" class="report-anchor">All Packages</h2>`) ||
-			strings.Count(out, `id="all-packages"`) != 1 {
-			t.Fatalf("empty inventory summary link does not resolve to the fallback heading:\n%s", out)
-		}
-	})
+	}
+}
+
+func assertEmptyListAllSummaryLink(t *testing.T) {
+	htmlPath := filepath.Join(t.TempDir(), "list-all.html")
+	if err := writeListAllHTML(htmlPath, "test", &domain.ScanResult{Mode: "local"}, listAllPackageReport{}); err != nil {
+		t.Fatalf("writeListAllHTML: %v", err)
+	}
+	data, err := os.ReadFile(htmlPath) // #nosec G304 -- test reads generated report.
+	if err != nil {
+		t.Fatalf("read HTML: %v", err)
+	}
+	out := string(data)
+	if !strings.Contains(out, `<a class="badge summary-link" href="#all-packages">0 packages</a>`) ||
+		!strings.Contains(out, `<h2 id="all-packages" class="report-anchor">All Packages</h2>`) ||
+		strings.Count(out, `id="all-packages"`) != 1 {
+		t.Fatalf("empty inventory summary link does not resolve to the fallback heading:\n%s", out)
+	}
 }
 
 func TestListAllHTMLSummaryLinksKeepExternalURLsPrintable(t *testing.T) {
@@ -487,19 +491,23 @@ func goTopLevelDeclarationNamesForTest(t *testing.T, path string) map[string]str
 		case *ast.FuncDecl:
 			names[decl.Name.Name] = struct{}{}
 		case *ast.GenDecl:
-			for _, spec := range decl.Specs {
-				switch spec := spec.(type) {
-				case *ast.TypeSpec:
-					names[spec.Name.Name] = struct{}{}
-				case *ast.ValueSpec:
-					for _, name := range spec.Names {
-						names[name.Name] = struct{}{}
-					}
-				}
-			}
+			addGoGeneralDeclarationNames(names, decl)
 		}
 	}
 	return names
+}
+
+func addGoGeneralDeclarationNames(names map[string]struct{}, decl *ast.GenDecl) {
+	for _, spec := range decl.Specs {
+		switch spec := spec.(type) {
+		case *ast.TypeSpec:
+			names[spec.Name.Name] = struct{}{}
+		case *ast.ValueSpec:
+			for _, name := range spec.Names {
+				names[name.Name] = struct{}{}
+			}
+		}
+	}
 }
 
 func TestListAllHTMLIncludesStandaloneCSPMeta(t *testing.T) {

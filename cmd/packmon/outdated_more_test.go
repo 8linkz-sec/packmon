@@ -57,38 +57,50 @@ func TestOutdatedKeepsSharedUpdateLookupOutOfCommandFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse outdated.go: %v", err)
 	}
-
-	forbiddenFunctions := map[string]struct{}{
-		"fetchLatestVersionFromRegistry": {},
-		"publicLatestLookupAllowed":      {},
-	}
-	var foundFunctions []string
-	var ecosystemCaseDispatches int
-	ast.Inspect(file, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.FuncDecl:
-			if node.Name != nil {
-				if _, forbidden := forbiddenFunctions[node.Name.Name]; forbidden {
-					foundFunctions = append(foundFunctions, node.Name.Name)
-				}
-			}
-		case *ast.CaseClause:
-			for _, expr := range node.List {
-				if selector, ok := expr.(*ast.SelectorExpr); ok {
-					if ident, ok := selector.X.(*ast.Ident); ok && ident.Name == "domain" && strings.HasPrefix(selector.Sel.Name, "Ecosystem") {
-						ecosystemCaseDispatches++
-					}
-				}
-			}
-		}
-		return true
-	})
+	foundFunctions, ecosystemCaseDispatches := outdatedCommandLookupViolations(file)
 	if len(foundFunctions) > 0 {
 		t.Fatalf("outdated.go still owns shared update lookup functions: %v", foundFunctions)
 	}
 	if ecosystemCaseDispatches > 0 {
 		t.Fatalf("outdated.go still dispatches ecosystem-specific update lookup policy; found %d domain.Ecosystem case clauses", ecosystemCaseDispatches)
 	}
+}
+
+func outdatedCommandLookupViolations(file *ast.File) ([]string, int) {
+	var foundFunctions []string
+	var ecosystemCaseDispatches int
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.FuncDecl:
+			if isForbiddenOutdatedLookupFunction(node) {
+				foundFunctions = append(foundFunctions, node.Name.Name)
+			}
+		case *ast.CaseClause:
+			for _, expr := range node.List {
+				if isDomainEcosystemSelector(expr) {
+					ecosystemCaseDispatches++
+				}
+			}
+		}
+		return true
+	})
+	return foundFunctions, ecosystemCaseDispatches
+}
+
+func isForbiddenOutdatedLookupFunction(node *ast.FuncDecl) bool {
+	if node.Name == nil {
+		return false
+	}
+	return node.Name.Name == "fetchLatestVersionFromRegistry" || node.Name.Name == "publicLatestLookupAllowed"
+}
+
+func isDomainEcosystemSelector(expr ast.Expr) bool {
+	selector, ok := expr.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	ident, ok := selector.X.(*ast.Ident)
+	return ok && ident.Name == "domain" && strings.HasPrefix(selector.Sel.Name, "Ecosystem")
 }
 
 func TestCollectOutdatedPackagesDeduplicatesAndCopiesMetadata(t *testing.T) {
