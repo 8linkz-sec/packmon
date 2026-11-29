@@ -101,16 +101,21 @@ func TestInitSecretsFillsQuotedAndMissingSecretsWithoutReplacingNonEmptyValues(t
 		t.Fatalf("read completed .env: %v", err)
 	}
 	entries := envfile.Parse(data)
+	assertFilledSecretsPreserveExplicitValue(t, entries, stdout.String()+stderr.String())
+	if value, _ := envfile.Value(entries, "PACKMON_ENCRYPTION_KEY"); value != preservedEncryptionKey {
+		t.Fatalf("PACKMON_ENCRYPTION_KEY = %q, want preserved explicit invalid value", value)
+	}
+	postgresPassword, _ := envfile.Value(entries, "POSTGRES_PASSWORD")
+	databasePassword, _ := envfile.Value(entries, "PACKMON_DB_PASSWORD")
+	if postgresPassword != databasePassword {
+		t.Fatal("missing PACKMON_DB_PASSWORD did not mirror the generated POSTGRES_PASSWORD")
+	}
+}
+
+func assertFilledSecretsPreserveExplicitValue(t *testing.T, entries []envfile.Entry, output string) {
+	t.Helper()
 	for _, spec := range config.RequiredSecrets() {
-		count := 0
-		for _, entry := range entries {
-			if entry.Key == spec.Key {
-				count++
-			}
-		}
-		if count != 1 {
-			t.Fatalf("%s assignment count = %d, want 1", spec.Key, count)
-		}
+		assertSecretAssignmentCount(t, entries, spec.Key)
 		value, ok := envfile.Value(entries, spec.Key)
 		if !ok || envfile.IsBlank(value) {
 			t.Fatalf("%s = %q, want one non-blank value", spec.Key, value)
@@ -120,17 +125,22 @@ func TestInitSecretsFillsQuotedAndMissingSecretsWithoutReplacingNonEmptyValues(t
 				t.Fatalf("filled %s is invalid: %v", spec.Key, err)
 			}
 		}
-		if strings.Contains(stdout.String()+stderr.String(), value) {
+		if strings.Contains(output, value) {
 			t.Fatalf("init-secrets output leaks %s", spec.Key)
 		}
 	}
-	if value, _ := envfile.Value(entries, "PACKMON_ENCRYPTION_KEY"); value != preservedEncryptionKey {
-		t.Fatalf("PACKMON_ENCRYPTION_KEY = %q, want preserved explicit invalid value", value)
+}
+
+func assertSecretAssignmentCount(t *testing.T, entries []envfile.Entry, key string) {
+	t.Helper()
+	count := 0
+	for _, entry := range entries {
+		if entry.Key == key {
+			count++
+		}
 	}
-	postgresPassword, _ := envfile.Value(entries, "POSTGRES_PASSWORD")
-	databasePassword, _ := envfile.Value(entries, "PACKMON_DB_PASSWORD")
-	if postgresPassword != databasePassword {
-		t.Fatal("missing PACKMON_DB_PASSWORD did not mirror the generated POSTGRES_PASSWORD")
+	if count != 1 {
+		t.Fatalf("%s assignment count = %d, want 1", key, count)
 	}
 }
 
@@ -160,18 +170,22 @@ func TestInitSecretsCreatesFreshFileWhenEnvironmentAndTemplateAreMissing(t *test
 	if len(entries) != len(config.RequiredSecrets()) {
 		t.Fatalf("fresh .env entry count = %d, want %d required secret assignments", len(entries), len(config.RequiredSecrets()))
 	}
+	uniqueGenerated := assertFreshSecretAssignments(t, entries, stdout.String()+stderr.String())
+	postgresPassword, _ := envfile.Value(entries, "POSTGRES_PASSWORD")
+	databasePassword, _ := envfile.Value(entries, "PACKMON_DB_PASSWORD")
+	if postgresPassword != databasePassword {
+		t.Fatal("fresh database password pair must share one generated value")
+	}
+	if len(uniqueGenerated) != 4 {
+		t.Fatalf("unique generated value count = %d, want 4 including one shared database password", len(uniqueGenerated))
+	}
+}
+
+func assertFreshSecretAssignments(t *testing.T, entries []envfile.Entry, output string) map[string]string {
+	t.Helper()
 	uniqueGenerated := make(map[string]string)
-	output := stdout.String() + stderr.String()
 	for _, spec := range config.RequiredSecrets() {
-		count := 0
-		for _, entry := range entries {
-			if entry.Key == spec.Key {
-				count++
-			}
-		}
-		if count != 1 {
-			t.Fatalf("%s assignment count = %d, want 1", spec.Key, count)
-		}
+		assertSecretAssignmentCount(t, entries, spec.Key)
 		value, ok := envfile.Value(entries, spec.Key)
 		if !ok {
 			t.Fatalf("fresh .env is missing %s", spec.Key)
@@ -189,14 +203,7 @@ func TestInitSecretsCreatesFreshFileWhenEnvironmentAndTemplateAreMissing(t *test
 			uniqueGenerated[value] = spec.Key
 		}
 	}
-	postgresPassword, _ := envfile.Value(entries, "POSTGRES_PASSWORD")
-	databasePassword, _ := envfile.Value(entries, "PACKMON_DB_PASSWORD")
-	if postgresPassword != databasePassword {
-		t.Fatal("fresh database password pair must share one generated value")
-	}
-	if len(uniqueGenerated) != 4 {
-		t.Fatalf("unique generated value count = %d, want 4 including one shared database password", len(uniqueGenerated))
-	}
+	return uniqueGenerated
 }
 
 func TestEnsureSecretsGeneratesOneSharedDatabasePassword(t *testing.T) {
@@ -417,6 +424,21 @@ func TestInitSecretsBootstrapsTrackedTemplateForCompose(t *testing.T) {
 	}
 	entries := envfile.Parse(data)
 	output := stdout.String() + stderr.String()
+	assertTrackedTemplateSecrets(t, entries, output)
+	assertTrackedTemplateComments(t, data, exampleBefore)
+	exampleAfter, err := os.ReadFile(example) // #nosec G304 -- fixed tracked repository fixture path.
+	if err != nil {
+		t.Fatalf("re-read tracked .env.example: %v", err)
+	}
+	if string(exampleAfter) != string(exampleBefore) {
+		t.Fatal("init-secrets modified the tracked .env.example")
+	}
+
+	assertGeneratedEnvWorksWithCompose(t, env, repoRoot)
+}
+
+func assertTrackedTemplateSecrets(t *testing.T, entries []envfile.Entry, output string) {
+	t.Helper()
 	for _, spec := range config.RequiredSecrets() {
 		value, ok := envfile.Value(entries, spec.Key)
 		if !ok {
@@ -434,6 +456,10 @@ func TestInitSecretsBootstrapsTrackedTemplateForCompose(t *testing.T) {
 	if !postgresOK || !databaseOK || postgresPassword != databasePassword {
 		t.Fatal("generated POSTGRES_PASSWORD and PACKMON_DB_PASSWORD must both exist and match")
 	}
+}
+
+func assertTrackedTemplateComments(t *testing.T, data, exampleBefore []byte) {
+	t.Helper()
 	for _, raw := range strings.Split(string(exampleBefore), "\n") {
 		if line := strings.TrimSpace(raw); strings.HasPrefix(line, "#") && !strings.Contains(string(data), raw) {
 			t.Fatalf("generated .env lost tracked template comment %q", raw)
@@ -450,14 +476,10 @@ func TestInitSecretsBootstrapsTrackedTemplateForCompose(t *testing.T) {
 			t.Fatalf("generated .env lost commented optional credential %s", key)
 		}
 	}
-	exampleAfter, err := os.ReadFile(example) // #nosec G304 -- fixed tracked repository fixture path.
-	if err != nil {
-		t.Fatalf("re-read tracked .env.example: %v", err)
-	}
-	if string(exampleAfter) != string(exampleBefore) {
-		t.Fatal("init-secrets modified the tracked .env.example")
-	}
+}
 
+func assertGeneratedEnvWorksWithCompose(t *testing.T, env, repoRoot string) {
+	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skipf("Docker Compose unavailable; generated env-file render not executed: %v", err)
 	}
@@ -536,124 +558,137 @@ func TestRunInitSecretsIsIdempotent(t *testing.T) {
 }
 
 func TestRunInitSecretsReportsInvalidInputPaths(t *testing.T) {
-	t.Run("invalid flag preserves selected environment", func(t *testing.T) {
-		dir := t.TempDir()
-		env := filepath.Join(dir, ".env")
-		const original = "UNCHANGED=operator-content\n"
-		if err := os.WriteFile(env, []byte(original), 0o600); err != nil {
-			t.Fatalf("write existing environment: %v", err)
-		}
+	t.Run("invalid flag preserves selected environment", assertInvalidFlagPreservesEnvironment)
 
-		err := runInitSecrets([]string{"--env", env, "--unknown"})
-		if err == nil || err.Error() != "flag provided but not defined: -unknown" {
-			t.Fatalf("runInitSecrets() error = %v, want exact invalid-flag error", err)
-		}
-		data, readErr := os.ReadFile(env) //nolint:gosec // test reads a path built from t.TempDir().
-		if readErr != nil {
-			t.Fatalf("read existing environment: %v", readErr)
-		}
-		if string(data) != original {
-			t.Fatalf("invalid flag changed existing environment: %q", data)
-		}
-		assertNoInitSecretsTempFiles(t, filepath.Join(dir, ".env-*.tmp"))
-	})
+	t.Run("environment path is directory", assertEnvironmentDirectoryIsPreserved)
 
-	t.Run("environment path is directory", func(t *testing.T) {
-		root := t.TempDir()
-		env := filepath.Join(root, "environment")
-		if err := os.Mkdir(env, 0o700); err != nil {
-			t.Fatalf("create environment directory: %v", err)
-		}
-		const original = "operator-owned fixture content\n"
-		fixture := filepath.Join(env, "operator-file")
-		if err := os.WriteFile(fixture, []byte(original), 0o600); err != nil {
-			t.Fatalf("write environment fixture: %v", err)
-		}
-		if err := os.Mkdir(filepath.Join(env, "operator-directory"), 0o700); err != nil {
-			t.Fatalf("create nested environment directory: %v", err)
-		}
-		beforeEntries, err := os.ReadDir(env)
-		if err != nil {
-			t.Fatalf("read environment directory before init-secrets: %v", err)
-		}
-		example := filepath.Join(root, ".env.example")
-		if err := os.WriteFile(example, []byte("POSTGRES_PASSWORD=\n"), 0o600); err != nil {
-			t.Fatalf("write example: %v", err)
-		}
+	t.Run("template path is directory for fresh environment", assertDirectoryTemplateLeavesEnvironmentAbsent)
 
-		err = runInitSecrets([]string{"--env", env, "--example", example})
-		var pathErr *os.PathError
-		if !errors.As(err, &pathErr) || pathErr.Op != "read" || pathErr.Path != env {
-			t.Fatalf("runInitSecrets() error = %v, want read PathError for %s", err, env)
-		}
-		if info, statErr := os.Stat(env); statErr != nil || !info.IsDir() {
-			t.Fatalf("environment directory after failure = %v, %v; want preserved directory", info, statErr)
-		}
-		afterEntries, readErr := os.ReadDir(env)
-		if readErr != nil {
-			t.Fatalf("read environment directory after init-secrets: %v", readErr)
-		}
-		if len(afterEntries) != len(beforeEntries) {
-			t.Fatalf("environment directory entry count = %d, want unchanged %d", len(afterEntries), len(beforeEntries))
-		}
-		for i := range beforeEntries {
-			if afterEntries[i].Name() != beforeEntries[i].Name() ||
-				afterEntries[i].Type() != beforeEntries[i].Type() ||
-				afterEntries[i].IsDir() != beforeEntries[i].IsDir() {
-				t.Fatalf("environment directory entry %d = %s (%v), want unchanged %s (%v)",
-					i, afterEntries[i].Name(), afterEntries[i].Type(), beforeEntries[i].Name(), beforeEntries[i].Type())
-			}
-		}
-		data, readErr := os.ReadFile(fixture) //nolint:gosec // test reads a path built from t.TempDir().
-		if readErr != nil {
-			t.Fatalf("read preserved environment fixture: %v", readErr)
-		}
-		if string(data) != original {
-			t.Fatalf("environment fixture content = %q, want unchanged %q", data, original)
-		}
-		assertNoInitSecretsTempFiles(t, filepath.Join(env, ".env-*.tmp"))
-	})
+	t.Run("environment parent cannot be created", assertMissingEnvironmentParentLeavesNoTempFile)
+}
 
-	t.Run("template path is directory for fresh environment", func(t *testing.T) {
-		dir := t.TempDir()
-		env := filepath.Join(dir, ".env")
+func assertInvalidFlagPreservesEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	env := filepath.Join(dir, ".env")
+	const original = "UNCHANGED=operator-content\n"
+	if err := os.WriteFile(env, []byte(original), 0o600); err != nil {
+		t.Fatalf("write existing environment: %v", err)
+	}
 
-		err := runInitSecrets([]string{"--env", env, "--example", dir})
-		var pathErr *os.PathError
-		if !errors.As(err, &pathErr) || pathErr.Op != "read" || pathErr.Path != dir {
-			t.Fatalf("runInitSecrets() error = %v, want read PathError for %s", err, dir)
-		}
-		if _, statErr := os.Stat(env); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("fresh environment stat error = %v, want os.ErrNotExist", statErr)
-		}
-		assertNoInitSecretsTempFiles(t, filepath.Join(dir, ".env-*.tmp"))
-	})
+	err := runInitSecrets([]string{"--env", env, "--unknown"})
+	if err == nil || err.Error() != "flag provided but not defined: -unknown" {
+		t.Fatalf("runInitSecrets() error = %v, want exact invalid-flag error", err)
+	}
+	data, readErr := os.ReadFile(env) //nolint:gosec // test reads a path built from t.TempDir().
+	if readErr != nil {
+		t.Fatalf("read existing environment: %v", readErr)
+	}
+	if string(data) != original {
+		t.Fatalf("invalid flag changed existing environment: %q", data)
+	}
+	assertNoInitSecretsTempFiles(t, filepath.Join(dir, ".env-*.tmp"))
+}
 
-	t.Run("environment parent cannot be created", func(t *testing.T) {
-		dir := t.TempDir()
-		example := filepath.Join(dir, ".env.example")
-		if err := os.WriteFile(example, []byte("POSTGRES_PASSWORD=\n"), 0o600); err != nil {
-			t.Fatalf("write example: %v", err)
-		}
-		missingDir := filepath.Join(dir, "missing")
-		env := filepath.Join(missingDir, ".env")
+func assertEnvironmentDirectoryIsPreserved(t *testing.T) {
+	root := t.TempDir()
+	env := filepath.Join(root, "environment")
+	if err := os.Mkdir(env, 0o700); err != nil {
+		t.Fatalf("create environment directory: %v", err)
+	}
+	const original = "operator-owned fixture content\n"
+	fixture := filepath.Join(env, "operator-file")
+	if err := os.WriteFile(fixture, []byte(original), 0o600); err != nil {
+		t.Fatalf("write environment fixture: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(env, "operator-directory"), 0o700); err != nil {
+		t.Fatalf("create nested environment directory: %v", err)
+	}
+	beforeEntries, err := os.ReadDir(env)
+	if err != nil {
+		t.Fatalf("read environment directory before init-secrets: %v", err)
+	}
+	example := filepath.Join(root, ".env.example")
+	if err := os.WriteFile(example, []byte("POSTGRES_PASSWORD=\n"), 0o600); err != nil {
+		t.Fatalf("write example: %v", err)
+	}
 
-		err := runInitSecrets([]string{"--env", env, "--example", example})
-		if err == nil || !strings.HasPrefix(err.Error(), "write "+env+": ") || !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("runInitSecrets() error = %v, want wrapped write error with os.ErrNotExist", err)
+	err = runInitSecrets([]string{"--env", env, "--example", example})
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Op != "read" || pathErr.Path != env {
+		t.Fatalf("runInitSecrets() error = %v, want read PathError for %s", err, env)
+	}
+	if info, statErr := os.Stat(env); statErr != nil || !info.IsDir() {
+		t.Fatalf("environment directory after failure = %v, %v; want preserved directory", info, statErr)
+	}
+	afterEntries, readErr := os.ReadDir(env)
+	if readErr != nil {
+		t.Fatalf("read environment directory after init-secrets: %v", readErr)
+	}
+	assertUnchangedDirectoryEntries(t, beforeEntries, afterEntries)
+	data, readErr := os.ReadFile(fixture) //nolint:gosec // test reads a path built from t.TempDir().
+	if readErr != nil {
+		t.Fatalf("read preserved environment fixture: %v", readErr)
+	}
+	if string(data) != original {
+		t.Fatalf("environment fixture content = %q, want unchanged %q", data, original)
+	}
+	assertNoInitSecretsTempFiles(t, filepath.Join(env, ".env-*.tmp"))
+}
+
+func assertUnchangedDirectoryEntries(t *testing.T, beforeEntries, afterEntries []os.DirEntry) {
+	t.Helper()
+	if len(afterEntries) != len(beforeEntries) {
+		t.Fatalf("environment directory entry count = %d, want unchanged %d", len(afterEntries), len(beforeEntries))
+	}
+	for i := range beforeEntries {
+		if afterEntries[i].Name() != beforeEntries[i].Name() ||
+			afterEntries[i].Type() != beforeEntries[i].Type() ||
+			afterEntries[i].IsDir() != beforeEntries[i].IsDir() {
+			t.Fatalf("environment directory entry %d = %s (%v), want unchanged %s (%v)",
+				i, afterEntries[i].Name(), afterEntries[i].Type(), beforeEntries[i].Name(), beforeEntries[i].Type())
 		}
-		var pathErr *os.PathError
-		if !errors.As(err, &pathErr) || pathErr.Op != "open" ||
-			filepath.Dir(pathErr.Path) != missingDir ||
-			!strings.HasPrefix(filepath.Base(pathErr.Path), ".env-") ||
-			!strings.HasSuffix(filepath.Base(pathErr.Path), ".tmp") {
-			t.Fatalf("runInitSecrets() path error = %+v, want open of an atomic .env-*.tmp file below %s", pathErr, missingDir)
-		}
-		if _, statErr := os.Stat(env); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("failed destination stat error = %v, want os.ErrNotExist", statErr)
-		}
-		assertNoInitSecretsTempFiles(t, filepath.Join(missingDir, ".env-*.tmp"))
-	})
+	}
+}
+
+func assertDirectoryTemplateLeavesEnvironmentAbsent(t *testing.T) {
+	dir := t.TempDir()
+	env := filepath.Join(dir, ".env")
+
+	err := runInitSecrets([]string{"--env", env, "--example", dir})
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Op != "read" || pathErr.Path != dir {
+		t.Fatalf("runInitSecrets() error = %v, want read PathError for %s", err, dir)
+	}
+	if _, statErr := os.Stat(env); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("fresh environment stat error = %v, want os.ErrNotExist", statErr)
+	}
+	assertNoInitSecretsTempFiles(t, filepath.Join(dir, ".env-*.tmp"))
+}
+
+func assertMissingEnvironmentParentLeavesNoTempFile(t *testing.T) {
+	dir := t.TempDir()
+	example := filepath.Join(dir, ".env.example")
+	if err := os.WriteFile(example, []byte("POSTGRES_PASSWORD=\n"), 0o600); err != nil {
+		t.Fatalf("write example: %v", err)
+	}
+	missingDir := filepath.Join(dir, "missing")
+	env := filepath.Join(missingDir, ".env")
+
+	err := runInitSecrets([]string{"--env", env, "--example", example})
+	if err == nil || !strings.HasPrefix(err.Error(), "write "+env+": ") || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("runInitSecrets() error = %v, want wrapped write error with os.ErrNotExist", err)
+	}
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Op != "open" ||
+		filepath.Dir(pathErr.Path) != missingDir ||
+		!strings.HasPrefix(filepath.Base(pathErr.Path), ".env-") ||
+		!strings.HasSuffix(filepath.Base(pathErr.Path), ".tmp") {
+		t.Fatalf("runInitSecrets() path error = %+v, want open of an atomic .env-*.tmp file below %s", pathErr, missingDir)
+	}
+	if _, statErr := os.Stat(env); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("failed destination stat error = %v, want os.ErrNotExist", statErr)
+	}
+	assertNoInitSecretsTempFiles(t, filepath.Join(missingDir, ".env-*.tmp"))
 }
 
 func assertNoInitSecretsTempFiles(t *testing.T, pattern string) {

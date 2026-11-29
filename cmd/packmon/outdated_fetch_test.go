@@ -367,43 +367,53 @@ func TestLatestRegistryLookupsEscapePackageNames(t *testing.T) {
 	}
 
 	t.Run("packagist rejects extra path components", func(t *testing.T) {
-		requests = requests[:0]
-		if got := fetchPackagistLatest(context.Background(), "vendor/package/extra"); got != "" {
-			t.Fatalf("fetchPackagistLatest(extra slash) = %q, want empty", got)
-		}
-		if len(requests) != 0 {
-			t.Fatalf("extra path components triggered requests = %v", requests)
-		}
+		assertPackagistRejectsExtraPathComponents(t, &requests)
 	})
 
 	t.Run("git remotes reject query and fragment", func(t *testing.T) {
-		var remotes []string
-		resolver := packageUpdateResolver{
-			gitRemoteTags: func(_ context.Context, remote string) ([]string, error) {
-				remotes = append(remotes, remote)
-				return []string{"v1.2.3"}, nil
-			},
-		}
-		if got := resolver.latestVersion(context.Background(), domain.EcosystemGitHubActions, "actions/checkout"); got != "v1.2.3" {
-			t.Fatalf("GitHub Actions latest = %q, want v1.2.3", got)
-		}
-		if got := resolver.latestVersion(context.Background(), domain.EcosystemSwiftPM, "github.com/acme/lib"); got != "v1.2.3" {
-			t.Fatalf("SwiftPM latest = %q, want v1.2.3", got)
-		}
-		if got := resolver.latestVersion(context.Background(), domain.EcosystemGitHubActions, "actions/checkout?x#frag"); got != "" {
-			t.Fatalf("GitHub Actions dangerous latest = %q, want empty", got)
-		}
-		if got := resolver.latestVersion(context.Background(), domain.EcosystemSwiftPM, "github.com/acme/lib?x#frag"); got != "" {
-			t.Fatalf("SwiftPM dangerous latest = %q, want empty", got)
-		}
-		wantRemotes := []string{
-			"https://github.com/actions/checkout.git",
-			"https://github.com/acme/lib.git",
-		}
-		if strings.Join(remotes, "\n") != strings.Join(wantRemotes, "\n") {
-			t.Fatalf("git remotes = %v, want %v", remotes, wantRemotes)
-		}
+		assertGitRemoteNamesRejectQueryAndFragment(t)
 	})
+}
+
+func assertGitRemoteNamesRejectQueryAndFragment(t *testing.T) {
+	t.Helper()
+	var remotes []string
+	resolver := packageUpdateResolver{
+		gitRemoteTags: func(_ context.Context, remote string) ([]string, error) {
+			remotes = append(remotes, remote)
+			return []string{"v1.2.3"}, nil
+		},
+	}
+	if got := resolver.latestVersion(context.Background(), domain.EcosystemGitHubActions, "actions/checkout"); got != "v1.2.3" {
+		t.Fatalf("GitHub Actions latest = %q, want v1.2.3", got)
+	}
+	if got := resolver.latestVersion(context.Background(), domain.EcosystemSwiftPM, "github.com/acme/lib"); got != "v1.2.3" {
+		t.Fatalf("SwiftPM latest = %q, want v1.2.3", got)
+	}
+	if got := resolver.latestVersion(context.Background(), domain.EcosystemGitHubActions, "actions/checkout?x#frag"); got != "" {
+		t.Fatalf("GitHub Actions dangerous latest = %q, want empty", got)
+	}
+	if got := resolver.latestVersion(context.Background(), domain.EcosystemSwiftPM, "github.com/acme/lib?x#frag"); got != "" {
+		t.Fatalf("SwiftPM dangerous latest = %q, want empty", got)
+	}
+	wantRemotes := []string{
+		"https://github.com/actions/checkout.git",
+		"https://github.com/acme/lib.git",
+	}
+	if strings.Join(remotes, "\n") != strings.Join(wantRemotes, "\n") {
+		t.Fatalf("git remotes = %v, want %v", remotes, wantRemotes)
+	}
+}
+
+func assertPackagistRejectsExtraPathComponents(t *testing.T, requests *[]string) {
+	t.Helper()
+	(*requests) = (*requests)[:0]
+	if got := fetchPackagistLatest(context.Background(), "vendor/package/extra"); got != "" {
+		t.Fatalf("fetchPackagistLatest(extra slash) = %q, want empty", got)
+	}
+	if len((*requests)) != 0 {
+		t.Fatalf("extra path components triggered (*requests) = %v", (*requests))
+	}
 }
 
 func TestFetchPackagistLatestHandlesLargePublicMetadata(t *testing.T) {
@@ -875,46 +885,8 @@ func TestConfiguredLatestRegistryMirrorsUseBaseURLs(t *testing.T) {
 		NuGetV3BaseURL:                      "https://nuget-mirror.example/v3-flatcontainer/",
 		NuGetV3BaseURLConfigured:            true,
 	}}
-	if got := resolver.latestVersion(context.Background(), domain.EcosystemNPM, "left-pad"); got != "1.3.0" {
-		t.Fatalf("npm mirror latest = %q, want 1.3.0", got)
-	}
-	if meta, ok := resolver.npmMetadata(context.Background(), "left-pad"); !ok || meta.Versions["1.3.0"].Version != "1.3.0" {
-		t.Fatalf("npm mirror metadata = %+v, ok=%v; want mirrored metadata", meta, ok)
-	}
-	if got := resolver.latestVersion(context.Background(), domain.EcosystemPyPI, "requests"); got != "2.31.0" {
-		t.Fatalf("PyPI mirror latest = %q, want 2.31.0", got)
-	}
-	if got := resolver.latestVersion(context.Background(), domain.EcosystemGem, "rails"); got != "7.2.2" {
-		t.Fatalf("RubyGems mirror latest = %q, want 7.2.2", got)
-	}
-	if got := resolver.latestVersion(context.Background(), domain.EcosystemCargo, "serde"); got != "1.0.203" {
-		t.Fatalf("Cargo mirror latest = %q, want 1.0.203", got)
-	}
-	if got := resolver.latestVersion(context.Background(), domain.EcosystemCocoaPods, "Alamofire"); got != "5.11.2" {
-		t.Fatalf("CocoaPods mirror latest = %q, want 5.11.2", got)
-	}
-	if got := resolver.latestVersion(context.Background(), domain.EcosystemComposer, "laravel/framework"); got != "11.0.0" {
-		t.Fatalf("Composer mirror latest = %q, want 11.0.0", got)
-	}
-	if got := resolver.latestVersion(context.Background(), domain.EcosystemGo, "github.com/acme/lib"); got != "v1.2.3" {
-		t.Fatalf("Go mirror latest = %q, want v1.2.3", got)
-	}
-	if got := resolver.latestVersion(context.Background(), domain.EcosystemMaven, "com.acme:sdk"); got != "3.4.5" {
-		t.Fatalf("Maven mirror latest = %q, want 3.4.5", got)
-	}
-	if got := resolver.latestVersion(context.Background(), domain.EcosystemCRAN, "dplyr"); got != "1.1.4" {
-		t.Fatalf("CRAN mirror latest = %q, want 1.1.4", got)
-	}
-	if got := resolver.latestVersion(context.Background(), domain.EcosystemPub, "http"); got != "1.5.0" {
-		t.Fatalf("Pub mirror latest = %q, want 1.5.0", got)
-	}
-	if got := resolver.latestVersion(context.Background(), domain.EcosystemHex, "jason"); got != "1.4.5" {
-		t.Fatalf("Hex mirror latest = %q, want 1.4.5", got)
-	}
-	if got := resolver.latestVersion(context.Background(), domain.EcosystemNuGet, "Newtonsoft.Json"); got != "13.0.3" {
-		t.Fatalf("NuGet mirror latest = %q, want 13.0.3", got)
-	}
-
+	assertConfiguredPackageMirrors(t, resolver)
+	assertConfiguredLanguageMirrors(t, resolver)
 	var called atomic.Bool
 	lookup := directPackageUpdateLookupWithResolver(packageUpdateResolver{
 		latestRegistry: resolver.latestRegistry,
@@ -954,6 +926,53 @@ func TestConfiguredLatestRegistryMirrorsUseBaseURLs(t *testing.T) {
 				t.Fatalf("configured %s mirror did not allow private-source latest lookup", tt.name)
 			}
 		})
+	}
+}
+
+func assertConfiguredPackageMirrors(t *testing.T, resolver packageUpdateResolver) {
+	t.Helper()
+	if got := resolver.latestVersion(context.Background(), domain.EcosystemNPM, "left-pad"); got != "1.3.0" {
+		t.Fatalf("npm mirror latest = %q, want 1.3.0", got)
+	}
+	if meta, ok := resolver.npmMetadata(context.Background(), "left-pad"); !ok || meta.Versions["1.3.0"].Version != "1.3.0" {
+		t.Fatalf("npm mirror metadata = %+v, ok=%v; want mirrored metadata", meta, ok)
+	}
+	if got := resolver.latestVersion(context.Background(), domain.EcosystemPyPI, "requests"); got != "2.31.0" {
+		t.Fatalf("PyPI mirror latest = %q, want 2.31.0", got)
+	}
+	if got := resolver.latestVersion(context.Background(), domain.EcosystemGem, "rails"); got != "7.2.2" {
+		t.Fatalf("RubyGems mirror latest = %q, want 7.2.2", got)
+	}
+	if got := resolver.latestVersion(context.Background(), domain.EcosystemCargo, "serde"); got != "1.0.203" {
+		t.Fatalf("Cargo mirror latest = %q, want 1.0.203", got)
+	}
+	if got := resolver.latestVersion(context.Background(), domain.EcosystemCocoaPods, "Alamofire"); got != "5.11.2" {
+		t.Fatalf("CocoaPods mirror latest = %q, want 5.11.2", got)
+	}
+	if got := resolver.latestVersion(context.Background(), domain.EcosystemComposer, "laravel/framework"); got != "11.0.0" {
+		t.Fatalf("Composer mirror latest = %q, want 11.0.0", got)
+	}
+}
+
+func assertConfiguredLanguageMirrors(t *testing.T, resolver packageUpdateResolver) {
+	t.Helper()
+	if got := resolver.latestVersion(context.Background(), domain.EcosystemGo, "github.com/acme/lib"); got != "v1.2.3" {
+		t.Fatalf("Go mirror latest = %q, want v1.2.3", got)
+	}
+	if got := resolver.latestVersion(context.Background(), domain.EcosystemMaven, "com.acme:sdk"); got != "3.4.5" {
+		t.Fatalf("Maven mirror latest = %q, want 3.4.5", got)
+	}
+	if got := resolver.latestVersion(context.Background(), domain.EcosystemCRAN, "dplyr"); got != "1.1.4" {
+		t.Fatalf("CRAN mirror latest = %q, want 1.1.4", got)
+	}
+	if got := resolver.latestVersion(context.Background(), domain.EcosystemPub, "http"); got != "1.5.0" {
+		t.Fatalf("Pub mirror latest = %q, want 1.5.0", got)
+	}
+	if got := resolver.latestVersion(context.Background(), domain.EcosystemHex, "jason"); got != "1.4.5" {
+		t.Fatalf("Hex mirror latest = %q, want 1.4.5", got)
+	}
+	if got := resolver.latestVersion(context.Background(), domain.EcosystemNuGet, "Newtonsoft.Json"); got != "13.0.3" {
+		t.Fatalf("NuGet mirror latest = %q, want 13.0.3", got)
 	}
 }
 

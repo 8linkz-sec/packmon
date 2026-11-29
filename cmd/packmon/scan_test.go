@@ -112,41 +112,48 @@ func TestScanOutputArtifactRegistryDrivesOutputConditionals(t *testing.T) {
 	}
 
 	for path, funcNames := range functions {
-		fset := token.NewFileSet()
-		file, err := parser.ParseFile(fset, path, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", path, err)
-		}
+		assertScanOutputRegistryFile(t, path, funcNames, bannedSelectors)
+	}
+}
 
-		decls := make(map[string]*ast.FuncDecl)
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if ok {
-				decls[fn.Name.Name] = fn
-			}
+func assertScanOutputRegistryFile(t *testing.T, path string, funcNames []string, bannedSelectors map[string]struct{}) {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	decls := make(map[string]*ast.FuncDecl)
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if ok {
+			decls[fn.Name.Name] = fn
 		}
+	}
+	for _, funcName := range funcNames {
+		assertScanOutputRegistryFunction(t, path, funcName, decls[funcName], fset, bannedSelectors)
+	}
+}
 
-		for _, funcName := range funcNames {
-			fn := decls[funcName]
-			if fn == nil {
-				t.Fatalf("%s missing function %s", path, funcName)
-			}
-			var hits []string
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				selector, ok := node.(*ast.SelectorExpr)
-				if !ok {
-					return true
-				}
-				if _, banned := bannedSelectors[selector.Sel.Name]; banned {
-					pos := fset.Position(selector.Pos())
-					hits = append(hits, fmt.Sprintf("%s:%d %s", path, pos.Line, selector.Sel.Name))
-				}
-				return true
-			})
-			if len(hits) > 0 {
-				t.Fatalf("%s should use scanOutputArtifact registry instead of direct output fields:\n%s", funcName, strings.Join(hits, "\n"))
-			}
+func assertScanOutputRegistryFunction(t *testing.T, path, funcName string, fn *ast.FuncDecl, fset *token.FileSet, bannedSelectors map[string]struct{}) {
+	t.Helper()
+	if fn == nil {
+		t.Fatalf("%s missing function %s", path, funcName)
+	}
+	var hits []string
+	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		selector, ok := node.(*ast.SelectorExpr)
+		if !ok {
+			return true
 		}
+		if _, banned := bannedSelectors[selector.Sel.Name]; banned {
+			pos := fset.Position(selector.Pos())
+			hits = append(hits, fmt.Sprintf("%s:%d %s", path, pos.Line, selector.Sel.Name))
+		}
+		return true
+	})
+	if len(hits) > 0 {
+		t.Fatalf("%s should use scanOutputArtifact registry instead of direct output fields:\n%s", funcName, strings.Join(hits, "\n"))
 	}
 }
 

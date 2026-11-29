@@ -90,31 +90,7 @@ func TestFeedRuntimeDescriptorTableOwnsSelfManagedFeedWiring(t *testing.T) {
 		t.Fatalf("ParseFile(background.go) error = %v", err)
 	}
 
-	hasRuntimeDescriptor := false
-	var descriptorViolations []string
-	for _, decl := range file.Decls {
-		gen, ok := decl.(*ast.GenDecl)
-		if !ok {
-			continue
-		}
-		for _, spec := range gen.Specs {
-			switch spec := spec.(type) {
-			case *ast.TypeSpec:
-				if spec.Name.Name == "feedRuntimeDescriptor" {
-					hasRuntimeDescriptor = true
-				}
-			case *ast.ValueSpec:
-				for _, name := range spec.Names {
-					if slices.Contains([]string{"phaseTwoFeeds", "enrichmentFeeds"}, name.Name) {
-						descriptorViolations = append(descriptorViolations, "top-level "+name.Name)
-					}
-				}
-			}
-		}
-	}
-	if !hasRuntimeDescriptor {
-		descriptorViolations = append(descriptorViolations, "missing feedRuntimeDescriptor type")
-	}
+	descriptorViolations := feedRuntimeDescriptorDeclarationViolations(file)
 
 	guardedFunctions := map[string]bool{
 		"newFeedManager":   true,
@@ -124,6 +100,18 @@ func TestFeedRuntimeDescriptorTableOwnsSelfManagedFeedWiring(t *testing.T) {
 	disallowedFeedNameLiterals := []string{"osv", "ghsa", "openssf", "vulncheck", "cisakev", "epss", "nvd", "endoflife"}
 	disallowedConstructorCalls := []string{"NewSyncer", "NewSyncerWithOptions", "newNVDSyncer"}
 
+	violations := collectFeedRuntimeViolations(file, guardedFunctions, disallowedFeedNameLiterals, disallowedConstructorCalls)
+	if len(descriptorViolations) > 0 {
+		t.Fatalf("self-managed feed runtime metadata must live in feedRuntimeDescriptor table: %v", descriptorViolations)
+	}
+	for _, functionName := range []string{"newFeedManager", "newFeedSyncer", "feedPhaseForName"} {
+		if got := violations[functionName]; len(got) > 0 {
+			t.Fatalf("%s has self-managed feed wiring outside feedRuntimeDescriptor: %v", functionName, got)
+		}
+	}
+}
+
+func collectFeedRuntimeViolations(file *ast.File, guardedFunctions map[string]bool, disallowedFeedNameLiterals, disallowedConstructorCalls []string) map[string][]string {
 	violations := map[string][]string{}
 	ast.Inspect(file, func(node ast.Node) bool {
 		fn, ok := node.(*ast.FuncDecl)
@@ -134,40 +122,84 @@ func TestFeedRuntimeDescriptorTableOwnsSelfManagedFeedWiring(t *testing.T) {
 			return false
 		}
 		ast.Inspect(fn.Body, func(node ast.Node) bool {
-			switch expr := node.(type) {
-			case *ast.BasicLit:
-				if expr.Kind != token.STRING {
-					return true
-				}
-				value, err := strconv.Unquote(expr.Value)
-				if err == nil && slices.Contains(disallowedFeedNameLiterals, value) {
-					violations[fn.Name.Name] = append(violations[fn.Name.Name], "literal "+expr.Value)
-				}
-			case *ast.CallExpr:
-				switch call := expr.Fun.(type) {
-				case *ast.Ident:
-					if slices.Contains(disallowedConstructorCalls, call.Name) {
-						violations[fn.Name.Name] = append(violations[fn.Name.Name], "call "+call.Name)
-					}
-				case *ast.SelectorExpr:
-					if slices.Contains(disallowedConstructorCalls, call.Sel.Name) {
-						violations[fn.Name.Name] = append(violations[fn.Name.Name], "call "+call.Sel.Name)
-					}
-				}
+			if violation := feedRuntimeViolation(node, disallowedFeedNameLiterals, disallowedConstructorCalls); violation != "" {
+				violations[fn.Name.Name] = append(violations[fn.Name.Name], violation)
 			}
 			return true
 		})
 		return false
 	})
+	return violations
+}
 
-	if len(descriptorViolations) > 0 {
-		t.Fatalf("self-managed feed runtime metadata must live in feedRuntimeDescriptor table: %v", descriptorViolations)
-	}
-	for _, functionName := range []string{"newFeedManager", "newFeedSyncer", "feedPhaseForName"} {
-		if got := violations[functionName]; len(got) > 0 {
-			t.Fatalf("%s has self-managed feed wiring outside feedRuntimeDescriptor: %v", functionName, got)
+func feedRuntimeViolation(node ast.Node, disallowedFeedNameLiterals, disallowedConstructorCalls []string) string {
+	switch expr := node.(type) {
+	case *ast.BasicLit:
+		if expr.Kind != token.STRING {
+			return ""
+		}
+		value, err := strconv.Unquote(expr.Value)
+		if err == nil && slices.Contains(disallowedFeedNameLiterals, value) {
+			return "literal " + expr.Value
+		}
+	case *ast.CallExpr:
+		switch call := expr.Fun.(type) {
+		case *ast.Ident:
+			if slices.Contains(disallowedConstructorCalls, call.Name) {
+				return "call " + call.Name
+			}
+		case *ast.SelectorExpr:
+			if slices.Contains(disallowedConstructorCalls, call.Sel.Name) {
+				return "call " + call.Sel.Name
+			}
 		}
 	}
+	return ""
+}
+
+func feedRuntimeDescriptorDeclarationViolations(file *ast.File) []string {
+	violations := disallowedFeedTopLevelVariables(file)
+	if !hasFeedRuntimeDescriptorType(file) {
+		violations = append(violations, "missing feedRuntimeDescriptor type")
+	}
+	return violations
+}
+
+func hasFeedRuntimeDescriptorType(file *ast.File) bool {
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			if typeSpec, ok := spec.(*ast.TypeSpec); ok && typeSpec.Name.Name == "feedRuntimeDescriptor" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func disallowedFeedTopLevelVariables(file *ast.File) []string {
+	var violations []string
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			valueSpec, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for _, name := range valueSpec.Names {
+				if slices.Contains([]string{"phaseTwoFeeds", "enrichmentFeeds"}, name.Name) {
+					violations = append(violations, "top-level "+name.Name)
+				}
+			}
+		}
+	}
+	return violations
 }
 
 func TestNewFeedSyncerWiresConfiguredMirrorURLs(t *testing.T) {
@@ -405,6 +437,16 @@ func TestAsyncWorkerDescriptorTableOwnsQueueWorkerProviderBranches(t *testing.T)
 	}
 	disallowedStringLiterals := []string{"socket", "reversinglabs"}
 
+	violations := collectAsyncWorkerDescriptorViolations(file, guardedFunctions, disallowedSelectors, disallowedStringLiterals)
+
+	for _, functionName := range []string{"ApplyFeedConfig", "newQueueProcessorWithRateLimitersAndRecorder"} {
+		if got := violations[functionName]; len(got) > 0 {
+			t.Fatalf("%s has provider-specific async worker wiring outside asyncWorkerDescriptor: %v", functionName, got)
+		}
+	}
+}
+
+func collectAsyncWorkerDescriptorViolations(file *ast.File, guardedFunctions map[string]bool, disallowedSelectors, disallowedStringLiterals []string) map[string][]string {
 	violations := map[string][]string{}
 	ast.Inspect(file, func(node ast.Node) bool {
 		fn, ok := node.(*ast.FuncDecl)
@@ -415,30 +457,32 @@ func TestAsyncWorkerDescriptorTableOwnsQueueWorkerProviderBranches(t *testing.T)
 			return false
 		}
 		ast.Inspect(fn.Body, func(node ast.Node) bool {
-			switch expr := node.(type) {
-			case *ast.BasicLit:
-				if expr.Kind != token.STRING {
-					return true
-				}
-				value, err := strconv.Unquote(expr.Value)
-				if err == nil && slices.Contains(disallowedStringLiterals, value) {
-					violations[fn.Name.Name] = append(violations[fn.Name.Name], "literal "+expr.Value)
-				}
-			case *ast.SelectorExpr:
-				if slices.Contains(disallowedSelectors, expr.Sel.Name) {
-					violations[fn.Name.Name] = append(violations[fn.Name.Name], "selector "+expr.Sel.Name)
-				}
+			if violation := asyncWorkerDescriptorViolation(node, disallowedSelectors, disallowedStringLiterals); violation != "" {
+				violations[fn.Name.Name] = append(violations[fn.Name.Name], violation)
 			}
 			return true
 		})
 		return false
 	})
+	return violations
+}
 
-	for _, functionName := range []string{"ApplyFeedConfig", "newQueueProcessorWithRateLimitersAndRecorder"} {
-		if got := violations[functionName]; len(got) > 0 {
-			t.Fatalf("%s has provider-specific async worker wiring outside asyncWorkerDescriptor: %v", functionName, got)
+func asyncWorkerDescriptorViolation(node ast.Node, disallowedSelectors, disallowedStringLiterals []string) string {
+	switch expr := node.(type) {
+	case *ast.BasicLit:
+		if expr.Kind != token.STRING {
+			return ""
+		}
+		value, err := strconv.Unquote(expr.Value)
+		if err == nil && slices.Contains(disallowedStringLiterals, value) {
+			return "literal " + expr.Value
+		}
+	case *ast.SelectorExpr:
+		if slices.Contains(disallowedSelectors, expr.Sel.Name) {
+			return "selector " + expr.Sel.Name
 		}
 	}
+	return ""
 }
 
 func TestRecordQueueWorkerSkippedPreservesExistingFeedData(t *testing.T) {
