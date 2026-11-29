@@ -49,8 +49,6 @@ func registerRoutes(deps routeDependencies) {
 	logger := deps.logger
 	buildInfo := deps.buildInfo
 	syncFeed := deps.syncFeed
-	applyFeedConfig := deps.applyFeedConfig
-	resetFeedConfig := deps.resetFeedConfig
 
 	apiStore := v1.NewDBStoreAdapter(store)
 	api := v1.NewHandlerWithRuntime(apiStore, logger, runtime)
@@ -65,31 +63,7 @@ func registerRoutes(deps routeDependencies) {
 	if cfg != nil {
 		configureAPIFeedHandlers(api, feedImport, cfg.FeedsSnapshot(), cfg.Server.Mode == config.ModeProduction)
 	}
-	applyAndRefreshAPI := applyFeedConfig
-	if applyFeedConfig != nil {
-		applyAndRefreshAPI = func(ctx context.Context, feed config.FeedSettings) error {
-			if err := applyFeedConfig(ctx, feed); err != nil {
-				return err
-			}
-			if cfg != nil {
-				configureAPIFeedHandlers(api, feedImport, cfg.FeedsSnapshot(), cfg.Server.Mode == config.ModeProduction)
-			}
-			return nil
-		}
-	}
-	resetAndRefreshAPI := resetFeedConfig
-	if resetFeedConfig != nil {
-		resetAndRefreshAPI = func(ctx context.Context, feedName string) (config.FeedSettings, bool, error) {
-			settings, ok, err := resetFeedConfig(ctx, feedName)
-			if err != nil {
-				return settings, ok, err
-			}
-			if cfg != nil {
-				configureAPIFeedHandlers(api, feedImport, cfg.FeedsSnapshot(), cfg.Server.Mode == config.ModeProduction)
-			}
-			return settings, ok, nil
-		}
-	}
+	applyAndRefreshAPI, resetAndRefreshAPI := refreshingAPIFeedConfigCallbacks(deps, api, feedImport)
 
 	// -- Operations (no auth required) ----------------------------------------
 	mux.HandleFunc("GET /healthz", hc.LiveHandler())
@@ -124,6 +98,36 @@ func registerRoutes(deps routeDependencies) {
 	// -- Web GUI (public pages: dashboard, search, package, feeds) -----------
 	renderer := web.NewRendererWithLayoutLinks(web.TemplateFS(), false, serverLayoutLinks(cfg))
 	web.RegisterRoutes(mux, web.NewDBStoreAdapter(store), renderer, logger)
+}
+
+func refreshingAPIFeedConfigCallbacks(deps routeDependencies, api *v1.Handler, feedImport *v1.FeedImportHandler) (admin.FeedConfigApplyFunc, admin.FeedConfigResetFunc) {
+	refresh := func() {
+		if deps.cfg != nil {
+			configureAPIFeedHandlers(api, feedImport, deps.cfg.FeedsSnapshot(), deps.cfg.Server.Mode == config.ModeProduction)
+		}
+	}
+	apply := deps.applyFeedConfig
+	if apply != nil {
+		apply = func(ctx context.Context, feed config.FeedSettings) error {
+			if err := deps.applyFeedConfig(ctx, feed); err != nil {
+				return err
+			}
+			refresh()
+			return nil
+		}
+	}
+	reset := deps.resetFeedConfig
+	if reset != nil {
+		reset = func(ctx context.Context, feedName string) (config.FeedSettings, bool, error) {
+			settings, ok, err := deps.resetFeedConfig(ctx, feedName)
+			if err != nil {
+				return settings, ok, err
+			}
+			refresh()
+			return settings, ok, nil
+		}
+	}
+	return apply, reset
 }
 
 func configureAPIFeedHandlers(api *v1.Handler, feedImport *v1.FeedImportHandler, feeds config.FeedsConfig, production bool) {

@@ -100,56 +100,13 @@ type apiKeyLastUsedUpdater interface {
 func AuthWithLastUsedUpdater(logger *slog.Logger, store APIKeyLookupStore, devMode bool, updater apiKeyLastUsedUpdater) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			if bypassAPIKeyAuth(r, devMode) {
 				next.ServeHTTP(w, r)
 				return
 			}
 
-			// Skip auth for exempt paths.
-			for _, prefix := range skipAuth {
-				if strings.HasPrefix(r.URL.Path, prefix) {
-					next.ServeHTTP(w, r)
-					return
-				}
-			}
-
-			// Development mode is intentionally unauthenticated for most API
-			// routes so local integration tests can run without provisioning
-			// keys. Data-mutating feed import and package refresh endpoints are
-			// allowed without a key only from a loopback peer, so a dev-mode
-			// server accidentally exposed on a network does not offer
-			// unauthenticated writes.
-			if devMode {
-				if !requiresAuthInDev(r.Method, r.URL.Path) || netutil.IsLoopbackHost(ClientIP(r)) {
-					next.ServeHTTP(w, r)
-					return
-				}
-			}
-
-			token := extractBearerToken(r)
-			if token == "" {
-				logAPIKeyAuthFailure(logger, r, "missing")
-				writeAuthJSONError(w, http.StatusUnauthorized, "missing or invalid Authorization header")
-				return
-			}
-
-			keyHash := hashToken(token)
-			apiKey, err := store.FindAPIKeyCredentialByHash(r.Context(), keyHash)
-			if err != nil {
-				logger.Error("api key lookup failed",
-					append(authRejectionLogAttrs(r), slog.String("error", err.Error()))...,
-				)
-				writeJSONError(w, http.StatusInternalServerError, "internal server error")
-				return
-			}
+			apiKey := authenticateAPIKey(w, r, logger, store)
 			if apiKey == nil {
-				logAPIKeyAuthFailure(logger, r, "invalid")
-				writeAuthJSONError(w, http.StatusUnauthorized, "invalid api key")
-				return
-			}
-			if apiKey.IsExpired(time.Now().UTC()) {
-				logAPIKeyAuthFailure(logger, r, "expired")
-				writeAuthJSONError(w, http.StatusUnauthorized, "invalid api key")
 				return
 			}
 
@@ -164,6 +121,48 @@ func AuthWithLastUsedUpdater(logger *slog.Logger, store APIKeyLookupStore, devMo
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+func bypassAPIKeyAuth(r *http.Request, devMode bool) bool {
+	if !strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		return true
+	}
+	for _, prefix := range skipAuth {
+		if strings.HasPrefix(r.URL.Path, prefix) {
+			return true
+		}
+	}
+	// Development mode permits unauthenticated reads and loopback writes.
+	return devMode && (!requiresAuthInDev(r.Method, r.URL.Path) || netutil.IsLoopbackHost(ClientIP(r)))
+}
+
+func authenticateAPIKey(w http.ResponseWriter, r *http.Request, logger *slog.Logger, store APIKeyLookupStore) *auth.APIKeyCredential {
+	token := extractBearerToken(r)
+	if token == "" {
+		logAPIKeyAuthFailure(logger, r, "missing")
+		writeAuthJSONError(w, http.StatusUnauthorized, "missing or invalid Authorization header")
+		return nil
+	}
+
+	apiKey, err := store.FindAPIKeyCredentialByHash(r.Context(), hashToken(token))
+	if err != nil {
+		logger.Error("api key lookup failed",
+			append(authRejectionLogAttrs(r), slog.String("error", err.Error()))...,
+		)
+		writeJSONError(w, http.StatusInternalServerError, "internal server error")
+		return nil
+	}
+	if apiKey == nil {
+		logAPIKeyAuthFailure(logger, r, "invalid")
+		writeAuthJSONError(w, http.StatusUnauthorized, "invalid api key")
+		return nil
+	}
+	if apiKey.IsExpired(time.Now().UTC()) {
+		logAPIKeyAuthFailure(logger, r, "expired")
+		writeAuthJSONError(w, http.StatusUnauthorized, "invalid api key")
+		return nil
+	}
+	return apiKey
 }
 
 func logAPIKeyAuthFailure(logger *slog.Logger, r *http.Request, reason string) {
@@ -261,37 +260,48 @@ func (u *APIKeyLastUsedUpdater) Enqueue(keyID int) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.ensureStateLocked()
-	if u.lastQueued == nil {
-		u.lastQueued = make(map[int]time.Time)
+	if u.lastUsedThrottledLocked(keyID, now) {
+		return false
 	}
-	if u.minInterval > 0 {
-		for queuedKeyID, queuedAt := range u.lastQueued {
-			if now.Sub(queuedAt) >= u.minInterval {
-				delete(u.lastQueued, queuedKeyID)
-			}
-		}
-		if last, ok := u.lastQueued[keyID]; ok && now.Sub(last) < u.minInterval {
-			return false
-		}
-	}
-	pending, ok := u.pending[keyID]
+	pending, ok := u.pendingForKeyLocked(keyID)
 	if !ok {
-		if u.pendingLimit > 0 && len(u.pending) >= u.pendingLimit {
-			u.logger.Warn("api key last-used pending buffer full; update not retained",
-				slog.Int("api_key_id", keyID),
-				slog.Int("pending_count", len(u.pending)),
-				slog.Int("pending_limit", u.pendingLimit),
-			)
-			return false
-		}
-		pending = &apiKeyLastUsedPending{}
-		u.pending[keyID] = pending
+		return false
 	}
 	if u.minInterval > 0 {
 		u.lastQueued[keyID] = now
 	}
 	u.schedulePendingLocked(keyID, pending, now)
 	return true
+}
+
+func (u *APIKeyLastUsedUpdater) lastUsedThrottledLocked(keyID int, now time.Time) bool {
+	if u.minInterval <= 0 {
+		return false
+	}
+	for queuedKeyID, queuedAt := range u.lastQueued {
+		if now.Sub(queuedAt) >= u.minInterval {
+			delete(u.lastQueued, queuedKeyID)
+		}
+	}
+	last, ok := u.lastQueued[keyID]
+	return ok && now.Sub(last) < u.minInterval
+}
+
+func (u *APIKeyLastUsedUpdater) pendingForKeyLocked(keyID int) (*apiKeyLastUsedPending, bool) {
+	if pending, ok := u.pending[keyID]; ok {
+		return pending, true
+	}
+	if u.pendingLimit > 0 && len(u.pending) >= u.pendingLimit {
+		u.logger.Warn("api key last-used pending buffer full; update not retained",
+			slog.Int("api_key_id", keyID),
+			slog.Int("pending_count", len(u.pending)),
+			slog.Int("pending_limit", u.pendingLimit),
+		)
+		return nil, false
+	}
+	pending := &apiKeyLastUsedPending{}
+	u.pending[keyID] = pending
+	return pending, true
 }
 
 func (u *APIKeyLastUsedUpdater) ensureStateLocked() {

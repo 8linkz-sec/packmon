@@ -983,6 +983,23 @@ func writeFeedMetrics(w *bufio.Writer, feedSyncTimeouts map[string]uint64, statu
 
 	_, _ = fmt.Fprintln(w, "# HELP packmon_feed_sync_status Current feed sync status as one-hot gauges per canonical status.")
 	_, _ = fmt.Fprintln(w, "# TYPE packmon_feed_sync_status gauge")
+	writeFeedSyncStatusValues(w, statuses)
+
+	_, _ = fmt.Fprintln(w, "# HELP packmon_feed_sync_timeout_total Feed sync attempts that failed due to timeouts since process start.")
+	_, _ = fmt.Fprintln(w, "# TYPE packmon_feed_sync_timeout_total counter")
+	for _, feed := range timeoutFeeds {
+		_, _ = fmt.Fprintf(w, "packmon_feed_sync_timeout_total{feed=%s} %d\n",
+			prometheusLabelValue(feed),
+			feedSyncTimeouts[feed],
+		)
+	}
+
+	_, _ = fmt.Fprintln(w, "# HELP packmon_feed_sync_duration_seconds Duration in seconds of the latest recorded feed sync attempt.")
+	_, _ = fmt.Fprintln(w, "# TYPE packmon_feed_sync_duration_seconds gauge")
+	writeFeedSyncDurationValues(w, statuses)
+}
+
+func writeFeedSyncStatusValues(w *bufio.Writer, statuses []db.FeedSyncStatus) {
 	for _, status := range statuses {
 		if strings.TrimSpace(status.FeedName) == "" {
 			continue
@@ -1003,18 +1020,9 @@ func writeFeedMetrics(w *bufio.Writer, feedSyncTimeouts map[string]uint64, statu
 			)
 		}
 	}
+}
 
-	_, _ = fmt.Fprintln(w, "# HELP packmon_feed_sync_timeout_total Feed sync attempts that failed due to timeouts since process start.")
-	_, _ = fmt.Fprintln(w, "# TYPE packmon_feed_sync_timeout_total counter")
-	for _, feed := range timeoutFeeds {
-		_, _ = fmt.Fprintf(w, "packmon_feed_sync_timeout_total{feed=%s} %d\n",
-			prometheusLabelValue(feed),
-			feedSyncTimeouts[feed],
-		)
-	}
-
-	_, _ = fmt.Fprintln(w, "# HELP packmon_feed_sync_duration_seconds Duration in seconds of the latest recorded feed sync attempt.")
-	_, _ = fmt.Fprintln(w, "# TYPE packmon_feed_sync_duration_seconds gauge")
+func writeFeedSyncDurationValues(w *bufio.Writer, statuses []db.FeedSyncStatus) {
 	for _, status := range statuses {
 		if strings.TrimSpace(status.FeedName) == "" || status.LastSyncDuration == nil {
 			continue
