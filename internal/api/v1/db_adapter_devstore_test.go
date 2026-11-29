@@ -66,6 +66,53 @@ func TestDBStoreAdapterDelegatesToBackingStore(t *testing.T) {
 
 	lookups := []PackageLookup{{Ecosystem: "npm", Name: "lodash", Version: "4.17.20"}}
 
+	assertDBAdapterVulnerabilityLookups(t, ctx, adapter, lookups)
+	assertDBAdapterMaliciousAndOptionalLookups(t, ctx, adapter, lookups)
+	assertDBAdapterFeedStatuses(t, ctx, adapter)
+	assertDBAdapterQueue(t, ctx, backing, adapter)
+	assertDBAdapterScanLog(t, ctx, adapter)
+	assertDBAdapterVulnerabilityAndMaliciousImports(t, ctx, adapter)
+	assertDBAdapterScoringImports(t, ctx, adapter)
+	assertDBAdapterEnrichment(t, ctx, adapter)
+	assertDBAdapterAuditExportAndDeletes(t, ctx, adapter)
+}
+
+// reputationFinderBackedStore augments the dev store with the optional
+// reputation finder capability so both adapter paths are exercised.
+type reputationFinderBackedStore struct {
+	*devstore.Store
+	calls int
+}
+
+func (s *reputationFinderBackedStore) FindReputationFindings(_ context.Context, _, _, _ string) ([]domain.Finding, error) {
+	s.calls++
+	return []domain.Finding{{Name: "flagged-package"}}, nil
+}
+
+func TestDBStoreAdapterFindReputationFindingsPaths(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	plain := NewDBStoreAdapter(devstore.NewStore())
+	findings, err := plain.FindReputationFindings(ctx, "npm", "lodash", "socket")
+	if err != nil || findings != nil {
+		t.Fatalf("FindReputationFindings(non-finder store) = %+v, %v; want nil, nil", findings, err)
+	}
+
+	backing := &reputationFinderBackedStore{Store: devstore.NewStore()}
+	finder := NewDBStoreAdapter(backing)
+	findings, err = finder.FindReputationFindings(ctx, "npm", "lodash", "socket")
+	if err != nil {
+		t.Fatalf("FindReputationFindings(finder store) error = %v", err)
+	}
+	if backing.calls != 1 || len(findings) != 1 || findings[0].Name != "flagged-package" {
+		t.Fatalf("FindReputationFindings(finder store) = %+v (calls %d), want delegated finding", findings, backing.calls)
+	}
+}
+
+func assertDBAdapterVulnerabilityLookups(t *testing.T, ctx context.Context, adapter *DBStoreAdapter, lookups []PackageLookup) {
+	t.Helper()
 	if err := adapter.UpsertVulnerability(ctx, &db.Vulnerability{
 		ID:       "CVE-2024-0001",
 		Summary:  "test vulnerability",
@@ -93,7 +140,10 @@ func TestDBStoreAdapterDelegatesToBackingStore(t *testing.T) {
 	if len(vulnerabilityBatch) != 1 || vulnerabilityBatch[0].AdvisoryID != "CVE-2024-0001" {
 		t.Fatalf("FindVulnerabilitiesBatch() = %+v, want persisted vulnerability", vulnerabilityBatch)
 	}
+}
 
+func assertDBAdapterMaliciousAndOptionalLookups(t *testing.T, ctx context.Context, adapter *DBStoreAdapter, lookups []PackageLookup) {
+	t.Helper()
 	if err := adapter.UpsertMaliciousFinding(ctx, &db.MaliciousFinding{
 		ID:        "MAL-0001",
 		Ecosystem: "npm",
@@ -137,7 +187,10 @@ func TestDBStoreAdapterDelegatesToBackingStore(t *testing.T) {
 	if lifecycleFindings != nil {
 		t.Fatalf("FindLifecycleFindingsBatch() = %+v, want nil devstore result", lifecycleFindings)
 	}
+}
 
+func assertDBAdapterFeedStatuses(t *testing.T, ctx context.Context, adapter *DBStoreAdapter) {
+	t.Helper()
 	if err := adapter.UpsertFeedSyncStatus(ctx, &db.FeedSyncStatus{
 		FeedName:       "osv",
 		LastSyncStatus: "success",
@@ -157,7 +210,10 @@ func TestDBStoreAdapterDelegatesToBackingStore(t *testing.T) {
 	if !foundOSV {
 		t.Fatalf("ListFeedSyncStatuses() = %+v, want upserted osv status", statuses)
 	}
+}
 
+func assertDBAdapterQueue(t *testing.T, ctx context.Context, backing *devstore.Store, adapter *DBStoreAdapter) {
+	t.Helper()
 	created, position, err := adapter.EnqueueRefresh(ctx, &db.RefreshJob{
 		Ecosystem: "npm",
 		Name:      "lodash",
@@ -194,7 +250,10 @@ func TestDBStoreAdapterDelegatesToBackingStore(t *testing.T) {
 	if len(auditRows) != 1 || auditRows[0].Action != "refresh_enqueue" {
 		t.Fatalf("admin audit rows = %+v, want persisted refresh_enqueue action", auditRows)
 	}
+}
 
+func assertDBAdapterScanLog(t *testing.T, ctx context.Context, adapter *DBStoreAdapter) {
+	t.Helper()
 	if err := adapter.InsertScanLog(ctx, &db.ScanLogEntry{
 		ScanID:         "scan-adapter-test",
 		RepoName:       "packmon",
@@ -210,7 +269,10 @@ func TestDBStoreAdapterDelegatesToBackingStore(t *testing.T) {
 	if scanLog == nil || scanLog.ScanID != "scan-adapter-test" || scanLog.RepoName != "packmon" || scanLog.IdempotencyKey != "adapter-idem-key" {
 		t.Fatalf("GetScanLogByIdempotencyKey() = %+v, want inserted scan log", scanLog)
 	}
+}
 
+func assertDBAdapterVulnerabilityAndMaliciousImports(t *testing.T, ctx context.Context, adapter *DBStoreAdapter) {
+	t.Helper()
 	imported, deleted, err := adapter.ImportVulnerabilityFeedWithAudit(ctx, "osv", []db.Vulnerability{{
 		ID:       "CVE-2024-0002",
 		Summary:  "imported vulnerability",
@@ -238,33 +300,11 @@ func TestDBStoreAdapterDelegatesToBackingStore(t *testing.T) {
 		t.Fatalf("imported vulnerability lookup = %+v, %v", importedVulnerabilities, err)
 	}
 
-	imported, deleted, err = adapter.ImportMaliciousFeedWithAudit(ctx, "openssf", []db.MaliciousFinding{{
-		ID:        "MAL-0002",
-		Ecosystem: "pypi",
-		Name:      "evil-wheel",
-		Versions:  json.RawMessage(`["2.0.0"]`),
-		Source:    "openssf",
-		RiskType:  "malware",
-		Severity:  "CRITICAL",
-		Summary:   "imported malicious finding",
-		CreatedBy: "feed",
-	}}, nil, nil, func(imported, deleted int) db.AdminAuditEntry {
-		if imported != 1 || deleted != 0 {
-			t.Errorf("malicious import audit counts = %d/%d, want 1/0", imported, deleted)
-		}
-		return adapterTestAudit("feed_import_openssf")
-	})
-	if err != nil {
-		t.Fatalf("ImportMaliciousFeedWithAudit() error = %v", err)
-	}
-	if imported != 1 || deleted != 0 {
-		t.Fatalf("ImportMaliciousFeedWithAudit() = %d/%d, want 1/0", imported, deleted)
-	}
-	importedMalicious, err := adapter.FindMalicious(ctx, "pypi", "evil-wheel", "2.0.0")
-	if err != nil || len(importedMalicious) != 1 || importedMalicious[0].AdvisoryID != "MAL-0002" {
-		t.Fatalf("imported malicious lookup = %+v, %v", importedMalicious, err)
-	}
+	assertDBAdapterMaliciousImport(t, ctx, adapter)
+}
 
+func assertDBAdapterScoringImports(t *testing.T, ctx context.Context, adapter *DBStoreAdapter) {
+	t.Helper()
 	updated, err := adapter.ImportVulnCheckWithAudit(ctx, "vulncheck", []db.VulnCheckEntry{{
 		CVEID:         "CVE-2024-0001",
 		ExploitExists: true,
@@ -292,36 +332,12 @@ func TestDBStoreAdapterDelegatesToBackingStore(t *testing.T) {
 	if updated != 0 {
 		t.Fatalf("ImportCISAKEVWithAudit() = %d, want devstore 0", updated)
 	}
-	updated, cleared, err := adapter.ReplaceCISAKEVWithAudit(ctx, "cisakev", []string{"CVE-2024-0001"}, nil, func(imported, deleted int) db.AdminAuditEntry {
-		if imported != 0 || deleted != 0 {
-			t.Errorf("CISA KEV replace audit counts = %d/%d, want devstore 0/0", imported, deleted)
-		}
-		return adapterTestAudit("feed_replace_cisakev")
-	})
-	if err != nil {
-		t.Fatalf("ReplaceCISAKEVWithAudit() error = %v", err)
-	}
-	if updated != 0 || cleared != 0 {
-		t.Fatalf("ReplaceCISAKEVWithAudit() = %d/%d, want devstore 0/0", updated, cleared)
-	}
-	updated, cleared, err = adapter.ImportEPSSWithAudit(ctx, "epss", []db.EPSSEntry{{
-		CVEID:      "CVE-2024-0001",
-		Score:      0.42,
-		Percentile: 0.9,
-	}}, nil, func(imported, deleted int) db.AdminAuditEntry {
-		if imported != 0 || deleted != 0 {
-			t.Errorf("EPSS audit counts = %d/%d, want devstore 0/0", imported, deleted)
-		}
-		return adapterTestAudit("feed_import_epss")
-	})
-	if err != nil {
-		t.Fatalf("ImportEPSSWithAudit() error = %v", err)
-	}
-	if updated != 0 || cleared != 0 {
-		t.Fatalf("ImportEPSSWithAudit() = %d/%d, want devstore 0/0", updated, cleared)
-	}
+	assertDBAdapterReplaceScoringImports(t, ctx, adapter)
+}
 
-	updated, err = adapter.EnrichVulnCheck(ctx, []db.VulnCheckEntry{{
+func assertDBAdapterEnrichment(t *testing.T, ctx context.Context, adapter *DBStoreAdapter) {
+	t.Helper()
+	updated, err := adapter.EnrichVulnCheck(ctx, []db.VulnCheckEntry{{
 		CVEID:         "CVE-2024-0001",
 		ExploitExists: true,
 	}})
@@ -338,7 +354,7 @@ func TestDBStoreAdapterDelegatesToBackingStore(t *testing.T) {
 	if updated != 0 {
 		t.Fatalf("SetCISAKEV() = %d, want devstore 0", updated)
 	}
-	cleared, err = adapter.ClearCISAKEV(ctx, []string{"CVE-2024-0001"})
+	cleared, err := adapter.ClearCISAKEV(ctx, []string{"CVE-2024-0001"})
 	if err != nil {
 		t.Fatalf("ClearCISAKEV() error = %v", err)
 	}
@@ -363,7 +379,10 @@ func TestDBStoreAdapterDelegatesToBackingStore(t *testing.T) {
 	if updated != 0 || cleared != 0 {
 		t.Fatalf("ReplaceEPSSScores() = %d/%d, want devstore 0/0", updated, cleared)
 	}
+}
 
+func assertDBAdapterAuditExportAndDeletes(t *testing.T, ctx context.Context, adapter *DBStoreAdapter) {
+	t.Helper()
 	if err := adapter.InsertAdminAuditLog(ctx, ptr(adapterTestAudit("adapter_direct_audit"))); err != nil {
 		t.Fatalf("InsertAdminAuditLog() error = %v", err)
 	}
@@ -394,36 +413,64 @@ func TestDBStoreAdapterDelegatesToBackingStore(t *testing.T) {
 	}
 }
 
-// reputationFinderBackedStore augments the dev store with the optional
-// reputation finder capability so both adapter paths are exercised.
-type reputationFinderBackedStore struct {
-	*devstore.Store
-	calls int
-}
-
-func (s *reputationFinderBackedStore) FindReputationFindings(_ context.Context, _, _, _ string) ([]domain.Finding, error) {
-	s.calls++
-	return []domain.Finding{{Name: "flagged-package"}}, nil
-}
-
-func TestDBStoreAdapterFindReputationFindingsPaths(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-
-	plain := NewDBStoreAdapter(devstore.NewStore())
-	findings, err := plain.FindReputationFindings(ctx, "npm", "lodash", "socket")
-	if err != nil || findings != nil {
-		t.Fatalf("FindReputationFindings(non-finder store) = %+v, %v; want nil, nil", findings, err)
-	}
-
-	backing := &reputationFinderBackedStore{Store: devstore.NewStore()}
-	finder := NewDBStoreAdapter(backing)
-	findings, err = finder.FindReputationFindings(ctx, "npm", "lodash", "socket")
+func assertDBAdapterMaliciousImport(t *testing.T, ctx context.Context, adapter *DBStoreAdapter) {
+	t.Helper()
+	imported, deleted, err := adapter.ImportMaliciousFeedWithAudit(ctx, "openssf", []db.MaliciousFinding{{
+		ID:        "MAL-0002",
+		Ecosystem: "pypi",
+		Name:      "evil-wheel",
+		Versions:  json.RawMessage(`["2.0.0"]`),
+		Source:    "openssf",
+		RiskType:  "malware",
+		Severity:  "CRITICAL",
+		Summary:   "imported malicious finding",
+		CreatedBy: "feed",
+	}}, nil, nil, func(imported, deleted int) db.AdminAuditEntry {
+		if imported != 1 || deleted != 0 {
+			t.Errorf("malicious import audit counts = %d/%d, want 1/0", imported, deleted)
+		}
+		return adapterTestAudit("feed_import_openssf")
+	})
 	if err != nil {
-		t.Fatalf("FindReputationFindings(finder store) error = %v", err)
+		t.Fatalf("ImportMaliciousFeedWithAudit() error = %v", err)
 	}
-	if backing.calls != 1 || len(findings) != 1 || findings[0].Name != "flagged-package" {
-		t.Fatalf("FindReputationFindings(finder store) = %+v (calls %d), want delegated finding", findings, backing.calls)
+	if imported != 1 || deleted != 0 {
+		t.Fatalf("ImportMaliciousFeedWithAudit() = %d/%d, want 1/0", imported, deleted)
+	}
+	importedMalicious, err := adapter.FindMalicious(ctx, "pypi", "evil-wheel", "2.0.0")
+	if err != nil || len(importedMalicious) != 1 || importedMalicious[0].AdvisoryID != "MAL-0002" {
+		t.Fatalf("imported malicious lookup = %+v, %v", importedMalicious, err)
+	}
+}
+
+func assertDBAdapterReplaceScoringImports(t *testing.T, ctx context.Context, adapter *DBStoreAdapter) {
+	t.Helper()
+	updated, cleared, err := adapter.ReplaceCISAKEVWithAudit(ctx, "cisakev", []string{"CVE-2024-0001"}, nil, func(imported, deleted int) db.AdminAuditEntry {
+		if imported != 0 || deleted != 0 {
+			t.Errorf("CISA KEV replace audit counts = %d/%d, want devstore 0/0", imported, deleted)
+		}
+		return adapterTestAudit("feed_replace_cisakev")
+	})
+	if err != nil {
+		t.Fatalf("ReplaceCISAKEVWithAudit() error = %v", err)
+	}
+	if updated != 0 || cleared != 0 {
+		t.Fatalf("ReplaceCISAKEVWithAudit() = %d/%d, want devstore 0/0", updated, cleared)
+	}
+	updated, cleared, err = adapter.ImportEPSSWithAudit(ctx, "epss", []db.EPSSEntry{{
+		CVEID:      "CVE-2024-0001",
+		Score:      0.42,
+		Percentile: 0.9,
+	}}, nil, func(imported, deleted int) db.AdminAuditEntry {
+		if imported != 0 || deleted != 0 {
+			t.Errorf("EPSS audit counts = %d/%d, want devstore 0/0", imported, deleted)
+		}
+		return adapterTestAudit("feed_import_epss")
+	})
+	if err != nil {
+		t.Fatalf("ImportEPSSWithAudit() error = %v", err)
+	}
+	if updated != 0 || cleared != 0 {
+		t.Fatalf("ImportEPSSWithAudit() = %d/%d, want devstore 0/0", updated, cleared)
 	}
 }

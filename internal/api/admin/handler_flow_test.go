@@ -1091,64 +1091,7 @@ func TestAdminPagesRenderWithAuthenticatedSession(t *testing.T) {
 		{name: "settings", target: "/admin/settings", call: handler.HandleAdminSettings, want: "development"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			req, _ := authenticatedAdminRequest(t, sm, http.MethodGet, tt.target)
-			rec := httptest.NewRecorder()
-			tt.call(rec, req)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("%s status = %d, want 200; body=%s", tt.target, rec.Code, rec.Body.String())
-			}
-			if !strings.Contains(rec.Body.String(), tt.want) {
-				t.Fatalf("%s body missing %q\nbody=%s", tt.target, tt.want, rec.Body.String())
-			}
-			body := rec.Body.String()
-			for _, want := range []string{
-				`<nav aria-label="Admin" class="flex flex-wrap gap-2 text-sm">`,
-				`href="/admin/advisories"`,
-				`href="/admin/settings"`,
-				`aria-current="page"`,
-				`class="shrink-0 inline-flex min-h-8 items-center rounded-md border px-3 py-1.5 pm-focus-ring`,
-			} {
-				if !strings.Contains(body, want) {
-					t.Fatalf("%s body missing responsive admin nav marker %q\nbody=%s", tt.target, want, body)
-				}
-			}
-			if strings.Contains(body, `class="flex space-x-6 text-sm"`) {
-				t.Fatalf("%s body still renders non-wrapping admin nav\nbody=%s", tt.target, body)
-			}
-			if tt.name == "dashboard" {
-				for _, want := range []string{
-					`href="/search?finding=malicious"`,
-					`href="/search?finding=supply_chain_risk"`,
-					`href="/search?finding=lifecycle"`,
-					`border-danger`,
-				} {
-					if !strings.Contains(body, want) {
-						t.Fatalf("admin dashboard body missing risk finding marker %q\nbody=%s", want, body)
-					}
-				}
-			}
-			if tt.name == "feeds" {
-				for _, want := range []string{
-					"data-feed-sync-now",
-					`data-feed-sync-flash-target="#admin-feed-flash"`,
-				} {
-					if !strings.Contains(body, want) {
-						t.Fatalf("%s body missing externalized htmx sync marker %q\nbody=%s", tt.target, want, body)
-					}
-				}
-			}
-			if tt.name == "keys" && !strings.Contains(body, "Maximum 365 days") {
-				t.Fatalf("%s body missing API-key expiry duration hint\nbody=%s", tt.target, body)
-			}
-			if tt.name == "advisories" && !strings.Contains(body, "apply to all versions") {
-				t.Fatalf("%s body missing manual vulnerability version-scope warning\nbody=%s", tt.target, body)
-			}
-			if tt.name == "advisories" && strings.Contains(body, `value="docker"`) {
-				t.Fatalf("%s body exposes Docker as manual advisory scan coverage\nbody=%s", tt.target, body)
-			}
-			if tt.name == "advisories" && strings.Contains(body, `value="chocolatey"`) {
-				t.Fatalf("%s body exposes Chocolatey as manual advisory scan coverage\nbody=%s", tt.target, body)
-			}
+			assertAdminPageRendered(t, sm, tt.target, tt.call, tt.want, tt.name)
 		})
 	}
 }
@@ -4049,5 +3992,87 @@ func keyDeleteMutationCase(now, revokedAt time.Time) keyMutationCase {
 			"created_at": now.Format(time.RFC3339),
 			"revoked_at": revokedAt.Format(time.RFC3339),
 		},
+	}
+}
+
+func assertAdminPageRendered(t *testing.T, sm *auth.SessionManager, target string, call func(http.ResponseWriter, *http.Request), wantContent, name string) {
+	t.Helper()
+	req, _ := authenticatedAdminRequest(t, sm, http.MethodGet, target)
+	rec := httptest.NewRecorder()
+	call(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%s status = %d, want 200; body=%s", target, rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), wantContent) {
+		t.Fatalf("%s body missing %q\nbody=%s", target, wantContent, rec.Body.String())
+	}
+	body := rec.Body.String()
+	assertResponsiveAdminNav(t, target, body)
+	assertAdminPageSpecificContent(t, name, target, body)
+}
+
+func assertResponsiveAdminNav(t *testing.T, target, body string) {
+	t.Helper()
+	for _, want := range []string{
+		`<nav aria-label="Admin" class="flex flex-wrap gap-2 text-sm">`,
+		`href="/admin/advisories"`,
+		`href="/admin/settings"`,
+		`aria-current="page"`,
+		`class="shrink-0 inline-flex min-h-8 items-center rounded-md border px-3 py-1.5 pm-focus-ring`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("%s body missing responsive admin nav marker %q\nbody=%s", target, want, body)
+		}
+	}
+	if strings.Contains(body, `class="flex space-x-6 text-sm"`) {
+		t.Fatalf("%s body still renders non-wrapping admin nav\nbody=%s", target, body)
+	}
+}
+
+func assertAdminPageSpecificContent(t *testing.T, name, target, body string) {
+	t.Helper()
+	if name == "dashboard" {
+		assertAdminDashboardRiskLinks(t, body)
+	}
+	if name == "feeds" {
+		assertAdminFeedSyncMarkers(t, target, body)
+	}
+	if name == "keys" && !strings.Contains(body, "Maximum 365 days") {
+		t.Fatalf("%s body missing API-key expiry duration hint\nbody=%s", target, body)
+	}
+	if name == "advisories" && !strings.Contains(body, "apply to all versions") {
+		t.Fatalf("%s body missing manual vulnerability version-scope warning\nbody=%s", target, body)
+	}
+	if name == "advisories" && strings.Contains(body, `value="docker"`) {
+		t.Fatalf("%s body exposes Docker as manual advisory scan coverage\nbody=%s", target, body)
+	}
+	if name == "advisories" && strings.Contains(body, `value="chocolatey"`) {
+		t.Fatalf("%s body exposes Chocolatey as manual advisory scan coverage\nbody=%s", target, body)
+	}
+}
+
+func assertAdminDashboardRiskLinks(t *testing.T, body string) {
+	t.Helper()
+	for _, want := range []string{
+		`href="/search?finding=malicious"`,
+		`href="/search?finding=supply_chain_risk"`,
+		`href="/search?finding=lifecycle"`,
+		`border-danger`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("admin dashboard body missing risk finding marker %q\nbody=%s", want, body)
+		}
+	}
+}
+
+func assertAdminFeedSyncMarkers(t *testing.T, target, body string) {
+	t.Helper()
+	for _, want := range []string{
+		"data-feed-sync-now",
+		`data-feed-sync-flash-target="#admin-feed-flash"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("%s body missing externalized htmx sync marker %q\nbody=%s", target, want, body)
+		}
 	}
 }

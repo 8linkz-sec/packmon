@@ -271,172 +271,7 @@ func TestF068RegisterRoutesDispatchesEveryPOSTMutation(t *testing.T) {
 		t.Fatalf("HashPassword: %v", err)
 	}
 
-	cases := []f068RouteCase{
-		{
-			name: "login", path: "/admin/login", auditAction: "login_success", wantLocation: "/admin/", login: true,
-			setup: func(*testing.T, *adminFlowStoreStub) url.Values {
-				return url.Values{"username": {"admin"}, "password": {"current-password"}}
-			},
-			assertState: func(t *testing.T, _ *adminFlowStoreStub, sm *auth.SessionManager, _ *http.Request, rec *httptest.ResponseRecorder) {
-				cookie := f068AdminSessionCookie(rec)
-				if cookie == nil {
-					t.Fatal("login did not issue an admin session cookie")
-				}
-				lookup := httptest.NewRequest(http.MethodGet, "/admin/", nil)
-				lookup.AddCookie(cookie)
-				if sess := sm.Get(lookup); sess == nil || !sess.Admin {
-					t.Fatalf("login session = %+v, want authenticated admin", sess)
-				}
-			},
-		},
-		{
-			name: "logout", path: "/admin/logout", auditAction: "logout", targetAction: "logout", wantLocation: "/admin/login",
-			setup: func(*testing.T, *adminFlowStoreStub) url.Values { return url.Values{} },
-			assertState: func(t *testing.T, _ *adminFlowStoreStub, sm *auth.SessionManager, req *http.Request, _ *httptest.ResponseRecorder) {
-				if sess := sm.Get(req); sess != nil {
-					t.Fatalf("logout retained session %+v", sess)
-				}
-			},
-		},
-		{
-			name: "feed save", path: "/admin/feeds/save", auditAction: "feed_config_save", targetAction: "feed_config_save", wantLocation: "/admin/feeds?msg=" + url.QueryEscape(web.Message("admin.feeds.flash.saved_applied")),
-			setup: func(*testing.T, *adminFlowStoreStub) url.Values {
-				return url.Values{"feed_name": {"osv"}, "enabled": {"on"}, "mode": {"self"}, "sync_interval": {"45m"}}
-			},
-			assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
-				cfg, err := store.GetFeedConfig(context.Background(), "osv")
-				if err != nil || cfg == nil || !cfg.Enabled || cfg.Mode != "self" || cfg.SyncInterval == nil || *cfg.SyncInterval != 45*time.Minute {
-					t.Fatalf("saved feed config = %+v, err %v", cfg, err)
-				}
-			},
-		},
-		{
-			name: "feed reset", path: "/admin/feeds/reset", auditAction: "feed_config_reset", targetAction: "feed_config_reset", wantLocation: "/admin/feeds?msg=" + url.QueryEscape(web.Message("admin.feeds.flash.reset_applied")),
-			setup: func(t *testing.T, store *adminFlowStoreStub) url.Values {
-				interval := 30 * time.Minute
-				if err := store.UpsertFeedConfig(context.Background(), &db.FeedConfig{FeedName: "osv", Enabled: true, Mode: "self", SyncInterval: &interval}); err != nil {
-					t.Fatalf("seed feed config: %v", err)
-				}
-				return url.Values{"feed_name": {"osv"}, "confirm_reset": {"on"}}
-			},
-			assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
-				cfg, err := store.GetFeedConfig(context.Background(), "osv")
-				if err != nil || cfg != nil {
-					t.Fatalf("feed config after reset = %+v, err %v; want nil", cfg, err)
-				}
-			},
-		},
-		{
-			name: "feed sync", path: "/admin/feeds/sync", auditAction: "feed_sync_trigger", targetAction: "feed_sync_trigger", wantLocation: "/admin/feeds?msg=" + url.QueryEscape(web.Message("admin.feeds.sync.flash.started", "OSV")),
-			setup: func(*testing.T, *adminFlowStoreStub) url.Values { return url.Values{"feed_name": {"osv"}} },
-			assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
-				status, err := store.GetFeedSyncStatus(context.Background(), "osv")
-				if err != nil || status == nil || status.LastSyncStatus != "running" {
-					t.Fatalf("manual sync status = %+v, err %v; want running", status, err)
-				}
-			},
-		},
-		f068QueueRouteCase("queue purge", "/admin/queue/purge", "queue_purge", db.RefreshStatusDone, "", ""),
-		f068QueueRouteCase("queue priority", "/admin/queue/priority", "queue_priority_update", db.RefreshStatusPending, "0", db.RefreshStatusPending),
-		f068QueueRouteCase("queue pause", "/admin/queue/pause", "queue_pause", db.RefreshStatusPending, "", db.RefreshStatusPaused),
-		f068QueueRouteCase("queue resume", "/admin/queue/resume", "queue_resume", db.RefreshStatusPaused, "", db.RefreshStatusPending),
-		f068QueueRouteCase("queue retry", "/admin/queue/retry", "queue_retry", db.RefreshStatusError, "", db.RefreshStatusPending),
-		f068QueueRouteCase("queue clear", "/admin/queue/clear", "queue_clear", db.RefreshStatusPending, "", ""),
-		{
-			name: "key create", path: "/admin/keys/create", auditAction: "api_key_create", targetAction: "api_key_create", wantLocation: "/admin/keys?msg=" + url.QueryEscape(web.Message("admin.keys.flash.created")),
-			setup: func(*testing.T, *adminFlowStoreStub) url.Values {
-				return url.Values{"name": {"route-created"}, "expires_in_days": {"1"}, "current_password": {"current-password"}, apiKeyCreateNonceField: {"route-nonce"}}
-			},
-			assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
-				keys, err := store.ListAPIKeys(context.Background())
-				if err != nil || len(keys) != 1 || keys[0].Name != "route-created" {
-					t.Fatalf("keys after create = %+v, err %v", keys, err)
-				}
-			},
-		},
-		{
-			name: "key revoke", path: "/admin/keys/revoke", auditAction: "api_key_revoke", targetAction: "api_key_revoke", wantLocation: "/admin/keys?msg=" + url.QueryEscape(web.Message("admin.keys.flash.revoked")),
-			setup: func(_ *testing.T, store *adminFlowStoreStub) url.Values {
-				store.apiKeys = []db.APIKey{{ID: 41, Name: "route-revoke", KeyHash: "hash", CreatedAt: time.Now().UTC()}}
-				return url.Values{"key_id": {"41"}}
-			},
-			assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
-				keys, err := store.ListAPIKeys(context.Background())
-				if err != nil || len(keys) != 1 || keys[0].RevokedAt == nil {
-					t.Fatalf("keys after revoke = %+v, err %v", keys, err)
-				}
-			},
-		},
-		{
-			name: "key delete", path: "/admin/keys/delete", auditAction: "api_key_delete", targetAction: "api_key_delete", wantLocation: "/admin/keys?msg=" + url.QueryEscape(web.Message("admin.keys.flash.deleted")),
-			setup: func(_ *testing.T, store *adminFlowStoreStub) url.Values {
-				now := time.Now().UTC()
-				store.apiKeys = []db.APIKey{{ID: 42, Name: "route-delete", KeyHash: "hash", CreatedAt: now, RevokedAt: &now}}
-				return url.Values{"key_id": {"42"}}
-			},
-			assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
-				keys, err := store.ListAPIKeys(context.Background())
-				if err != nil || len(keys) != 0 {
-					t.Fatalf("keys after delete = %+v, err %v", keys, err)
-				}
-			},
-		},
-		{
-			name: "advisory create", path: "/admin/advisories/create", auditAction: "advisory_create", targetAction: "advisory_create", wantLocation: "/admin/advisories?msg=" + url.QueryEscape(web.Message("admin.advisories.flash.created")),
-			setup: func(*testing.T, *adminFlowStoreStub) url.Values {
-				return url.Values{"id": {"manual:f068-route"}, "finding_type": {"vulnerability"}, "ecosystem": {"npm"}, "name": {"route-package"}, "severity": {"HIGH"}, "summary": {"route advisory"}}
-			},
-			assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
-				rows, err := store.ListManualAdvisories(context.Background(), 10)
-				if err != nil || len(rows) != 1 || rows[0].ID != "manual:f068-route" {
-					t.Fatalf("advisories after create = %+v, err %v", rows, err)
-				}
-			},
-		},
-		{
-			name: "advisory delete", path: "/admin/advisories/delete", auditAction: "advisory_delete", targetAction: "advisory_delete", wantLocation: "/admin/advisories?msg=" + url.QueryEscape(web.Message("admin.advisories.flash.deleted")),
-			setup: func(_ *testing.T, store *adminFlowStoreStub) url.Values {
-				store.manual["manual:f068-delete"] = db.ManualAdvisory{ID: "manual:f068-delete", FindingType: "vulnerability", Ecosystem: "npm", Name: "delete-package", Severity: "LOW", Summary: "delete me"}
-				return url.Values{"id": {"manual:f068-delete"}, "confirm_id": {"manual:f068-delete"}}
-			},
-			assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
-				rows, err := store.ListManualAdvisories(context.Background(), 10)
-				if err != nil || len(rows) != 0 {
-					t.Fatalf("advisories after delete = %+v, err %v", rows, err)
-				}
-			},
-		},
-		{
-			name: "system settings", path: "/admin/settings/system", auditAction: "system_settings_save", targetAction: "system_settings_save", wantLocation: "/admin/settings?msg=" + url.QueryEscape(web.Message("admin.settings.flash.saved")),
-			setup: func(*testing.T, *adminFlowStoreStub) url.Values {
-				return url.Values{"block_threshold": {"HIGH"}, "rate_limit_per_minute": {"121"}, "rate_limit_burst": {"31"}}
-			},
-			assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
-				settings, err := store.GetSystemSettings(context.Background())
-				if err != nil || settings == nil || settings.BlockThreshold != "HIGH" || settings.RateLimitPerMinute != 121 || settings.RateLimitBurst != 31 {
-					t.Fatalf("system settings = %+v, err %v", settings, err)
-				}
-			},
-		},
-		{
-			name: "password change", path: "/admin/settings/password", auditAction: "password_change", targetAction: "password_change", wantLocation: "/admin/settings?msg=" + url.QueryEscape(web.Message("admin.settings.flash.password_changed")),
-			setup: func(*testing.T, *adminFlowStoreStub) url.Values {
-				return url.Values{"current_password": {"current-password"}, "new_password": {"new-route-password-123"}, "confirm_password": {"new-route-password-123"}}
-			},
-			assertState: func(t *testing.T, store *adminFlowStoreStub, sm *auth.SessionManager, req *http.Request, rec *httptest.ResponseRecorder) {
-				current, err := store.GetAdminAuth(context.Background())
-				if err != nil || current == nil || !auth.CheckPassword(current.PasswordHash, "new-route-password-123") {
-					t.Fatalf("admin auth after password change = %+v, err %v", current, err)
-				}
-				if sess := sm.Get(req); sess != nil {
-					t.Fatalf("password change retained old session %+v", sess)
-				}
-				if f068AdminSessionCookie(rec) == nil {
-					t.Fatal("password change did not issue replacement admin session")
-				}
-			},
-		},
-	}
+	cases := f068RouteCases()
 
 	if len(cases) != 18 {
 		t.Fatalf("POST route matrix has %d cases, want 18", len(cases))
@@ -444,40 +279,7 @@ func TestF068RegisterRoutesDispatchesEveryPOSTMutation(t *testing.T) {
 
 	for index, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.login {
-				f068AssertLoginCSRFContracts(t, passwordHash)
-			} else if tc.path == "/admin/logout" {
-				f068AssertLogoutCSRFContracts(t, passwordHash)
-			} else {
-				f068AssertProtectedRouteGates(t, passwordHash, tc, index)
-			}
-
-			store, mux, sm, callbacks, cancel := f068RouteFixture(t, passwordHash)
-			defer cancel()
-			values := tc.setup(t, store)
-			var req *http.Request
-			if tc.login {
-				req = f068LoginRequest(t, sm, tc.path, values)
-			} else {
-				var sess *auth.Session
-				req, sess = authenticatedAdminFormRequest(t, sm, tc.path, values)
-				if tc.path == "/admin/keys/create" {
-					sm.SetFlash(sess.ID, apiKeyCreateNonceFlashKey, values.Get(apiKeyCreateNonceField))
-				}
-			}
-			correlationID := fmt.Sprintf("f068-route-%02d-success", index+1)
-			req = req.WithContext(requestctx.ContextWithCorrelationID(req.Context(), correlationID))
-			rec := httptest.NewRecorder()
-
-			mux.ServeHTTP(rec, req)
-
-			if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != tc.wantLocation {
-				t.Fatalf("POST %s = %d %q, want 303 %q; body=%s", tc.path, rec.Code, rec.Header().Get("Location"), tc.wantLocation, rec.Body.String())
-			}
-			f068WaitForCallback(t, tc.auditAction, callbacks)
-			f068AssertCallbackCounts(t, callbacks, tc.auditAction)
-			f068AssertSingleAudit(t, store, tc.auditAction, correlationID)
-			tc.assertState(t, store, sm, req, rec)
+			f068AssertRouteCase(t, passwordHash, tc, index)
 		})
 	}
 }
@@ -897,5 +699,260 @@ func f068AssertSingleAudit(t *testing.T, store *adminFlowStoreStub, action, corr
 	}
 	if len(audit) != 1 || audit[0].Action != action || audit[0].CorrelationID != correlationID {
 		t.Fatalf("audit after %s = %+v, want exactly one action with correlation %q", action, audit, correlationID)
+	}
+}
+
+func f068AssertRouteCase(t *testing.T, passwordHash string, tc f068RouteCase, index int) {
+	t.Helper()
+	if tc.login {
+		f068AssertLoginCSRFContracts(t, passwordHash)
+	} else if tc.path == "/admin/logout" {
+		f068AssertLogoutCSRFContracts(t, passwordHash)
+	} else {
+		f068AssertProtectedRouteGates(t, passwordHash, tc, index)
+	}
+
+	store, mux, sm, callbacks, cancel := f068RouteFixture(t, passwordHash)
+	defer cancel()
+	values := tc.setup(t, store)
+	var req *http.Request
+	if tc.login {
+		req = f068LoginRequest(t, sm, tc.path, values)
+	} else {
+		var sess *auth.Session
+		req, sess = authenticatedAdminFormRequest(t, sm, tc.path, values)
+		if tc.path == "/admin/keys/create" {
+			sm.SetFlash(sess.ID, apiKeyCreateNonceFlashKey, values.Get(apiKeyCreateNonceField))
+		}
+	}
+	correlationID := fmt.Sprintf("f068-route-%02d-success", index+1)
+	req = req.WithContext(requestctx.ContextWithCorrelationID(req.Context(), correlationID))
+	rec := httptest.NewRecorder()
+
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != tc.wantLocation {
+		t.Fatalf("POST %s = %d %q, want 303 %q; body=%s", tc.path, rec.Code, rec.Header().Get("Location"), tc.wantLocation, rec.Body.String())
+	}
+	f068WaitForCallback(t, tc.auditAction, callbacks)
+	f068AssertCallbackCounts(t, callbacks, tc.auditAction)
+	f068AssertSingleAudit(t, store, tc.auditAction, correlationID)
+	tc.assertState(t, store, sm, req, rec)
+}
+
+func f068RouteCases() []f068RouteCase {
+	return []f068RouteCase{
+		f068LoginRouteCase(),
+		f068LogoutRouteCase(),
+		f068FeedSaveRouteCase(),
+		f068FeedResetRouteCase(),
+		f068FeedSyncRouteCase(),
+		f068QueueRouteCase("queue purge", "/admin/queue/purge", "queue_purge", db.RefreshStatusDone, "", ""),
+		f068QueueRouteCase("queue priority", "/admin/queue/priority", "queue_priority_update", db.RefreshStatusPending, "0", db.RefreshStatusPending),
+		f068QueueRouteCase("queue pause", "/admin/queue/pause", "queue_pause", db.RefreshStatusPending, "", db.RefreshStatusPaused),
+		f068QueueRouteCase("queue resume", "/admin/queue/resume", "queue_resume", db.RefreshStatusPaused, "", db.RefreshStatusPending),
+		f068QueueRouteCase("queue retry", "/admin/queue/retry", "queue_retry", db.RefreshStatusError, "", db.RefreshStatusPending),
+		f068QueueRouteCase("queue clear", "/admin/queue/clear", "queue_clear", db.RefreshStatusPending, "", ""),
+		f068KeyCreateRouteCase(),
+		f068KeyRevokeRouteCase(),
+		f068KeyDeleteRouteCase(),
+		f068AdvisoryCreateRouteCase(),
+		f068AdvisoryDeleteRouteCase(),
+		f068SystemSettingsRouteCase(),
+		f068PasswordChangeRouteCase(),
+	}
+}
+
+func f068LoginRouteCase() f068RouteCase {
+	return f068RouteCase{
+		name: "login", path: "/admin/login", auditAction: "login_success", wantLocation: "/admin/", login: true,
+		setup: func(*testing.T, *adminFlowStoreStub) url.Values {
+			return url.Values{"username": {"admin"}, "password": {"current-password"}}
+		},
+		assertState: func(t *testing.T, _ *adminFlowStoreStub, sm *auth.SessionManager, _ *http.Request, rec *httptest.ResponseRecorder) {
+			cookie := f068AdminSessionCookie(rec)
+			if cookie == nil {
+				t.Fatal("login did not issue an admin session cookie")
+			}
+			lookup := httptest.NewRequest(http.MethodGet, "/admin/", nil)
+			lookup.AddCookie(cookie)
+			if sess := sm.Get(lookup); sess == nil || !sess.Admin {
+				t.Fatalf("login session = %+v, want authenticated admin", sess)
+			}
+		},
+	}
+}
+
+func f068LogoutRouteCase() f068RouteCase {
+	return f068RouteCase{
+		name: "logout", path: "/admin/logout", auditAction: "logout", targetAction: "logout", wantLocation: "/admin/login",
+		setup: func(*testing.T, *adminFlowStoreStub) url.Values { return url.Values{} },
+		assertState: func(t *testing.T, _ *adminFlowStoreStub, sm *auth.SessionManager, req *http.Request, _ *httptest.ResponseRecorder) {
+			if sess := sm.Get(req); sess != nil {
+				t.Fatalf("logout retained session %+v", sess)
+			}
+		},
+	}
+}
+
+func f068FeedSaveRouteCase() f068RouteCase {
+	return f068RouteCase{
+		name: "feed save", path: "/admin/feeds/save", auditAction: "feed_config_save", targetAction: "feed_config_save", wantLocation: "/admin/feeds?msg=" + url.QueryEscape(web.Message("admin.feeds.flash.saved_applied")),
+		setup: func(*testing.T, *adminFlowStoreStub) url.Values {
+			return url.Values{"feed_name": {"osv"}, "enabled": {"on"}, "mode": {"self"}, "sync_interval": {"45m"}}
+		},
+		assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
+			cfg, err := store.GetFeedConfig(context.Background(), "osv")
+			if err != nil || cfg == nil || !cfg.Enabled || cfg.Mode != "self" || cfg.SyncInterval == nil || *cfg.SyncInterval != 45*time.Minute {
+				t.Fatalf("saved feed config = %+v, err %v", cfg, err)
+			}
+		},
+	}
+}
+
+func f068FeedResetRouteCase() f068RouteCase {
+	return f068RouteCase{
+		name: "feed reset", path: "/admin/feeds/reset", auditAction: "feed_config_reset", targetAction: "feed_config_reset", wantLocation: "/admin/feeds?msg=" + url.QueryEscape(web.Message("admin.feeds.flash.reset_applied")),
+		setup: func(t *testing.T, store *adminFlowStoreStub) url.Values {
+			interval := 30 * time.Minute
+			if err := store.UpsertFeedConfig(context.Background(), &db.FeedConfig{FeedName: "osv", Enabled: true, Mode: "self", SyncInterval: &interval}); err != nil {
+				t.Fatalf("seed feed config: %v", err)
+			}
+			return url.Values{"feed_name": {"osv"}, "confirm_reset": {"on"}}
+		},
+		assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
+			cfg, err := store.GetFeedConfig(context.Background(), "osv")
+			if err != nil || cfg != nil {
+				t.Fatalf("feed config after reset = %+v, err %v; want nil", cfg, err)
+			}
+		},
+	}
+}
+
+func f068FeedSyncRouteCase() f068RouteCase {
+	return f068RouteCase{
+		name: "feed sync", path: "/admin/feeds/sync", auditAction: "feed_sync_trigger", targetAction: "feed_sync_trigger", wantLocation: "/admin/feeds?msg=" + url.QueryEscape(web.Message("admin.feeds.sync.flash.started", "OSV")),
+		setup: func(*testing.T, *adminFlowStoreStub) url.Values { return url.Values{"feed_name": {"osv"}} },
+		assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
+			status, err := store.GetFeedSyncStatus(context.Background(), "osv")
+			if err != nil || status == nil || status.LastSyncStatus != "running" {
+				t.Fatalf("manual sync status = %+v, err %v; want running", status, err)
+			}
+		},
+	}
+}
+
+func f068KeyCreateRouteCase() f068RouteCase {
+	return f068RouteCase{
+		name: "key create", path: "/admin/keys/create", auditAction: "api_key_create", targetAction: "api_key_create", wantLocation: "/admin/keys?msg=" + url.QueryEscape(web.Message("admin.keys.flash.created")),
+		setup: func(*testing.T, *adminFlowStoreStub) url.Values {
+			return url.Values{"name": {"route-created"}, "expires_in_days": {"1"}, "current_password": {"current-password"}, apiKeyCreateNonceField: {"route-nonce"}}
+		},
+		assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
+			keys, err := store.ListAPIKeys(context.Background())
+			if err != nil || len(keys) != 1 || keys[0].Name != "route-created" {
+				t.Fatalf("keys after create = %+v, err %v", keys, err)
+			}
+		},
+	}
+}
+
+func f068KeyRevokeRouteCase() f068RouteCase {
+	return f068RouteCase{
+		name: "key revoke", path: "/admin/keys/revoke", auditAction: "api_key_revoke", targetAction: "api_key_revoke", wantLocation: "/admin/keys?msg=" + url.QueryEscape(web.Message("admin.keys.flash.revoked")),
+		setup: func(_ *testing.T, store *adminFlowStoreStub) url.Values {
+			store.apiKeys = []db.APIKey{{ID: 41, Name: "route-revoke", KeyHash: "hash", CreatedAt: time.Now().UTC()}}
+			return url.Values{"key_id": {"41"}}
+		},
+		assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
+			keys, err := store.ListAPIKeys(context.Background())
+			if err != nil || len(keys) != 1 || keys[0].RevokedAt == nil {
+				t.Fatalf("keys after revoke = %+v, err %v", keys, err)
+			}
+		},
+	}
+}
+
+func f068KeyDeleteRouteCase() f068RouteCase {
+	return f068RouteCase{
+		name: "key delete", path: "/admin/keys/delete", auditAction: "api_key_delete", targetAction: "api_key_delete", wantLocation: "/admin/keys?msg=" + url.QueryEscape(web.Message("admin.keys.flash.deleted")),
+		setup: func(_ *testing.T, store *adminFlowStoreStub) url.Values {
+			now := time.Now().UTC()
+			store.apiKeys = []db.APIKey{{ID: 42, Name: "route-delete", KeyHash: "hash", CreatedAt: now, RevokedAt: &now}}
+			return url.Values{"key_id": {"42"}}
+		},
+		assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
+			keys, err := store.ListAPIKeys(context.Background())
+			if err != nil || len(keys) != 0 {
+				t.Fatalf("keys after delete = %+v, err %v", keys, err)
+			}
+		},
+	}
+}
+
+func f068AdvisoryCreateRouteCase() f068RouteCase {
+	return f068RouteCase{
+		name: "advisory create", path: "/admin/advisories/create", auditAction: "advisory_create", targetAction: "advisory_create", wantLocation: "/admin/advisories?msg=" + url.QueryEscape(web.Message("admin.advisories.flash.created")),
+		setup: func(*testing.T, *adminFlowStoreStub) url.Values {
+			return url.Values{"id": {"manual:f068-route"}, "finding_type": {"vulnerability"}, "ecosystem": {"npm"}, "name": {"route-package"}, "severity": {"HIGH"}, "summary": {"route advisory"}}
+		},
+		assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
+			rows, err := store.ListManualAdvisories(context.Background(), 10)
+			if err != nil || len(rows) != 1 || rows[0].ID != "manual:f068-route" {
+				t.Fatalf("advisories after create = %+v, err %v", rows, err)
+			}
+		},
+	}
+}
+
+func f068AdvisoryDeleteRouteCase() f068RouteCase {
+	return f068RouteCase{
+		name: "advisory delete", path: "/admin/advisories/delete", auditAction: "advisory_delete", targetAction: "advisory_delete", wantLocation: "/admin/advisories?msg=" + url.QueryEscape(web.Message("admin.advisories.flash.deleted")),
+		setup: func(_ *testing.T, store *adminFlowStoreStub) url.Values {
+			store.manual["manual:f068-delete"] = db.ManualAdvisory{ID: "manual:f068-delete", FindingType: "vulnerability", Ecosystem: "npm", Name: "delete-package", Severity: "LOW", Summary: "delete me"}
+			return url.Values{"id": {"manual:f068-delete"}, "confirm_id": {"manual:f068-delete"}}
+		},
+		assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
+			rows, err := store.ListManualAdvisories(context.Background(), 10)
+			if err != nil || len(rows) != 0 {
+				t.Fatalf("advisories after delete = %+v, err %v", rows, err)
+			}
+		},
+	}
+}
+
+func f068SystemSettingsRouteCase() f068RouteCase {
+	return f068RouteCase{
+		name: "system settings", path: "/admin/settings/system", auditAction: "system_settings_save", targetAction: "system_settings_save", wantLocation: "/admin/settings?msg=" + url.QueryEscape(web.Message("admin.settings.flash.saved")),
+		setup: func(*testing.T, *adminFlowStoreStub) url.Values {
+			return url.Values{"block_threshold": {"HIGH"}, "rate_limit_per_minute": {"121"}, "rate_limit_burst": {"31"}}
+		},
+		assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
+			settings, err := store.GetSystemSettings(context.Background())
+			if err != nil || settings == nil || settings.BlockThreshold != "HIGH" || settings.RateLimitPerMinute != 121 || settings.RateLimitBurst != 31 {
+				t.Fatalf("system settings = %+v, err %v", settings, err)
+			}
+		},
+	}
+}
+
+func f068PasswordChangeRouteCase() f068RouteCase {
+	return f068RouteCase{
+		name: "password change", path: "/admin/settings/password", auditAction: "password_change", targetAction: "password_change", wantLocation: "/admin/settings?msg=" + url.QueryEscape(web.Message("admin.settings.flash.password_changed")),
+		setup: func(*testing.T, *adminFlowStoreStub) url.Values {
+			return url.Values{"current_password": {"current-password"}, "new_password": {"new-route-password-123"}, "confirm_password": {"new-route-password-123"}}
+		},
+		assertState: func(t *testing.T, store *adminFlowStoreStub, sm *auth.SessionManager, req *http.Request, rec *httptest.ResponseRecorder) {
+			current, err := store.GetAdminAuth(context.Background())
+			if err != nil || current == nil || !auth.CheckPassword(current.PasswordHash, "new-route-password-123") {
+				t.Fatalf("admin auth after password change = %+v, err %v", current, err)
+			}
+			if sess := sm.Get(req); sess != nil {
+				t.Fatalf("password change retained old session %+v", sess)
+			}
+			if f068AdminSessionCookie(rec) == nil {
+				t.Fatal("password change did not issue replacement admin session")
+			}
+		},
 	}
 }

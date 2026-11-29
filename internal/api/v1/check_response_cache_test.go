@@ -277,98 +277,7 @@ func snapshotCheckReplayCounters(store *cacheReplayCountingStore) checkReplayCou
 func TestHandleCheck_IdempotencyReplayRebuildsAfterCacheExpiryOrEviction(t *testing.T) {
 	for _, mode := range []string{"expired", "evicted"} {
 		t.Run(mode, func(t *testing.T) {
-			store := &cacheReplayCountingStore{stubStore: &stubStore{
-				vulnBatchFindings: []domain.Finding{{
-					Name: "left-pad", Version: "1.3.0", Ecosystem: domain.EcosystemNPM,
-					Type: domain.FindingTypeVulnerability, Severity: domain.SeverityHigh,
-					AdvisoryID: "GHSA-cache-rebuild", Source: "osv",
-				}},
-			}}
-			h := newTestHandler(store)
-			h.ConfigureReversingLabs(config.FeedsConfig{
-				ReversingLabsEnabled: true,
-				ReversingLabsMode:    config.FeedModeSelf,
-			})
-			h.checkResponseCache = newCheckResponseCache(time.Minute, 1)
-			body := `{"packages":[{"name":"left-pad","version":"1.3.0","ecosystem":"npm"}]}`
-			key := "cache-rebuild-" + mode
-
-			first := performIdempotentCheck(t, h, body, key)
-			var firstResult domain.ScanResult
-			if err := json.Unmarshal(first.Body.Bytes(), &firstResult); err != nil {
-				t.Fatalf("decode first response: %v", err)
-			}
-			if firstResult.ScanID == "" {
-				t.Fatal("first scan ID is empty")
-			}
-			afterFirst := snapshotCheckReplayCounters(store)
-			if afterFirst.durableReads == 0 || afterFirst.logs != 1 || afterFirst.inserts != 1 {
-				t.Fatalf("idempotency state after seed = %+v, want durable reads and exactly one log/insert", afterFirst)
-			}
-
-			switch mode {
-			case "expired":
-				h.checkResponseCache.mu.Lock()
-				for cacheKey, entry := range h.checkResponseCache.entries {
-					entry.expires = time.Now().Add(-time.Second)
-					h.checkResponseCache.entries[cacheKey] = entry
-				}
-				h.checkResponseCache.mu.Unlock()
-			case "evicted":
-				h.checkResponseCache.mu.Lock()
-				for cacheKey, entry := range h.checkResponseCache.entries {
-					entry.stored = entry.stored.Add(-time.Minute)
-					h.checkResponseCache.entries[cacheKey] = entry
-				}
-				h.checkResponseCache.mu.Unlock()
-				h.checkResponseCache.Set("unrelated", cachedCheckResponse{statusCode: http.StatusOK, body: []byte(`{"other":true}`)})
-			}
-
-			second := performIdempotentCheck(t, h, body, key)
-			var secondResult domain.ScanResult
-			if err := json.Unmarshal(second.Body.Bytes(), &secondResult); err != nil {
-				t.Fatalf("decode rebuilt response: %v", err)
-			}
-			afterSecond := snapshotCheckReplayCounters(store)
-			if afterSecond.durableReads <= afterFirst.durableReads {
-				t.Fatalf("durable reads after cache miss = %d, want more than %d", afterSecond.durableReads, afterFirst.durableReads)
-			}
-			if afterSecond.logs != 1 || afterSecond.inserts != 1 {
-				t.Fatalf("scan-log state after rebuild = %d logs/%d inserts, want 1/1", afterSecond.logs, afterSecond.inserts)
-			}
-			if afterSecond.vulnerability <= afterFirst.vulnerability ||
-				afterSecond.malicious <= afterFirst.malicious ||
-				afterSecond.reputation <= afterFirst.reputation ||
-				afterSecond.lifecycle <= afterFirst.lifecycle ||
-				afterSecond.feedStatus <= afterFirst.feedStatus {
-				t.Fatalf("lookup counters did not all advance on rebuild: first=%+v second=%+v", afterFirst, afterSecond)
-			}
-			if secondResult.ScanID != firstResult.ScanID {
-				t.Fatalf("rebuilt scan ID = %q, want original %q", secondResult.ScanID, firstResult.ScanID)
-			}
-
-			third := performIdempotentCheck(t, h, body, key)
-			afterThird := snapshotCheckReplayCounters(store)
-			if afterThird.durableReads <= afterSecond.durableReads {
-				t.Fatalf("durable reads after cache hit = %d, want more than %d", afterThird.durableReads, afterSecond.durableReads)
-			}
-			if afterThird.logs != 1 || afterThird.inserts != 1 ||
-				afterThird.vulnerability != afterSecond.vulnerability ||
-				afterThird.malicious != afterSecond.malicious ||
-				afterThird.reputation != afterSecond.reputation ||
-				afterThird.lifecycle != afterSecond.lifecycle ||
-				afterThird.feedStatus != afterSecond.feedStatus {
-				t.Fatalf("cache hit changed durable insert or lookup counters: second=%+v third=%+v", afterSecond, afterThird)
-			}
-			if third.Body.String() != second.Body.String() {
-				t.Fatalf("cache-hit body differs from rebuilt body:\nsecond: %s\nthird:  %s", second.Body.String(), third.Body.String())
-			}
-			if third.Header().Get("X-Scan-Duration-Ms") != second.Header().Get("X-Scan-Duration-Ms") {
-				t.Fatalf("cache-hit duration = %q, want rebuilt %q", third.Header().Get("X-Scan-Duration-Ms"), second.Header().Get("X-Scan-Duration-Ms"))
-			}
-			if second.Header().Get(idempotencyKeyHeader) != key || third.Header().Get(idempotencyKeyHeader) != key {
-				t.Fatalf("idempotency headers = %q/%q, want %q", second.Header().Get(idempotencyKeyHeader), third.Header().Get(idempotencyKeyHeader), key)
-			}
+			assertCacheReplayRebuildAfterMiss(t, mode)
 		})
 	}
 }
@@ -395,4 +304,109 @@ func performIdempotentCheck(t *testing.T, h *Handler, body, key string) *httptes
 		t.Fatalf("check status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
 	return rec
+}
+
+func assertCacheReplayRebuildAfterMiss(t *testing.T, mode string) {
+	t.Helper()
+	store := &cacheReplayCountingStore{stubStore: &stubStore{
+		vulnBatchFindings: []domain.Finding{{
+			Name: "left-pad", Version: "1.3.0", Ecosystem: domain.EcosystemNPM,
+			Type: domain.FindingTypeVulnerability, Severity: domain.SeverityHigh,
+			AdvisoryID: "GHSA-cache-rebuild", Source: "osv",
+		}},
+	}}
+	h := newTestHandler(store)
+	h.ConfigureReversingLabs(config.FeedsConfig{
+		ReversingLabsEnabled: true,
+		ReversingLabsMode:    config.FeedModeSelf,
+	})
+	h.checkResponseCache = newCheckResponseCache(time.Minute, 1)
+	body := `{"packages":[{"name":"left-pad","version":"1.3.0","ecosystem":"npm"}]}`
+	key := "cache-rebuild-" + mode
+
+	first := performIdempotentCheck(t, h, body, key)
+	var firstResult domain.ScanResult
+	if err := json.Unmarshal(first.Body.Bytes(), &firstResult); err != nil {
+		t.Fatalf("decode first response: %v", err)
+	}
+	if firstResult.ScanID == "" {
+		t.Fatal("first scan ID is empty")
+	}
+	afterFirst := snapshotCheckReplayCounters(store)
+	if afterFirst.durableReads == 0 || afterFirst.logs != 1 || afterFirst.inserts != 1 {
+		t.Fatalf("idempotency state after seed = %+v, want durable reads and exactly one log/insert", afterFirst)
+	}
+
+	forceCacheReplayMiss(h, mode)
+
+	second := performIdempotentCheck(t, h, body, key)
+	var secondResult domain.ScanResult
+	if err := json.Unmarshal(second.Body.Bytes(), &secondResult); err != nil {
+		t.Fatalf("decode rebuilt response: %v", err)
+	}
+	afterSecond := snapshotCheckReplayCounters(store)
+	if afterSecond.durableReads <= afterFirst.durableReads {
+		t.Fatalf("durable reads after cache miss = %d, want more than %d", afterSecond.durableReads, afterFirst.durableReads)
+	}
+	if afterSecond.logs != 1 || afterSecond.inserts != 1 {
+		t.Fatalf("scan-log state after rebuild = %d logs/%d inserts, want 1/1", afterSecond.logs, afterSecond.inserts)
+	}
+	if afterSecond.vulnerability <= afterFirst.vulnerability ||
+		afterSecond.malicious <= afterFirst.malicious ||
+		afterSecond.reputation <= afterFirst.reputation ||
+		afterSecond.lifecycle <= afterFirst.lifecycle ||
+		afterSecond.feedStatus <= afterFirst.feedStatus {
+		t.Fatalf("lookup counters did not all advance on rebuild: first=%+v second=%+v", afterFirst, afterSecond)
+	}
+	if secondResult.ScanID != firstResult.ScanID {
+		t.Fatalf("rebuilt scan ID = %q, want original %q", secondResult.ScanID, firstResult.ScanID)
+	}
+
+	assertCacheReplayHitAfterRebuild(t, store, h, body, key, second, afterSecond)
+}
+
+func forceCacheReplayMiss(h *Handler, mode string) {
+	switch mode {
+	case "expired":
+		h.checkResponseCache.mu.Lock()
+		for cacheKey, entry := range h.checkResponseCache.entries {
+			entry.expires = time.Now().Add(-time.Second)
+			h.checkResponseCache.entries[cacheKey] = entry
+		}
+		h.checkResponseCache.mu.Unlock()
+	case "evicted":
+		h.checkResponseCache.mu.Lock()
+		for cacheKey, entry := range h.checkResponseCache.entries {
+			entry.stored = entry.stored.Add(-time.Minute)
+			h.checkResponseCache.entries[cacheKey] = entry
+		}
+		h.checkResponseCache.mu.Unlock()
+		h.checkResponseCache.Set("unrelated", cachedCheckResponse{statusCode: http.StatusOK, body: []byte(`{"other":true}`)})
+	}
+}
+
+func assertCacheReplayHitAfterRebuild(t *testing.T, store *cacheReplayCountingStore, h *Handler, body, key string, second *httptest.ResponseRecorder, afterSecond checkReplayCounters) {
+	t.Helper()
+	third := performIdempotentCheck(t, h, body, key)
+	afterThird := snapshotCheckReplayCounters(store)
+	if afterThird.durableReads <= afterSecond.durableReads {
+		t.Fatalf("durable reads after cache hit = %d, want more than %d", afterThird.durableReads, afterSecond.durableReads)
+	}
+	if afterThird.logs != 1 || afterThird.inserts != 1 ||
+		afterThird.vulnerability != afterSecond.vulnerability ||
+		afterThird.malicious != afterSecond.malicious ||
+		afterThird.reputation != afterSecond.reputation ||
+		afterThird.lifecycle != afterSecond.lifecycle ||
+		afterThird.feedStatus != afterSecond.feedStatus {
+		t.Fatalf("cache hit changed durable insert or lookup counters: second=%+v third=%+v", afterSecond, afterThird)
+	}
+	if third.Body.String() != second.Body.String() {
+		t.Fatalf("cache-hit body differs from rebuilt body:\nsecond: %s\nthird:  %s", second.Body.String(), third.Body.String())
+	}
+	if third.Header().Get("X-Scan-Duration-Ms") != second.Header().Get("X-Scan-Duration-Ms") {
+		t.Fatalf("cache-hit duration = %q, want rebuilt %q", third.Header().Get("X-Scan-Duration-Ms"), second.Header().Get("X-Scan-Duration-Ms"))
+	}
+	if second.Header().Get(idempotencyKeyHeader) != key || third.Header().Get(idempotencyKeyHeader) != key {
+		t.Fatalf("idempotency headers = %q/%q, want %q", second.Header().Get(idempotencyKeyHeader), third.Header().Get(idempotencyKeyHeader), key)
+	}
 }
