@@ -200,16 +200,7 @@ func parseRetentionDaysSetting(values url.Values, key string, fallback time.Dura
 }
 
 func (h *AdminHandler) effectiveSystemMetadataRetention(previous *db.SystemSettings) (time.Duration, time.Duration) {
-	scanLogRetention := adminMetadataRetentionDefault
-	adminAuditRetention := adminMetadataRetentionDefault
-	if h != nil && h.cfg != nil {
-		if h.cfg.Retention.ScanLog >= 0 {
-			scanLogRetention = h.cfg.Retention.ScanLog
-		}
-		if h.cfg.Retention.AdminAuditLog >= 0 {
-			adminAuditRetention = h.cfg.Retention.AdminAuditLog
-		}
-	}
+	scanLogRetention, adminAuditRetention := h.configuredSystemMetadataRetention()
 	if h != nil && h.runtime != nil {
 		runtimeRetention := h.runtime.Retention()
 		if runtimeRetention.ScanLog >= 0 {
@@ -225,6 +216,20 @@ func (h *AdminHandler) effectiveSystemMetadataRetention(previous *db.SystemSetti
 		}
 		if previous.AdminAuditRetention >= 0 {
 			adminAuditRetention = previous.AdminAuditRetention
+		}
+	}
+	return scanLogRetention, adminAuditRetention
+}
+
+func (h *AdminHandler) configuredSystemMetadataRetention() (time.Duration, time.Duration) {
+	scanLogRetention := adminMetadataRetentionDefault
+	adminAuditRetention := adminMetadataRetentionDefault
+	if h != nil && h.cfg != nil {
+		if h.cfg.Retention.ScanLog >= 0 {
+			scanLogRetention = h.cfg.Retention.ScanLog
+		}
+		if h.cfg.Retention.AdminAuditLog >= 0 {
+			adminAuditRetention = h.cfg.Retention.AdminAuditLog
 		}
 	}
 	return scanLogRetention, adminAuditRetention

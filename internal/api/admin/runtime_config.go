@@ -210,36 +210,7 @@ func buildAdminFeedRow(cfg *config.Config, feedCfg config.FeedSettings, hasStatu
 	}
 
 	if hasStatus {
-		row.LastSyncStatus = status.LastSyncStatus
-		row.EntriesSynced = status.EntriesSynced
-		row.EntriesTotal = status.EntriesTotal
-		row.RejectedCount = feedhealth.RejectedRecordCount(status)
-		metadata := feedhealth.ParseStatusMetadata(status.Metadata)
-		row.RejectedClientIP = logsafe.RedactDiagnosticMessage(metadata.ClientIP)
-		row.RejectedAPIKeyID = metadata.APIKeyID
-		row.RejectedAPIKeyName = logsafe.RedactDiagnosticMessage(metadata.APIKeyName)
-		row.RejectedCorrelationID = logsafe.RedactDiagnosticMessage(metadata.CorrelationID)
-		row.LastError = logsafe.RedactDiagnosticMessage(status.LastError)
-		if status.LastSyncAt != nil {
-			row.LastSyncAt = status.LastSyncAt
-			row.LastSyncAtTime = *status.LastSyncAt
-		}
-		if status.LastSyncDuration != nil {
-			row.DurationStr = status.LastSyncDuration.Round(time.Millisecond).String()
-		}
-		if strings.EqualFold(status.LastSyncStatus, "running") {
-			startedAt := status.UpdatedAt
-			if startedAt.IsZero() && status.LastSyncAt != nil {
-				startedAt = *status.LastSyncAt
-			}
-			if !startedAt.IsZero() {
-				elapsed := time.Since(startedAt)
-				if elapsed < 0 {
-					elapsed = 0
-				}
-				row.DurationStr = "running for " + elapsed.Round(time.Second).String()
-			}
-		}
+		applyAdminFeedStatus(&row, status)
 	}
 
 	row.Status = adminFeedHealth(feedCfg, statusOrNil(hasStatus, status))
@@ -250,6 +221,39 @@ func buildAdminFeedRow(cfg *config.Config, feedCfg config.FeedSettings, hasStatu
 		row.FeedName = strings.ToUpper(feedCfg.Name)
 	}
 	return row
+}
+
+func applyAdminFeedStatus(row *adminFeedRow, status db.FeedSyncStatus) {
+	row.LastSyncStatus = status.LastSyncStatus
+	row.EntriesSynced = status.EntriesSynced
+	row.EntriesTotal = status.EntriesTotal
+	row.RejectedCount = feedhealth.RejectedRecordCount(status)
+	metadata := feedhealth.ParseStatusMetadata(status.Metadata)
+	row.RejectedClientIP = logsafe.RedactDiagnosticMessage(metadata.ClientIP)
+	row.RejectedAPIKeyID = metadata.APIKeyID
+	row.RejectedAPIKeyName = logsafe.RedactDiagnosticMessage(metadata.APIKeyName)
+	row.RejectedCorrelationID = logsafe.RedactDiagnosticMessage(metadata.CorrelationID)
+	row.LastError = logsafe.RedactDiagnosticMessage(status.LastError)
+	if status.LastSyncAt != nil {
+		row.LastSyncAt = status.LastSyncAt
+		row.LastSyncAtTime = *status.LastSyncAt
+	}
+	if status.LastSyncDuration != nil {
+		row.DurationStr = status.LastSyncDuration.Round(time.Millisecond).String()
+	}
+	if strings.EqualFold(status.LastSyncStatus, "running") {
+		startedAt := status.UpdatedAt
+		if startedAt.IsZero() && status.LastSyncAt != nil {
+			startedAt = *status.LastSyncAt
+		}
+		if !startedAt.IsZero() {
+			elapsed := time.Since(startedAt)
+			if elapsed < 0 {
+				elapsed = 0
+			}
+			row.DurationStr = "running for " + elapsed.Round(time.Second).String()
+		}
+	}
 }
 
 func buildAdminFeedFormRow(cfg *config.Config, runtimeFeed config.FeedSettings, override db.FeedConfig, hasOverride bool) adminFeedFormRow {

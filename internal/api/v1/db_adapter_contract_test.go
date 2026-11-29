@@ -293,7 +293,11 @@ func TestDBStoreAdapterSourceDeletionSelectsScopedAndLegacyContracts(t *testing.
 	if _, ok := any(legacy).(db.SourceMaliciousFindingDeleter); ok {
 		t.Fatal("legacy store unexpectedly exposes scoped malicious deletion")
 	}
+	assertScopedSourceDeletion(t, ctx, errSentinel)
+}
 
+func assertScopedSourceDeletion(t *testing.T, ctx context.Context, errSentinel error) {
+	t.Helper()
 	scopedBase := &adapterLegacyDeletionStore{Store: devstore.NewStore(), wantCtx: ctx, err: errSentinel}
 	scoped := &adapterScopedDeletionStore{adapterLegacyDeletionStore: scopedBase}
 	scopedAdapter := NewDBStoreAdapter(scoped)

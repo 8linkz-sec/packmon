@@ -231,42 +231,47 @@ func TestAdminFeedConfigErrorsRedirectToAffectedFeedEditor(t *testing.T) {
 func TestAdminFeedConfigSaveRejectsUnsupportedModeBeforePersisting(t *testing.T) {
 	for _, feedName := range []string{"endoflife", "nvd"} {
 		t.Run(feedName, func(t *testing.T) {
-			store := newAdminStoreStub()
-			handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
-			applyCalled := false
-			handler.SetFeedConfigApplyFunc(func(context.Context, config.FeedSettings) error {
-				applyCalled = true
-				return nil
-			})
-
-			req, _ := authenticatedAdminFormRequest(t, sm, "/admin/feeds/save", url.Values{
-				"feed_name": {feedName},
-				"enabled":   {"on"},
-				"mode":      {"external"},
-			})
-			rec := httptest.NewRecorder()
-			handler.HandleFeedConfigSave(rec, req)
-
-			if rec.Code != http.StatusSeeOther {
-				t.Fatalf("status = %d, want 303", rec.Code)
-			}
-			if got := rec.Header().Get("Location"); !strings.Contains(got, "does+not+support+external+mode") {
-				t.Fatalf("Location = %q, want unsupported mode error", got)
-			}
-			if applyCalled {
-				t.Fatal("applyFeedConfig called for unsupported feed mode")
-			}
-			if override, err := store.GetFeedConfig(context.Background(), feedName); err != nil || override != nil {
-				t.Fatalf("GetFeedConfig(%s) = %+v, %v; want nil nil", feedName, override, err)
-			}
-			audit, err := store.ListAdminAuditLog(context.Background(), 10)
-			if err != nil {
-				t.Fatalf("ListAdminAuditLog() error = %v", err)
-			}
-			if len(audit) != 0 {
-				t.Fatalf("audit entries = %+v, want none", audit)
-			}
+			assertUnsupportedAdminFeedModeIsNotSaved(t, feedName)
 		})
+	}
+}
+
+func assertUnsupportedAdminFeedModeIsNotSaved(t *testing.T, feedName string) {
+	t.Helper()
+	store := newAdminStoreStub()
+	handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
+	applyCalled := false
+	handler.SetFeedConfigApplyFunc(func(context.Context, config.FeedSettings) error {
+		applyCalled = true
+		return nil
+	})
+
+	req, _ := authenticatedAdminFormRequest(t, sm, "/admin/feeds/save", url.Values{
+		"feed_name": {feedName},
+		"enabled":   {"on"},
+		"mode":      {"external"},
+	})
+	rec := httptest.NewRecorder()
+	handler.HandleFeedConfigSave(rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, want 303", rec.Code)
+	}
+	if got := rec.Header().Get("Location"); !strings.Contains(got, "does+not+support+external+mode") {
+		t.Fatalf("Location = %q, want unsupported mode error", got)
+	}
+	if applyCalled {
+		t.Fatal("applyFeedConfig called for unsupported feed mode")
+	}
+	if override, err := store.GetFeedConfig(context.Background(), feedName); err != nil || override != nil {
+		t.Fatalf("GetFeedConfig(%s) = %+v, %v; want nil nil", feedName, override, err)
+	}
+	audit, err := store.ListAdminAuditLog(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListAdminAuditLog() error = %v", err)
+	}
+	if len(audit) != 0 {
+		t.Fatalf("audit entries = %+v, want none", audit)
 	}
 }
 
