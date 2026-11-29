@@ -521,7 +521,13 @@ func TestRegistryURLConfigValuesAreRedacted(t *testing.T) {
 			t.Fatalf("config show: %v", err)
 		}
 	})
+	assertRegistryURLValuesRedacted(t, output)
+	assertRegistryCollectionValuesRedacted(t, output)
+	assertMalformedRegistryURLsRedacted(t)
+}
 
+func assertRegistryURLValuesRedacted(t *testing.T, output string) {
+	t.Helper()
 	for index, key := range []string{
 		"PACKMON_NPM_REGISTRY_BASE_URL", "PACKMON_PYPI_API_BASE_URL",
 		"PACKMON_RUBYGEMS_API_BASE_URL", "PACKMON_CARGO_REGISTRY_API_BASE_URL",
@@ -539,6 +545,10 @@ func TestRegistryURLConfigValuesAreRedacted(t *testing.T) {
 			}
 		}
 	}
+}
+
+func assertRegistryCollectionValuesRedacted(t *testing.T, output string) {
+	t.Helper()
 	for _, test := range []struct {
 		key  string
 		want string
@@ -556,7 +566,10 @@ func TestRegistryURLConfigValuesAreRedacted(t *testing.T) {
 			t.Fatalf("config show leaked registry URL component %q:\n%s", secret, output)
 		}
 	}
+}
 
+func assertMalformedRegistryURLsRedacted(t *testing.T) {
+	t.Helper()
 	for _, test := range []struct {
 		name  string
 		key   string

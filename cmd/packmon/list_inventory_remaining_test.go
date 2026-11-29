@@ -156,6 +156,12 @@ func TestF032NilDockerDigestCacheUsesDefaultResolver(t *testing.T) {
 }
 
 func TestF032DefensiveHelpersRejectIncompleteInputs(t *testing.T) {
+	assertF032IncompleteInventoryInputs(t)
+	assertF032IncompleteStatusInputs(t)
+}
+
+func assertF032IncompleteInventoryInputs(t *testing.T) {
+	t.Helper()
 	packages, warnings, err := listAllPackagesFromCollection(nil)
 	if err != nil || packages != nil || warnings != nil {
 		t.Fatalf("listAllPackagesFromCollection(nil) = %#v, %#v, %v", packages, warnings, err)
@@ -174,7 +180,10 @@ func TestF032DefensiveHelpersRejectIncompleteInputs(t *testing.T) {
 	}); got != nil {
 		t.Fatalf("local digests = %#v, want nil when every Docker row is deliberately skipped", got)
 	}
+}
 
+func assertF032IncompleteStatusInputs(t *testing.T) {
+	t.Helper()
 	status := resolveListAllLatestWithCachedDockerLookup(context.Background(), listAllPackage{
 		Name: "Private.Package", Ecosystem: domain.EcosystemNuGet,
 	}, directPackageUpdateLookup(), nil, nil)
