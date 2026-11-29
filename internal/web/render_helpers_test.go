@@ -26,6 +26,12 @@ func (w failingWriter) Write([]byte) (int, error) {
 }
 
 func TestRenderHelperFunctions(t *testing.T) {
+	assertTimeRenderHelpers(t)
+	assertOtherRenderHelpers(t)
+}
+
+func assertTimeRenderHelpers(t *testing.T) {
+	t.Helper()
 	fixed := time.Date(2026, 5, 30, 12, 34, 0, 0, time.FixedZone("CEST", 2*60*60))
 	if got := formatTime(time.Time{}); got != "-" {
 		t.Fatalf("formatTime(zero) = %q, want -", got)
@@ -58,7 +64,10 @@ func TestRenderHelperFunctions(t *testing.T) {
 			}
 		})
 	}
+}
 
+func assertOtherRenderHelpers(t *testing.T) {
+	t.Helper()
 	fixedTests := map[string]string{
 		"":       "",
 		" 1.2.3": ">= 1.2.3",
@@ -82,7 +91,12 @@ func TestRenderHelperFunctions(t *testing.T) {
 			t.Fatalf("statusClass(%q) returned empty class", status)
 		}
 	}
+	assertTruncateRenderHelpers(t)
+	assertMiscRenderHelpers(t)
+}
 
+func assertTruncateRenderHelpers(t *testing.T) {
+	t.Helper()
 	truncateTests := map[string]string{
 		"abc":       "abc",
 		"abcdef|3":  "abc",
@@ -104,6 +118,10 @@ func TestRenderHelperFunctions(t *testing.T) {
 	if got := truncate("ääääää", 4); got != "ä..." || !utf8.ValidString(got) {
 		t.Fatalf("truncate UTF-8 = %q valid=%v, want %q", got, utf8.ValidString(got), "ä...")
 	}
+}
+
+func assertMiscRenderHelpers(t *testing.T) {
+	t.Helper()
 	if got := seq(4); !reflect.DeepEqual(got, []int{0, 1, 2, 3}) {
 		t.Fatalf("seq(4) = %#v", got)
 	}
@@ -126,43 +144,8 @@ func TestDefaultFuncMapIncludesTemplateHelpers(t *testing.T) {
 	if funcs["formatTime"] == nil || funcs["formatTimeAgo"] == nil || funcs["statusClass"] == nil || funcs["findingLabels"] == nil || funcs["feedModeLabel"] == nil || funcs["dict"] == nil || funcs["layoutDir"] == nil || funcs["adminAlert"] == nil || funcs["assetURL"] == nil || funcs["t"] == nil || funcs["word"] == nil {
 		t.Fatalf("defaultFuncMap missing expected helper: %#v", funcs)
 	}
-	messageFn, ok := funcs["t"].(func(string, ...any) string)
-	if !ok {
-		t.Fatalf("t helper has unexpected type %T", funcs["t"])
-	}
-	if got := messageFn("nav.search"); got != "Search" {
-		t.Fatalf("t(nav.search) = %q, want Search", got)
-	}
-	if got := messageFn("link.new_tab.aria_label", "Advisory"); got != "Advisory opens in a new tab" {
-		t.Fatalf("t(link.new_tab.aria_label) = %q, want interpolated message", got)
-	}
-	if got := messageFn("missing.key"); got != "missing.key" {
-		t.Fatalf("t(missing.key) = %q, want fallback key", got)
-	}
-	wordFn, ok := funcs["word"].(func(int, string, string) string)
-	if !ok {
-		t.Fatalf("word helper has unexpected type %T", funcs["word"])
-	}
-	if got := wordFn(2, "result", "results"); got != "results" {
-		t.Fatalf("word helper = %q, want results", got)
-	}
-	dictFn, ok := funcs["dict"].(func(...any) (map[string]any, error))
-	if !ok {
-		t.Fatalf("dict helper has unexpected type %T", funcs["dict"])
-	}
-	dict, err := dictFn("Variant", "warning", "Icon", true)
-	if err != nil {
-		t.Fatalf("dict helper error = %v", err)
-	}
-	if dict["Variant"] != "warning" || dict["Icon"] != true {
-		t.Fatalf("dict helper = %#v, want populated map", dict)
-	}
-	if _, err := dictFn("odd"); err == nil {
-		t.Fatal("dict helper odd argument count error = nil, want error")
-	}
-	if _, err := dictFn(3, "bad"); err == nil {
-		t.Fatal("dict helper non-string key error = nil, want error")
-	}
+	assertMessageAndWordHelpers(t, funcs["t"], funcs["word"])
+	assertDictHelper(t, funcs["dict"])
 	if got := funcs["add"].(func(int, int) int)(2, 3); got != 5 {
 		t.Fatalf("add helper = %d, want 5", got)
 	}
@@ -197,6 +180,51 @@ func TestDefaultFuncMapIncludesTemplateHelpers(t *testing.T) {
 	}
 	if got := layoutDirFn(map[string]any{"LayoutDir": "sideways"}); got != "ltr" {
 		t.Fatalf("layoutDir(invalid) = %q, want ltr", got)
+	}
+}
+
+func assertMessageAndWordHelpers(t *testing.T, messageHelper, wordHelper any) {
+	t.Helper()
+	messageFn, ok := messageHelper.(func(string, ...any) string)
+	if !ok {
+		t.Fatalf("t helper has unexpected type %T", messageHelper)
+	}
+	if got := messageFn("nav.search"); got != "Search" {
+		t.Fatalf("t(nav.search) = %q, want Search", got)
+	}
+	if got := messageFn("link.new_tab.aria_label", "Advisory"); got != "Advisory opens in a new tab" {
+		t.Fatalf("t(link.new_tab.aria_label) = %q, want interpolated message", got)
+	}
+	if got := messageFn("missing.key"); got != "missing.key" {
+		t.Fatalf("t(missing.key) = %q, want fallback key", got)
+	}
+	wordFn, ok := wordHelper.(func(int, string, string) string)
+	if !ok {
+		t.Fatalf("word helper has unexpected type %T", wordHelper)
+	}
+	if got := wordFn(2, "result", "results"); got != "results" {
+		t.Fatalf("word helper = %q, want results", got)
+	}
+}
+
+func assertDictHelper(t *testing.T, dictHelper any) {
+	t.Helper()
+	dictFn, ok := dictHelper.(func(...any) (map[string]any, error))
+	if !ok {
+		t.Fatalf("dict helper has unexpected type %T", dictHelper)
+	}
+	dict, err := dictFn("Variant", "warning", "Icon", true)
+	if err != nil {
+		t.Fatalf("dict helper error = %v", err)
+	}
+	if dict["Variant"] != "warning" || dict["Icon"] != true {
+		t.Fatalf("dict helper = %#v, want populated map", dict)
+	}
+	if _, err := dictFn("odd"); err == nil {
+		t.Fatal("dict helper odd argument count error = nil, want error")
+	}
+	if _, err := dictFn(3, "bad"); err == nil {
+		t.Fatal("dict helper non-string key error = nil, want error")
 	}
 }
 

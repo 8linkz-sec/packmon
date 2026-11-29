@@ -69,6 +69,11 @@ func TestTailwindV4AssetsAreConfiguredAndGenerated(t *testing.T) {
 	}
 
 	outputCSS := readTextFile(t, "static", "tailwind.css")
+	assertGeneratedTailwindSelectors(t, outputCSS)
+}
+
+func assertGeneratedTailwindSelectors(t *testing.T, outputCSS string) {
+	t.Helper()
 	for _, want := range []string{
 		".rounded{",
 		".shadow{",
@@ -1265,28 +1270,29 @@ func TestDashboardMetricCardsExposeLabelValueAndInteractionStates(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-
-			body := renderDashboardTemplateForStaticTest(t, tc.template)
-			for _, label := range tc.labels {
-				if !strings.Contains(body, `<dt class="text-sm`) || !strings.Contains(body, ">"+label+"</dt>") {
-					t.Fatalf("%s metric %q is not rendered as a label/value definition pair:\n%s", strings.Join(tc.path, string(os.PathSeparator)), label, body)
-				}
-			}
-			if tc.name == "public dashboard" && strings.Contains(body, "Lifecycle Findings") {
-				t.Fatalf("public dashboard must not show operator-only lifecycle card:\n%s", body)
-			}
-			for _, href := range tc.hrefs {
-				tag := openingTagContaining(t, body, href)
-				for _, want := range []string{
-					`pm-focus-ring`,
-					`active:bg-`,
-				} {
-					if !strings.Contains(tag, want) {
-						t.Fatalf("%s dashboard KPI link %s missing %q:\n%s", strings.Join(tc.path, string(os.PathSeparator)), href, want, tag)
-					}
-				}
-			}
+			assertDashboardMetricCards(t, tc.name, tc.path, tc.template, tc.labels, tc.hrefs)
 		})
+	}
+}
+
+func assertDashboardMetricCards(t *testing.T, name string, path []string, template string, labels, hrefs []string) {
+	t.Helper()
+	body := renderDashboardTemplateForStaticTest(t, template)
+	for _, label := range labels {
+		if !strings.Contains(body, `<dt class="text-sm`) || !strings.Contains(body, ">"+label+"</dt>") {
+			t.Fatalf("%s metric %q is not rendered as a label/value definition pair:\n%s", strings.Join(path, string(os.PathSeparator)), label, body)
+		}
+	}
+	if name == "public dashboard" && strings.Contains(body, "Lifecycle Findings") {
+		t.Fatalf("public dashboard must not show operator-only lifecycle card:\n%s", body)
+	}
+	for _, href := range hrefs {
+		tag := openingTagContaining(t, body, href)
+		for _, want := range []string{`pm-focus-ring`, `active:bg-`} {
+			if !strings.Contains(tag, want) {
+				t.Fatalf("%s dashboard KPI link %s missing %q:\n%s", strings.Join(path, string(os.PathSeparator)), href, want, tag)
+			}
+		}
 	}
 }
 
@@ -1304,27 +1310,7 @@ func TestDashboardHoverControlsUseExplicitTransitionUtilities(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-
-			body := renderDashboardTemplateForStaticTest(t, tc.template)
-			hrefs := []string{
-				`href="/search?finding=vulnerability"`,
-				`href="/search?finding=malicious"`,
-				`href="/search?finding=supply_chain_risk"`,
-			}
-			if tc.name == "admin dashboard" {
-				hrefs = append(hrefs, `href="/search?finding=lifecycle"`)
-			}
-			for _, href := range hrefs {
-				tag := openingTagContaining(t, body, href)
-				if broadTransition.MatchString(tag) {
-					t.Fatalf("%s dashboard KPI link %s uses broad transition utility:\n%s", strings.Join(tc.path, string(os.PathSeparator)), href, tag)
-				}
-				for _, want := range []string{`transition-colors`, `duration-150`, `ease-out`, `hover:shadow-md`, `active:shadow-sm`} {
-					if !strings.Contains(tag, want) {
-						t.Fatalf("%s dashboard KPI link %s missing explicit transition/interaction token %q:\n%s", strings.Join(tc.path, string(os.PathSeparator)), href, want, tag)
-					}
-				}
-			}
+			assertDashboardKPITransitions(t, tc.name, tc.path, tc.template, broadTransition)
 		})
 	}
 
@@ -1342,6 +1328,30 @@ func TestDashboardHoverControlsUseExplicitTransitionUtilities(t *testing.T) {
 		for _, want := range []string{`transition-[filter]`, `duration-150`, `ease-out`, `hover:brightness-95`} {
 			if !strings.Contains(tag, want) {
 				t.Fatalf("public dashboard severity filter %s missing explicit transition/interaction token %q:\n%s", href, want, tag)
+			}
+		}
+	}
+}
+
+func assertDashboardKPITransitions(t *testing.T, name string, path []string, template string, broadTransition *regexp.Regexp) {
+	t.Helper()
+	body := renderDashboardTemplateForStaticTest(t, template)
+	hrefs := []string{
+		`href="/search?finding=vulnerability"`,
+		`href="/search?finding=malicious"`,
+		`href="/search?finding=supply_chain_risk"`,
+	}
+	if name == "admin dashboard" {
+		hrefs = append(hrefs, `href="/search?finding=lifecycle"`)
+	}
+	for _, href := range hrefs {
+		tag := openingTagContaining(t, body, href)
+		if broadTransition.MatchString(tag) {
+			t.Fatalf("%s dashboard KPI link %s uses broad transition utility:\n%s", strings.Join(path, string(os.PathSeparator)), href, tag)
+		}
+		for _, want := range []string{`transition-colors`, `duration-150`, `ease-out`, `hover:shadow-md`, `active:shadow-sm`} {
+			if !strings.Contains(tag, want) {
+				t.Fatalf("%s dashboard KPI link %s missing explicit transition/interaction token %q:\n%s", strings.Join(path, string(os.PathSeparator)), href, want, tag)
 			}
 		}
 	}
@@ -1391,7 +1401,12 @@ func TestPackageVisualsUseConsistentRiskAndControlScale(t *testing.T) {
 
 func TestAdminVisualHierarchySpacingMarkers(t *testing.T) {
 	t.Parallel()
+	assertAdminEmptyStateSpacing(t)
+	assertAdminHierarchySpacing(t)
+}
 
+func assertAdminEmptyStateSpacing(t *testing.T) {
+	t.Helper()
 	for _, tc := range []struct {
 		name string
 		path []string
@@ -1422,7 +1437,10 @@ func TestAdminVisualHierarchySpacingMarkers(t *testing.T) {
 			}
 		})
 	}
+}
 
+func assertAdminHierarchySpacing(t *testing.T) {
+	t.Helper()
 	advisories := readTextFile(t, "templates", "admin", "advisories.html")
 	for _, blocked := range []string{
 		`<th scope="col" class="px-4 py-2">`,
@@ -1478,6 +1496,11 @@ func TestAdminVisualHierarchySpacingMarkers(t *testing.T) {
 		}
 	}
 
+	assertAdminBootstrapHierarchy(t)
+}
+
+func assertAdminBootstrapHierarchy(t *testing.T) {
+	t.Helper()
 	bootstrap := readTextFile(t, "templates", "partials", "admin_bootstrap.html")
 	if strings.Contains(bootstrap, `<p class="font-semibold">Bootstrap password still active</p>`) {
 		t.Fatalf("admin bootstrap warning still uses paragraph as heading:\n%s", bootstrap)
@@ -1538,7 +1561,12 @@ func TestScrollRegionEstablishesContainingBlockForAbsoluteChildren(t *testing.T)
 
 func TestAdminAuditAndQueuePaginationUseTouchTargets(t *testing.T) {
 	t.Parallel()
+	assertAdminAuditPaginationTouchTargets(t)
+	assertAdminQueuePaginationTouchTargets(t)
+}
 
+func assertAdminAuditPaginationTouchTargets(t *testing.T) {
+	t.Helper()
 	audit := readTextFile(t, "templates", "admin", "audit.html")
 	for _, compact := range []string{
 		`inline-flex items-center rounded border border-muted px-2 py-1`,
@@ -1568,7 +1596,10 @@ func TestAdminAuditAndQueuePaginationUseTouchTargets(t *testing.T) {
 	if want := `pm-focus-ring`; !strings.Contains(expandAdminButtonClassCalls(audit), want) {
 		t.Fatalf("templates/admin/audit.html missing audit pagination focus state %q", want)
 	}
+}
 
+func assertAdminQueuePaginationTouchTargets(t *testing.T) {
+	t.Helper()
 	queue := readTextFile(t, "templates", "admin", "queue.html")
 	for _, compact := range []string{
 		`inline-flex items-center rounded border border-muted px-2 py-1`,
@@ -1686,28 +1717,33 @@ func TestAdminPackageLinksUsePackageDetailsAndTouchTargets(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-
 			body := readTextFile(t, tc.path...)
 			for _, marker := range tc.markers {
-				if got := strings.Count(body, marker); got < 2 {
-					t.Fatalf("%s package link marker %q count = %d, want at least 2 for mobile and desktop:\n%s", strings.Join(tc.path, string(os.PathSeparator)), marker, got, body)
-				}
-				touchTargets := 0
-				for _, tag := range ancestorOpeningTagsContaining(t, body, "<a", marker) {
-					for _, want := range tc.wants {
-						if !strings.Contains(tag, want) {
-							t.Fatalf("%s %s package link missing %q:\n%s", strings.Join(tc.path, string(os.PathSeparator)), tc.name, want, tag)
-						}
-					}
-					if strings.Contains(tag, "min-h-11") {
-						touchTargets++
-					}
-				}
-				if touchTargets < tc.wantTouchTargets {
-					t.Fatalf("%s %s package links with min-h-11 touch target = %d, want at least %d (mobile links must keep 44px targets)", strings.Join(tc.path, string(os.PathSeparator)), tc.name, touchTargets, tc.wantTouchTargets)
-				}
+				assertAdminPackageLink(t, body, tc.path, tc.name, marker, tc.wants, tc.wantTouchTargets)
 			}
 		})
+	}
+}
+
+func assertAdminPackageLink(t *testing.T, body string, path []string, name, marker string, wants []string, wantTouchTargets int) {
+	t.Helper()
+	location := strings.Join(path, string(os.PathSeparator))
+	if got := strings.Count(body, marker); got < 2 {
+		t.Fatalf("%s package link marker %q count = %d, want at least 2 for mobile and desktop:\n%s", location, marker, got, body)
+	}
+	touchTargets := 0
+	for _, tag := range ancestorOpeningTagsContaining(t, body, "<a", marker) {
+		for _, want := range wants {
+			if !strings.Contains(tag, want) {
+				t.Fatalf("%s %s package link missing %q:\n%s", location, name, want, tag)
+			}
+		}
+		if strings.Contains(tag, "min-h-11") {
+			touchTargets++
+		}
+	}
+	if touchTargets < wantTouchTargets {
+		t.Fatalf("%s %s package links with min-h-11 touch target = %d, want at least %d (mobile links must keep 44px targets)", location, name, touchTargets, wantTouchTargets)
 	}
 }
 
@@ -2183,6 +2219,13 @@ func TestHTMXFeedbackRegionsExposeLiveAndBusySemantics(t *testing.T) {
 	}
 
 	formScript := readTextFile(t, "static", "form-actions.js")
+	assertFeedSyncScriptMarker(t, formScript)
+	htmxScript := readTextFile(t, "static", "htmx-regions.js")
+	assertHTMXBusyScriptMarkers(t, htmxScript)
+}
+
+func assertFeedSyncScriptMarker(t *testing.T, formScript string) {
+	t.Helper()
 	for _, want := range []string{
 		`initFeedSyncButtons`,
 	} {
@@ -2190,7 +2233,10 @@ func TestHTMXFeedbackRegionsExposeLiveAndBusySemantics(t *testing.T) {
 			t.Fatalf("form-actions.js missing feed-sync behavior %q", want)
 		}
 	}
-	htmxScript := readTextFile(t, "static", "htmx-regions.js")
+}
+
+func assertHTMXBusyScriptMarkers(t *testing.T, htmxScript string) {
+	t.Helper()
 	for _, want := range []string{
 		`htmx:beforeRequest`,
 		`htmx:afterRequest`,
@@ -2491,7 +2537,11 @@ func TestAdminAlertsUseSharedPartialAndDecorativeIcons(t *testing.T) {
 	if !strings.Contains(feeds, `{{template "admin-flash-alerts" .}}`) {
 		t.Fatal("admin feeds flash partial does not delegate to shared admin flash alerts")
 	}
+	assertAdminAlertMarkupIsShared(t)
+}
 
+func assertAdminAlertMarkupIsShared(t *testing.T) {
+	t.Helper()
 	for _, path := range allTemplateFiles(t) {
 		body := readTextFile(t, path)
 		for _, blocked := range []string{
@@ -3373,25 +3423,7 @@ func TestAutoRefreshTimerSkipsBusyFocusedOrExpandedControlledTargets(t *testing.
 	t.Parallel()
 
 	script := readTextFile(t, "static", "auto-refresh.js")
-	for _, want := range []string{
-		`var controlledTarget = autoRefreshControlledTarget(toggle);`,
-		`function autoRefreshControlledTarget(toggle)`,
-		`toggle.getAttribute("aria-controls")`,
-		`document.getElementById`,
-		`function autoRefreshTargetHasFocus(target)`,
-		`target.contains(document.activeElement)`,
-		`function autoRefreshTargetHasOpenDetails(target)`,
-		`target?.querySelector("details[open]")`,
-		`function autoRefreshTargetIsBusy(target)`,
-		`target?.getAttribute?.("aria-busy") === "true"`,
-		`function canDispatchAutoRefresh()`,
-		`function dispatchManualAutoRefresh()`,
-		`refreshNow.addEventListener("click", dispatchManualAutoRefresh);`,
-	} {
-		if !strings.Contains(script, want) {
-			t.Fatalf("auto-refresh.js missing controlled-target focus/details guard marker %q:\n%s", want, script)
-		}
-	}
+	assertAutoRefreshControlledTargetMarkers(t, script)
 
 	dispatchAt := strings.Index(script, `function dispatchAutoRefresh()`)
 	if dispatchAt < 0 {
@@ -3443,6 +3475,29 @@ func TestAutoRefreshTimerSkipsBusyFocusedOrExpandedControlledTargets(t *testing.
 	}
 }
 
+func assertAutoRefreshControlledTargetMarkers(t *testing.T, script string) {
+	t.Helper()
+	for _, want := range []string{
+		`var controlledTarget = autoRefreshControlledTarget(toggle);`,
+		`function autoRefreshControlledTarget(toggle)`,
+		`toggle.getAttribute("aria-controls")`,
+		`document.getElementById`,
+		`function autoRefreshTargetHasFocus(target)`,
+		`target.contains(document.activeElement)`,
+		`function autoRefreshTargetHasOpenDetails(target)`,
+		`target?.querySelector("details[open]")`,
+		`function autoRefreshTargetIsBusy(target)`,
+		`target?.getAttribute?.("aria-busy") === "true"`,
+		`function canDispatchAutoRefresh()`,
+		`function dispatchManualAutoRefresh()`,
+		`refreshNow.addEventListener("click", dispatchManualAutoRefresh);`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("auto-refresh.js missing controlled-target focus/details guard marker %q:\n%s", want, script)
+		}
+	}
+}
+
 func TestAutoRefreshToggleUsesStablePressedState(t *testing.T) {
 	t.Parallel()
 
@@ -3473,32 +3528,7 @@ func TestAutoRefreshToggleUsesStablePressedState(t *testing.T) {
 	} {
 		t.Run(page.name, func(t *testing.T) {
 			t.Parallel()
-
-			body := readTextFile(t, page.path...)
-			buttonTag := openingTagContaining(t, body, `data-auto-refresh-toggle`)
-			for _, want := range []string{
-				`aria-controls="` + page.controlsID + `"`,
-				`aria-describedby="` + page.statusID + `"`,
-				`aria-pressed="true"`,
-				`inline-flex`,
-				page.minH,
-				`items-center`,
-				`justify-center`,
-			} {
-				if !strings.Contains(buttonTag, want) {
-					t.Fatalf("%s auto-refresh toggle missing %q:\n%s", page.name, want, buttonTag)
-				}
-			}
-			if !strings.Contains(body, `>Auto-refresh</button>`) &&
-				!strings.Contains(body, `>{{t "feeds.refresh.auto_label"}}</button>`) &&
-				!strings.Contains(body, `>{{t "admin.feeds.runtime.refresh_label"}}</button>`) {
-				t.Fatalf("%s auto-refresh toggle should use a stable visible label:\n%s", page.name, body)
-			}
-			for _, actionLabel := range []string{">Pause auto-refresh</button>", ">Resume auto-refresh</button>"} {
-				if strings.Contains(body, actionLabel) {
-					t.Fatalf("%s auto-refresh toggle still uses action label %q:\n%s", page.name, actionLabel, body)
-				}
-			}
+			assertAutoRefreshToggleMarkup(t, page.name, page.path, page.controlsID, page.statusID, page.minH)
 		})
 	}
 
@@ -3526,6 +3556,35 @@ func TestAutoRefreshToggleUsesStablePressedState(t *testing.T) {
 	} {
 		if strings.Contains(script, blocked) {
 			t.Fatalf("auto-refresh.js still owns unrelated behavior hook %q:\n%s", blocked, script)
+		}
+	}
+}
+
+func assertAutoRefreshToggleMarkup(t *testing.T, name string, path []string, controlsID, statusID, minH string) {
+	t.Helper()
+	body := readTextFile(t, path...)
+	buttonTag := openingTagContaining(t, body, `data-auto-refresh-toggle`)
+	for _, want := range []string{
+		`aria-controls="` + controlsID + `"`,
+		`aria-describedby="` + statusID + `"`,
+		`aria-pressed="true"`,
+		`inline-flex`,
+		minH,
+		`items-center`,
+		`justify-center`,
+	} {
+		if !strings.Contains(buttonTag, want) {
+			t.Fatalf("%s auto-refresh toggle missing %q:\n%s", name, want, buttonTag)
+		}
+	}
+	if !strings.Contains(body, `>Auto-refresh</button>`) &&
+		!strings.Contains(body, `>{{t "feeds.refresh.auto_label"}}</button>`) &&
+		!strings.Contains(body, `>{{t "admin.feeds.runtime.refresh_label"}}</button>`) {
+		t.Fatalf("%s auto-refresh toggle should use a stable visible label:\n%s", name, body)
+	}
+	for _, actionLabel := range []string{">Pause auto-refresh</button>", ">Resume auto-refresh</button>"} {
+		if strings.Contains(body, actionLabel) {
+			t.Fatalf("%s auto-refresh toggle still uses action label %q:\n%s", name, actionLabel, body)
 		}
 	}
 }
