@@ -69,42 +69,9 @@ func TestF191F192MigrationContractsAgainstPostgres(t *testing.T) {
 		return f159F164PrepareLeaf(t, database, instance.dsn, leafNumber)
 	}
 
-	t.Run("populated_version_041_upgrade_repairs_rows_defaults_and_catalog", func(t *testing.T) {
-		leaf := newLeaf(t)
-		f159F164ApplyThrough(t, leaf, 41)
-		f191F192SeedUpgradeRows(t, leaf)
+	f191F192AssertPopulatedUpgrade(t, newLeaf)
 
-		f159F164Apply(t, leaf, 42, MigrationDirectionUp)
-
-		if got := f191F192UpgradeRows(t, leaf); got != `[{"scan_id": "f192-blank-orphan", "api_key_id": null, "feed_status": "healthy", "block_threshold": "CRITICAL"}, {"scan_id": "f192-mixed-valid", "api_key_id": 900, "feed_status": "degraded", "block_threshold": "HIGH"}, {"scan_id": "f192-normal-valid", "api_key_id": 900, "feed_status": "error", "block_threshold": "NONE"}]` {
-			t.Fatalf("042 upgraded rows = %s", got)
-		}
-		f191F192AssertDefaults(t, leaf, "'CRITICAL'::text", "'healthy'::text")
-		f191F192AssertCurrentCatalog(t, leaf)
-	})
-
-	t.Run("unknown_nonblank_scan_enums_reject_upgrade_atomically", func(t *testing.T) {
-		for _, tc := range []struct {
-			name, column, value string
-		}{
-			{"block_threshold", "block_threshold", "urgent"},
-			{"feed_status", "feed_status", "stale"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				leaf := newLeaf(t)
-				f159F164ApplyThrough(t, leaf, 41)
-				f159F164Exec(t, leaf, fmt.Sprintf(`INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms,%s) VALUES ('f192-invalid-enum',0,0,0,$1)`, tc.column), tc.value)
-				beforeRows := f191F192UpgradeRows(t, leaf)
-				beforeCatalog := f191F192CatalogSnapshot(t, leaf)
-
-				err := applyMigration(leaf.ctx, leaf.conn, f159F164Embedded(t, 42, MigrationDirectionUp))
-				f159F164ExpectSQLState(t, err, "23514")
-				f159F164AssertEqual(t, "failed 042 enum-upgrade rows", f191F192UpgradeRows(t, leaf), beforeRows)
-				f159F164AssertEqual(t, "failed 042 enum-upgrade catalog", f191F192CatalogSnapshot(t, leaf), beforeCatalog)
-				f191F192AssertDirty(t, leaf)
-			})
-		}
-	})
+	f191F192AssertUnknownEnumUpgrade(t, newLeaf)
 
 	t.Run("direct_write_boundaries", func(t *testing.T) {
 		leaf := newLeaf(t)
@@ -221,17 +188,8 @@ func f191F192AssertCurrentCatalog(t *testing.T, leaf f159F164Leaf) {
 
 func f191F192AssertLegacyCatalog(t *testing.T, leaf f159F164Leaf) {
 	t.Helper()
-	for table, constraints := range f191F192CurrentConstraints {
-		for name := range constraints {
-			if table == "feed_sync_status" || table == "refresh_queue" {
-				continue
-			}
-			var count int
-			if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FROM pg_constraint c JOIN pg_class r ON r.oid=c.conrelid JOIN pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname=current_schema() AND r.relname=$1 AND c.conname=$2`, table, name).Scan(&count); err != nil || count != 0 {
-				t.Fatalf("legacy target %s.%s count=%d error=%v, want absent", table, name, count, err)
-			}
-		}
-	}
+	f191F192AssertLegacyConstraintsAbsent(t, leaf)
+
 	legacy := map[string]map[string]string{
 		"feed_sync_status": {
 			"feed_sync_status_status_check":               f191F192CurrentConstraints["feed_sync_status"]["feed_sync_status_status_check"],
@@ -247,6 +205,64 @@ func f191F192AssertLegacyCatalog(t *testing.T, leaf f159F164Leaf) {
 			var validated bool
 			if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT pg_get_constraintdef(c.oid),c.convalidated FROM pg_constraint c WHERE c.conrelid=$1::regclass AND c.conname=$2`, table, name).Scan(&got, &validated); err != nil || got != want || !validated {
 				t.Fatalf("legacy constraint %s.%s = %q validated:%t error=%v, want %q validated", table, name, got, validated, err, want)
+			}
+		}
+	}
+}
+
+func f191F192AssertPopulatedUpgrade(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	t.Run("populated_version_041_upgrade_repairs_rows_defaults_and_catalog", func(t *testing.T) {
+		leaf := newLeaf(t)
+		f159F164ApplyThrough(t, leaf, 41)
+		f191F192SeedUpgradeRows(t, leaf)
+
+		f159F164Apply(t, leaf, 42, MigrationDirectionUp)
+
+		if got := f191F192UpgradeRows(t, leaf); got != `[{"scan_id": "f192-blank-orphan", "api_key_id": null, "feed_status": "healthy", "block_threshold": "CRITICAL"}, {"scan_id": "f192-mixed-valid", "api_key_id": 900, "feed_status": "degraded", "block_threshold": "HIGH"}, {"scan_id": "f192-normal-valid", "api_key_id": 900, "feed_status": "error", "block_threshold": "NONE"}]` {
+			t.Fatalf("042 upgraded rows = %s", got)
+		}
+		f191F192AssertDefaults(t, leaf, "'CRITICAL'::text", "'healthy'::text")
+		f191F192AssertCurrentCatalog(t, leaf)
+	})
+}
+
+func f191F192AssertUnknownEnumUpgrade(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	t.Run("unknown_nonblank_scan_enums_reject_upgrade_atomically", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, column, value string
+		}{
+			{"block_threshold", "block_threshold", "urgent"},
+			{"feed_status", "feed_status", "stale"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				leaf := newLeaf(t)
+				f159F164ApplyThrough(t, leaf, 41)
+				f159F164Exec(t, leaf, fmt.Sprintf(`INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms,%s) VALUES ('f192-invalid-enum',0,0,0,$1)`, tc.column), tc.value)
+				beforeRows := f191F192UpgradeRows(t, leaf)
+				beforeCatalog := f191F192CatalogSnapshot(t, leaf)
+
+				err := applyMigration(leaf.ctx, leaf.conn, f159F164Embedded(t, 42, MigrationDirectionUp))
+				f159F164ExpectSQLState(t, err, "23514")
+				f159F164AssertEqual(t, "failed 042 enum-upgrade rows", f191F192UpgradeRows(t, leaf), beforeRows)
+				f159F164AssertEqual(t, "failed 042 enum-upgrade catalog", f191F192CatalogSnapshot(t, leaf), beforeCatalog)
+				f191F192AssertDirty(t, leaf)
+			})
+		}
+	})
+}
+
+func f191F192AssertLegacyConstraintsAbsent(t *testing.T, leaf f159F164Leaf) {
+	t.Helper()
+	for table, constraints := range f191F192CurrentConstraints {
+		for name := range constraints {
+			if table == "feed_sync_status" || table == "refresh_queue" {
+				continue
+			}
+			var count int
+			if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FROM pg_constraint c JOIN pg_class r ON r.oid=c.conrelid JOIN pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname=current_schema() AND r.relname=$1 AND c.conname=$2`, table, name).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("legacy target %s.%s count=%d error=%v, want absent", table, name, count, err)
 			}
 		}
 	}

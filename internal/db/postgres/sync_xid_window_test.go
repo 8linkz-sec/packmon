@@ -200,6 +200,18 @@ func TestSyncWindowFiltersCompareXIDsEpochSafe(t *testing.T) {
 	}
 	active := strings.Join(lifecycle.activeFilters, "\n")
 	tombstones := strings.Join(lifecycle.tombstoneFilters, "\n")
+	assertLifecycleXIDWindowFilters(t, active, tombstones)
+
+	for name, column := range map[string]string{"exportSyncMalicious": "`mf.xmin`,", "exportSyncReputation": "`prc.xmin`,"} {
+		source := postgresFunctionSource(t, "sync.go", name)
+		if !strings.Contains(source, column) || strings.Contains(source, "xmin::text") {
+			t.Fatalf("%s must pass the bare xmin column %s to addSyncWindowFilters:\n%s", name, column, source)
+		}
+	}
+}
+
+func assertLifecycleXIDWindowFilters(t *testing.T, active, tombstones string) {
+	t.Helper()
 	for _, alias := range []string{"m", "p", "r"} {
 		for _, want := range []string{syncXIDBeforeSQL(alias+".xmin", "$2"), syncXIDAtOrAfterSQL(alias+".xmin", "$4")} {
 			if !strings.Contains(active, want) {
@@ -217,13 +229,6 @@ func TestSyncWindowFiltersCompareXIDsEpochSafe(t *testing.T) {
 			if strings.Contains(filters, forbidden) {
 				t.Fatalf("lifecycle filters compare a raw xmin with %q:\n%s", forbidden, filters)
 			}
-		}
-	}
-
-	for name, column := range map[string]string{"exportSyncMalicious": "`mf.xmin`,", "exportSyncReputation": "`prc.xmin`,"} {
-		source := postgresFunctionSource(t, "sync.go", name)
-		if !strings.Contains(source, column) || strings.Contains(source, "xmin::text") {
-			t.Fatalf("%s must pass the bare xmin column %s to addSyncWindowFilters:\n%s", name, column, source)
 		}
 	}
 }

@@ -102,39 +102,7 @@ func TestF206QueryPrivacyScanLogsDataAndFailureBoundaries(t *testing.T) {
 	ctx := context.WithValue(context.Background(), struct{ name string }{"f206"}, "context")
 	selector := db.PrivacyExportSelector{Type: db.PrivacySelectorRepoName, Value: "org/privacy"}
 
-	t.Run("empty and populated results preserve the query contract", func(t *testing.T) {
-		for _, tc := range []struct {
-			name  string
-			rows  *f206ScriptedRows
-			count int
-		}{
-			{name: "empty", rows: &f206ScriptedRows{}},
-			{name: "populated", rows: &f206ScriptedRows{scans: []func(...any) error{f206ScanLogRow(`{"osv":"2026-11-03"}`, `["CVE-2026-0206"]`, `["HIGH"]`)}}, count: 1},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				tx := &f206ScriptedTx{rows: tc.rows}
-				got, err := queryPrivacyScanLogs(ctx, tx, selector)
-				if err != nil {
-					t.Fatalf("queryPrivacyScanLogs() error = %v", err)
-				}
-				if got == nil || len(got) != tc.count {
-					t.Fatalf("queryPrivacyScanLogs() = %#v, want non-nil result with %d rows", got, tc.count)
-				}
-				if !tc.rows.closed {
-					t.Fatal("queryPrivacyScanLogs() did not close rows")
-				}
-				if len(tx.queries) != 1 || tx.queries[0].ctx != ctx || !strings.Contains(tx.queries[0].sql, "WHERE repo_name = $1") || !strings.Contains(tx.queries[0].sql, "ORDER BY scanned_at DESC, id DESC") || !reflect.DeepEqual(tx.queries[0].args, []any{selector.Value}) {
-					t.Fatalf("query call = %#v, want parameterized repository query with stable order", tx.queries)
-				}
-				if tc.count == 1 {
-					entry := got[0]
-					if entry.ScanID != "scan-f206" || entry.APIKeyID != 206 || entry.ClientIP != "2001:db8::206" || entry.FeedVersions["osv"] != "2026-11-03" || !reflect.DeepEqual(entry.FindingIDs, []string{"CVE-2026-0206"}) || !reflect.DeepEqual(entry.FindingSeverities, []string{"HIGH"}) {
-						t.Fatalf("decoded scan row = %+v", entry)
-					}
-				}
-			})
-		}
-	})
+	assertF206ScanLogQueryResults(t, ctx, selector)
 
 	t.Run("unsupported selector does not query", func(t *testing.T) {
 		tx := &f206ScriptedTx{}
@@ -162,25 +130,7 @@ func TestF206QueryPrivacyScanLogsDataAndFailureBoundaries(t *testing.T) {
 		}
 	})
 
-	for _, tc := range []struct {
-		name       string
-		feed       string
-		ids        string
-		severities string
-		want       string
-	}{
-		{name: "feed versions", feed: `{`, ids: `[]`, severities: `[]`, want: "feed versions"},
-		{name: "finding ids", feed: `{}`, ids: `[`, severities: `[]`, want: "finding ids"},
-		{name: "finding severities", feed: `{}`, ids: `[]`, severities: `[`, want: "finding severities"},
-	} {
-		t.Run("invalid "+tc.name+" JSON returns no partial result", func(t *testing.T) {
-			rows := &f206ScriptedRows{scans: []func(...any) error{f206ScanLogRow(tc.feed, tc.ids, tc.severities)}}
-			got, err := queryPrivacyScanLogs(ctx, &f206ScriptedTx{rows: rows}, selector)
-			if got != nil || err == nil || !strings.Contains(err.Error(), "decode privacy scan log "+tc.want) || !rows.closed {
-				t.Fatalf("queryPrivacyScanLogs() = %#v, %v; closed = %t", got, err, rows.closed)
-			}
-		})
-	}
+	assertF206ScanLogInvalidJSON(t, ctx, selector)
 
 	t.Run("iteration failure discards decoded rows", func(t *testing.T) {
 		marker := errors.New("iteration failed")
@@ -211,6 +161,103 @@ func TestF206QueryPrivacyAdminAuditLogsDataAndFailureBoundaries(t *testing.T) {
 		}
 	})
 
+	assertF206AdminAuditNullableDetails(t, ctx, selector)
+
+	t.Run("unsupported selector does not query", func(t *testing.T) {
+		tx := &f206ScriptedTx{}
+		got, err := queryPrivacyAdminAuditLogs(ctx, tx, db.PrivacyExportSelector{Type: "raw", Value: "secret"})
+		if got != nil || err == nil || !strings.Contains(err.Error(), "unsupported privacy selector") || len(tx.queries) != 0 {
+			t.Fatalf("queryPrivacyAdminAuditLogs() = %#v, %v; queries = %d", got, err, len(tx.queries))
+		}
+	})
+
+	t.Run("query failure returns no partial result", func(t *testing.T) {
+		marker := errors.New("query failed")
+		got, err := queryPrivacyAdminAuditLogs(ctx, &f206ScriptedTx{queryErr: marker}, selector)
+		if got != nil || !errors.Is(err, marker) || !strings.Contains(err.Error(), "privacy export admin audit log") {
+			t.Fatalf("queryPrivacyAdminAuditLogs() = %#v, %v", got, err)
+		}
+	})
+
+	t.Run("scan failure closes rows and returns no partial result", func(t *testing.T) {
+		marker := errors.New("scan failed")
+		rows := &f206ScriptedRows{scans: []func(...any) error{func(...any) error { return marker }}}
+		got, err := queryPrivacyAdminAuditLogs(ctx, &f206ScriptedTx{rows: rows}, selector)
+		if got != nil || !errors.Is(err, marker) || !strings.Contains(err.Error(), "scan privacy admin audit row") || !rows.closed {
+			t.Fatalf("queryPrivacyAdminAuditLogs() = %#v, %v; closed = %t", got, err, rows.closed)
+		}
+	})
+
+	assertF206AdminAuditIterationFailure(t, ctx, selector)
+}
+
+func assertF206ScanLogQueryResults(t *testing.T, ctx context.Context, selector db.PrivacyExportSelector) {
+	t.Helper()
+	t.Run("empty and populated results preserve the query contract", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			rows  *f206ScriptedRows
+			count int
+		}{
+			{name: "empty", rows: &f206ScriptedRows{}},
+			{name: "populated", rows: &f206ScriptedRows{scans: []func(...any) error{f206ScanLogRow(`{"osv":"2026-11-03"}`, `["CVE-2026-0206"]`, `["HIGH"]`)}}, count: 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				assertF206ScanLogQueryResult(t, ctx, selector, tc.rows, tc.count)
+			})
+		}
+	})
+}
+
+func assertF206ScanLogQueryResult(t *testing.T, ctx context.Context, selector db.PrivacyExportSelector, rows *f206ScriptedRows, count int) {
+	t.Helper()
+	tx := &f206ScriptedTx{rows: rows}
+	got, err := queryPrivacyScanLogs(ctx, tx, selector)
+	if err != nil {
+		t.Fatalf("queryPrivacyScanLogs() error = %v", err)
+	}
+	if got == nil || len(got) != count {
+		t.Fatalf("queryPrivacyScanLogs() = %#v, want non-nil result with %d rows", got, count)
+	}
+	if !rows.closed {
+		t.Fatal("queryPrivacyScanLogs() did not close rows")
+	}
+	if len(tx.queries) != 1 || tx.queries[0].ctx != ctx || !strings.Contains(tx.queries[0].sql, "WHERE repo_name = $1") || !strings.Contains(tx.queries[0].sql, "ORDER BY scanned_at DESC, id DESC") || !reflect.DeepEqual(tx.queries[0].args, []any{selector.Value}) {
+		t.Fatalf("query call = %#v, want parameterized repository query with stable order", tx.queries)
+	}
+	if count == 1 {
+		entry := got[0]
+		if entry.ScanID != "scan-f206" || entry.APIKeyID != 206 || entry.ClientIP != "2001:db8::206" || entry.FeedVersions["osv"] != "2026-11-03" || !reflect.DeepEqual(entry.FindingIDs, []string{"CVE-2026-0206"}) || !reflect.DeepEqual(entry.FindingSeverities, []string{"HIGH"}) {
+			t.Fatalf("decoded scan row = %+v", entry)
+		}
+	}
+}
+
+func assertF206ScanLogInvalidJSON(t *testing.T, ctx context.Context, selector db.PrivacyExportSelector) {
+	t.Helper()
+	for _, tc := range []struct {
+		name       string
+		feed       string
+		ids        string
+		severities string
+		want       string
+	}{
+		{name: "feed versions", feed: `{`, ids: `[]`, severities: `[]`, want: "feed versions"},
+		{name: "finding ids", feed: `{}`, ids: `[`, severities: `[]`, want: "finding ids"},
+		{name: "finding severities", feed: `{}`, ids: `[]`, severities: `[`, want: "finding severities"},
+	} {
+		t.Run("invalid "+tc.name+" JSON returns no partial result", func(t *testing.T) {
+			rows := &f206ScriptedRows{scans: []func(...any) error{f206ScanLogRow(tc.feed, tc.ids, tc.severities)}}
+			got, err := queryPrivacyScanLogs(ctx, &f206ScriptedTx{rows: rows}, selector)
+			if got != nil || err == nil || !strings.Contains(err.Error(), "decode privacy scan log "+tc.want) || !rows.closed {
+				t.Fatalf("queryPrivacyScanLogs() = %#v, %v; closed = %t", got, err, rows.closed)
+			}
+		})
+	}
+}
+
+func assertF206AdminAuditNullableDetails(t *testing.T, ctx context.Context, selector db.PrivacyExportSelector) {
+	t.Helper()
 	t.Run("nullable details and HMAC chain are exported and annotated", func(t *testing.T) {
 		key := []byte("f206-fixed-admin-audit-hmac-key")
 		db.SetAdminAuditDigestHMACKey(key)
@@ -238,32 +285,10 @@ func TestF206QueryPrivacyAdminAuditLogsDataAndFailureBoundaries(t *testing.T) {
 			t.Fatalf("nullable audit row = %+v", got[1])
 		}
 	})
+}
 
-	t.Run("unsupported selector does not query", func(t *testing.T) {
-		tx := &f206ScriptedTx{}
-		got, err := queryPrivacyAdminAuditLogs(ctx, tx, db.PrivacyExportSelector{Type: "raw", Value: "secret"})
-		if got != nil || err == nil || !strings.Contains(err.Error(), "unsupported privacy selector") || len(tx.queries) != 0 {
-			t.Fatalf("queryPrivacyAdminAuditLogs() = %#v, %v; queries = %d", got, err, len(tx.queries))
-		}
-	})
-
-	t.Run("query failure returns no partial result", func(t *testing.T) {
-		marker := errors.New("query failed")
-		got, err := queryPrivacyAdminAuditLogs(ctx, &f206ScriptedTx{queryErr: marker}, selector)
-		if got != nil || !errors.Is(err, marker) || !strings.Contains(err.Error(), "privacy export admin audit log") {
-			t.Fatalf("queryPrivacyAdminAuditLogs() = %#v, %v", got, err)
-		}
-	})
-
-	t.Run("scan failure closes rows and returns no partial result", func(t *testing.T) {
-		marker := errors.New("scan failed")
-		rows := &f206ScriptedRows{scans: []func(...any) error{func(...any) error { return marker }}}
-		got, err := queryPrivacyAdminAuditLogs(ctx, &f206ScriptedTx{rows: rows}, selector)
-		if got != nil || !errors.Is(err, marker) || !strings.Contains(err.Error(), "scan privacy admin audit row") || !rows.closed {
-			t.Fatalf("queryPrivacyAdminAuditLogs() = %#v, %v; closed = %t", got, err, rows.closed)
-		}
-	})
-
+func assertF206AdminAuditIterationFailure(t *testing.T, ctx context.Context, selector db.PrivacyExportSelector) {
+	t.Helper()
 	t.Run("iteration failure discards decoded rows", func(t *testing.T) {
 		marker := errors.New("iteration failed")
 		entry := db.AdminAuditLogEntry{ID: 206, Action: "privacy", CreatedAt: time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC)}

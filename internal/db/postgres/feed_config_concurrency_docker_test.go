@@ -162,26 +162,6 @@ func TestFeedConfigConcurrentAuditedWritesWithSameRevisionOnlyOneWins(t *testing
 			return store.DeleteFeedConfigWithAudit(ctx, feedName, &expected, raceAuditEntry(feedName+"_loser", feedName))
 		}
 	}
-	requireWinnerConfig := func(t *testing.T, feedName string) {
-		t.Helper()
-		current, err := store.GetFeedConfig(context.Background(), feedName)
-		if err != nil {
-			t.Fatalf("GetFeedConfig(%s) error = %v", feedName, err)
-		}
-		if current == nil || current.Enabled || current.Mode != "external" || current.APIKey != "winner-secret" {
-			t.Fatalf("GetFeedConfig(%s) = %+v, want the winner's config", feedName, current)
-		}
-	}
-	requireDeleted := func(t *testing.T, feedName string) {
-		t.Helper()
-		current, err := store.GetFeedConfig(context.Background(), feedName)
-		if err != nil {
-			t.Fatalf("GetFeedConfig(%s) error = %v", feedName, err)
-		}
-		if current != nil {
-			t.Fatalf("GetFeedConfig(%s) = %+v, want the winner's delete to stand", feedName, current)
-		}
-	}
 
 	tests := []struct {
 		name        string
@@ -209,12 +189,34 @@ func TestFeedConfigConcurrentAuditedWritesWithSameRevisionOnlyOneWins(t *testing
 				t.Fatalf("losing write error = %v, want ErrConflict", err)
 			}
 			if tt.wantDeleted {
-				requireDeleted(t, tt.feedName)
+				requireDeleted(t, store, tt.feedName)
 			} else {
-				requireWinnerConfig(t, tt.feedName)
+				requireWinnerConfig(t, store, tt.feedName)
 			}
 			requireSingleRaceAudit(t, store, tt.feedName+"_", tt.feedName+"_winner")
 		})
+	}
+}
+
+func requireWinnerConfig(t *testing.T, store *Store, feedName string) {
+	t.Helper()
+	current, err := store.GetFeedConfig(context.Background(), feedName)
+	if err != nil {
+		t.Fatalf("GetFeedConfig(%s) error = %v", feedName, err)
+	}
+	if current == nil || current.Enabled || current.Mode != "external" || current.APIKey != "winner-secret" {
+		t.Fatalf("GetFeedConfig(%s) = %+v, want the winner's config", feedName, current)
+	}
+}
+
+func requireDeleted(t *testing.T, store *Store, feedName string) {
+	t.Helper()
+	current, err := store.GetFeedConfig(context.Background(), feedName)
+	if err != nil {
+		t.Fatalf("GetFeedConfig(%s) error = %v", feedName, err)
+	}
+	if current != nil {
+		t.Fatalf("GetFeedConfig(%s) = %+v, want the winner's delete to stand", feedName, current)
 	}
 }
 
@@ -228,45 +230,50 @@ func TestSystemSettingsConcurrentAuditedSavesWithSameRevisionOnlyOneWins(t *test
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store, dsn := startDockerPostgresStore(t)
-			ctx := context.Background()
-
-			var expected time.Time
-			if !tt.firstSave {
-				if err := store.UpsertSystemSettings(ctx, &db.SystemSettings{BlockThreshold: "CRITICAL", RateLimitPerMinute: 60, RateLimitBurst: 60}); err != nil {
-					t.Fatalf("UpsertSystemSettings(seed) error = %v", err)
-				}
-				seeded, err := store.GetSystemSettings(ctx)
-				if err != nil || seeded == nil {
-					t.Fatalf("GetSystemSettings(seed) = %+v, %v", seeded, err)
-				}
-				expected = seeded.UpdatedAt
-			} else if current, err := store.GetSystemSettings(ctx); err != nil || current != nil {
-				t.Fatalf("GetSystemSettings(fresh) = %+v, %v; want no row", current, err)
-			}
-
-			winner := func(ctx context.Context, tx pgx.Tx) error {
-				return upsertSystemSettingsWithAuditTx(ctx, tx,
-					&db.SystemSettings{BlockThreshold: "HIGH", RateLimitPerMinute: 120, RateLimitBurst: 30, ExpectedUpdatedAt: &expected},
-					raceAuditEntry("settings_race_winner", "settings"))
-			}
-			loser := func(ctx context.Context) error {
-				return store.UpsertSystemSettingsWithAudit(ctx,
-					&db.SystemSettings{BlockThreshold: "LOW", RateLimitPerMinute: 10, RateLimitBurst: 5, ExpectedUpdatedAt: &expected},
-					raceAuditEntry("settings_race_loser", "settings"))
-			}
-			if err := raceRevisionedWrite(t, store, dsn, winner, loser); !errors.Is(err, db.ErrConflict) {
-				t.Fatalf("losing save error = %v, want ErrConflict", err)
-			}
-
-			current, err := store.GetSystemSettings(ctx)
-			if err != nil {
-				t.Fatalf("GetSystemSettings() error = %v", err)
-			}
-			if current == nil || current.BlockThreshold != "HIGH" || current.RateLimitPerMinute != 120 || current.RateLimitBurst != 30 {
-				t.Fatalf("GetSystemSettings() = %+v, want the winner's settings", current)
-			}
-			requireSingleRaceAudit(t, store, "settings_race_", "settings_race_winner")
+			assertConcurrentSystemSettingsSave(t, tt.firstSave)
 		})
 	}
+}
+
+func assertConcurrentSystemSettingsSave(t *testing.T, firstSave bool) {
+	t.Helper()
+	store, dsn := startDockerPostgresStore(t)
+	ctx := context.Background()
+
+	var expected time.Time
+	if !firstSave {
+		if err := store.UpsertSystemSettings(ctx, &db.SystemSettings{BlockThreshold: "CRITICAL", RateLimitPerMinute: 60, RateLimitBurst: 60}); err != nil {
+			t.Fatalf("UpsertSystemSettings(seed) error = %v", err)
+		}
+		seeded, err := store.GetSystemSettings(ctx)
+		if err != nil || seeded == nil {
+			t.Fatalf("GetSystemSettings(seed) = %+v, %v", seeded, err)
+		}
+		expected = seeded.UpdatedAt
+	} else if current, err := store.GetSystemSettings(ctx); err != nil || current != nil {
+		t.Fatalf("GetSystemSettings(fresh) = %+v, %v; want no row", current, err)
+	}
+
+	winner := func(ctx context.Context, tx pgx.Tx) error {
+		return upsertSystemSettingsWithAuditTx(ctx, tx,
+			&db.SystemSettings{BlockThreshold: "HIGH", RateLimitPerMinute: 120, RateLimitBurst: 30, ExpectedUpdatedAt: &expected},
+			raceAuditEntry("settings_race_winner", "settings"))
+	}
+	loser := func(ctx context.Context) error {
+		return store.UpsertSystemSettingsWithAudit(ctx,
+			&db.SystemSettings{BlockThreshold: "LOW", RateLimitPerMinute: 10, RateLimitBurst: 5, ExpectedUpdatedAt: &expected},
+			raceAuditEntry("settings_race_loser", "settings"))
+	}
+	if err := raceRevisionedWrite(t, store, dsn, winner, loser); !errors.Is(err, db.ErrConflict) {
+		t.Fatalf("losing save error = %v, want ErrConflict", err)
+	}
+
+	current, err := store.GetSystemSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetSystemSettings() error = %v", err)
+	}
+	if current == nil || current.BlockThreshold != "HIGH" || current.RateLimitPerMinute != 120 || current.RateLimitBurst != 30 {
+		t.Fatalf("GetSystemSettings() = %+v, want the winner's settings", current)
+	}
+	requireSingleRaceAudit(t, store, "settings_race_", "settings_race_winner")
 }

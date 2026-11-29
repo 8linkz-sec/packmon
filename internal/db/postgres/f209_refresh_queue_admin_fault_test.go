@@ -127,18 +127,7 @@ func TestF209QueueMutationHelpersReportDriverAndStateFailures(t *testing.T) {
 			t.Parallel()
 			execer := &f209QueueExecer{tag: tc.tag, err: tc.driverErr}
 			err := tc.call(execer)
-			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
-				t.Fatalf("queue mutation error = %v, want error containing %q", err, tc.wantError)
-			}
-			if tc.driverErr != nil && !errors.Is(err, sentinel) {
-				t.Fatalf("queue mutation error = %v, want wrapped driver failure", err)
-			}
-			if execer.calls != 1 {
-				t.Fatalf("Exec calls = %d, want 1", execer.calls)
-			}
-			if !reflect.DeepEqual(execer.args, tc.wantArgs) {
-				t.Fatalf("Exec args = %#v, want %#v", execer.args, tc.wantArgs)
-			}
+			assertF209QueueMutation(t, execer, err, tc.wantError, tc.wantArgs, tc.driverErr, sentinel)
 		})
 	}
 
@@ -152,6 +141,22 @@ func TestF209QueueMutationHelpersReportDriverAndStateFailures(t *testing.T) {
 			t.Fatalf("Exec calls = %d, want 0 for invalid priority", execer.calls)
 		}
 	})
+}
+
+func assertF209QueueMutation(t *testing.T, execer *f209QueueExecer, err error, wantError string, wantArgs []any, driverErr, sentinel error) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), wantError) {
+		t.Fatalf("queue mutation error = %v, want error containing %q", err, wantError)
+	}
+	if driverErr != nil && !errors.Is(err, sentinel) {
+		t.Fatalf("queue mutation error = %v, want wrapped driver failure", err)
+	}
+	if execer.calls != 1 {
+		t.Fatalf("Exec calls = %d, want 1", execer.calls)
+	}
+	if !reflect.DeepEqual(execer.args, wantArgs) {
+		t.Fatalf("Exec args = %#v, want %#v", execer.args, wantArgs)
+	}
 }
 
 func TestF209QueueDeleteHelpersNormalizeAndPreserveAtomicResults(t *testing.T) {
@@ -197,6 +202,11 @@ func TestF209QueueDeleteHelpersNormalizeAndPreserveAtomicResults(t *testing.T) {
 		}
 	})
 
+	assertF209QueueDeleteSample(t, ctx)
+}
+
+func assertF209QueueDeleteSample(t *testing.T, ctx context.Context) {
+	t.Helper()
 	t.Run("sample preserves nullable fields", func(t *testing.T) {
 		t.Parallel()
 		requested := time.Date(2026, 11, 3, 7, 0, 0, 123000000, time.UTC)
@@ -234,6 +244,100 @@ func TestF209QueueJobAuditReadAndDetailFailures(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
+	assertF209QueueLockedAuditRow(t, ctx)
+
+	t.Run("missing row", func(t *testing.T) {
+		t.Parallel()
+		queryer := &f209QueueQueryRower{row: f209QueueRow{scan: func(...any) error { return pgx.ErrNoRows }}}
+		job, err := queueJobForAuditTx(ctx, queryer, 404, false)
+		if job.ID != 0 || err == nil || !strings.Contains(err.Error(), "queue job 404 not found") {
+			t.Fatalf("queueJobForAuditTx() = %+v, %v; want not-found error", job, err)
+		}
+		if strings.Contains(queryer.sql, "FOR UPDATE") {
+			t.Fatalf("unlocked query unexpectedly contains FOR UPDATE: %q", queryer.sql)
+		}
+	})
+
+	t.Run("driver failure", func(t *testing.T) {
+		t.Parallel()
+		sentinel := errors.New("read failed")
+		queryer := &f209QueueQueryRower{row: f209QueueRow{scan: func(...any) error { return sentinel }}}
+		job, err := queueJobForAuditTx(ctx, queryer, 32, true)
+		if job.ID != 0 || !errors.Is(err, sentinel) || !strings.Contains(err.Error(), "read queue job 32 for audit") {
+			t.Fatalf("queueJobForAuditTx() = %+v, %v; want wrapped read error", job, err)
+		}
+	})
+
+	assertF209AuditDetailFailures(t)
+}
+
+func assertF209AuditDetailFailures(t *testing.T) {
+	t.Helper()
+	t.Run("malformed transition detail is not replaced", func(t *testing.T) {
+		t.Parallel()
+		audit := &db.AdminAuditEntry{Details: json.RawMessage(`{"broken"`)}
+		before := append(json.RawMessage(nil), audit.Details...)
+		err := setQueueTransitionAuditDetails(audit, db.RefreshJob{ID: 1}, db.RefreshJob{ID: 1})
+		if err == nil || !reflect.DeepEqual(audit.Details, before) {
+			t.Fatalf("setQueueTransitionAuditDetails() = %v, details=%q; want error without mutation", err, audit.Details)
+		}
+	})
+
+	t.Run("delete summary is complete", func(t *testing.T) {
+		t.Parallel()
+		audit := &db.AdminAuditEntry{Details: json.RawMessage(`{"preserved":"yes"}`)}
+		if err := setQueueAuditDeleteSummary(audit, 101, 100); err != nil {
+			t.Fatalf("setQueueAuditDeleteSummary() error = %v", err)
+		}
+		details := map[string]string{}
+		if err := json.Unmarshal(audit.Details, &details); err != nil {
+			t.Fatalf("decode audit details: %v", err)
+		}
+		want := map[string]string{"preserved": "yes", "total_deleted": "101", "sample_count": "100", "truncated": "true"}
+		if !reflect.DeepEqual(details, want) {
+			t.Fatalf("delete summary = %#v, want %#v", details, want)
+		}
+	})
+}
+
+func assertF209PurgeQueueResults(t *testing.T, ctx context.Context, sentinel error) {
+	t.Helper()
+	for _, tc := range []struct {
+		name      string
+		tag       pgconn.CommandTag
+		err       error
+		wantCount int
+	}{
+		{name: "purge success", tag: pgconn.NewCommandTag("DELETE 4"), wantCount: 4},
+		{name: "purge failure", err: sentinel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			execer := &f209QueueExecer{tag: tc.tag, err: tc.err}
+			count, err := purgeQueueTx(ctx, execer)
+			assertF209PurgeQueueResult(t, execer, count, err, tc.wantCount, tc.err, sentinel)
+		})
+	}
+}
+
+func assertF209PurgeQueueResult(t *testing.T, execer *f209QueueExecer, count int, err error, wantCount int, driverErr, sentinel error) {
+	t.Helper()
+	if count != wantCount {
+		t.Fatalf("purgeQueueTx() count = %d, want %d", count, wantCount)
+	}
+	if driverErr == nil && err != nil {
+		t.Fatalf("purgeQueueTx() error = %v, want nil", err)
+	}
+	if driverErr != nil && (!errors.Is(err, sentinel) || !strings.Contains(err.Error(), "purge queue")) {
+		t.Fatalf("purgeQueueTx() error = %v, want wrapped failure", err)
+	}
+	if len(execer.args) != 1 || !reflect.DeepEqual(execer.args[0], db.TerminalRefreshStatuses()) {
+		t.Fatalf("purgeQueueTx args = %#v, want terminal statuses", execer.args)
+	}
+}
+
+func assertF209QueueLockedAuditRow(t *testing.T, ctx context.Context) {
+	t.Helper()
 	requested := time.Date(2026, 11, 3, 8, 0, 0, 0, time.UTC)
 	processed := requested.Add(time.Minute)
 	diagnostic := "token=[redacted]"
@@ -261,54 +365,6 @@ func TestF209QueueJobAuditReadAndDetailFailures(t *testing.T) {
 		}
 		if !strings.Contains(queryer.sql, "FOR UPDATE") || !reflect.DeepEqual(queryer.args, []any{31}) {
 			t.Fatalf("locked query = %q args=%#v", queryer.sql, queryer.args)
-		}
-	})
-
-	t.Run("missing row", func(t *testing.T) {
-		t.Parallel()
-		queryer := &f209QueueQueryRower{row: f209QueueRow{scan: func(...any) error { return pgx.ErrNoRows }}}
-		job, err := queueJobForAuditTx(ctx, queryer, 404, false)
-		if job.ID != 0 || err == nil || !strings.Contains(err.Error(), "queue job 404 not found") {
-			t.Fatalf("queueJobForAuditTx() = %+v, %v; want not-found error", job, err)
-		}
-		if strings.Contains(queryer.sql, "FOR UPDATE") {
-			t.Fatalf("unlocked query unexpectedly contains FOR UPDATE: %q", queryer.sql)
-		}
-	})
-
-	t.Run("driver failure", func(t *testing.T) {
-		t.Parallel()
-		sentinel := errors.New("read failed")
-		queryer := &f209QueueQueryRower{row: f209QueueRow{scan: func(...any) error { return sentinel }}}
-		job, err := queueJobForAuditTx(ctx, queryer, 32, true)
-		if job.ID != 0 || !errors.Is(err, sentinel) || !strings.Contains(err.Error(), "read queue job 32 for audit") {
-			t.Fatalf("queueJobForAuditTx() = %+v, %v; want wrapped read error", job, err)
-		}
-	})
-
-	t.Run("malformed transition detail is not replaced", func(t *testing.T) {
-		t.Parallel()
-		audit := &db.AdminAuditEntry{Details: json.RawMessage(`{"broken"`)}
-		before := append(json.RawMessage(nil), audit.Details...)
-		err := setQueueTransitionAuditDetails(audit, db.RefreshJob{ID: 1}, db.RefreshJob{ID: 1})
-		if err == nil || !reflect.DeepEqual(audit.Details, before) {
-			t.Fatalf("setQueueTransitionAuditDetails() = %v, details=%q; want error without mutation", err, audit.Details)
-		}
-	})
-
-	t.Run("delete summary is complete", func(t *testing.T) {
-		t.Parallel()
-		audit := &db.AdminAuditEntry{Details: json.RawMessage(`{"preserved":"yes"}`)}
-		if err := setQueueAuditDeleteSummary(audit, 101, 100); err != nil {
-			t.Fatalf("setQueueAuditDeleteSummary() error = %v", err)
-		}
-		details := map[string]string{}
-		if err := json.Unmarshal(audit.Details, &details); err != nil {
-			t.Fatalf("decode audit details: %v", err)
-		}
-		want := map[string]string{"preserved": "yes", "total_deleted": "101", "sample_count": "100", "truncated": "true"}
-		if !reflect.DeepEqual(details, want) {
-			t.Fatalf("delete summary = %#v, want %#v", details, want)
 		}
 	})
 }
@@ -350,31 +406,5 @@ func TestF209QueueDeleteExecHelpersHandleEmptySuccessAndFailure(t *testing.T) {
 		}
 	})
 
-	for _, tc := range []struct {
-		name      string
-		tag       pgconn.CommandTag
-		err       error
-		wantCount int
-	}{
-		{name: "purge success", tag: pgconn.NewCommandTag("DELETE 4"), wantCount: 4},
-		{name: "purge failure", err: sentinel},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			execer := &f209QueueExecer{tag: tc.tag, err: tc.err}
-			count, err := purgeQueueTx(ctx, execer)
-			if count != tc.wantCount {
-				t.Fatalf("purgeQueueTx() count = %d, want %d", count, tc.wantCount)
-			}
-			if tc.err == nil && err != nil {
-				t.Fatalf("purgeQueueTx() error = %v, want nil", err)
-			}
-			if tc.err != nil && (!errors.Is(err, sentinel) || !strings.Contains(err.Error(), "purge queue")) {
-				t.Fatalf("purgeQueueTx() error = %v, want wrapped failure", err)
-			}
-			if len(execer.args) != 1 || !reflect.DeepEqual(execer.args[0], db.TerminalRefreshStatuses()) {
-				t.Fatalf("purgeQueueTx args = %#v, want terminal statuses", execer.args)
-			}
-		})
-	}
+	assertF209PurgeQueueResults(t, ctx, sentinel)
 }

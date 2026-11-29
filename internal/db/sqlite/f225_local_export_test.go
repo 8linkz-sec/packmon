@@ -100,6 +100,19 @@ func TestF225StreamLocalExportsConvertNullableValuesAndOrderRows(t *testing.T) {
 	f225SeedExportRows(t, store.db)
 	ctx := context.Background()
 
+	f225AssertVulnerabilityExport(t, store, ctx)
+
+	f225AssertMaliciousExport(t, store, ctx)
+
+	f225AssertReputationExport(t, store, ctx)
+
+	f225AssertLifecycleExport(t, store, ctx)
+
+	f225AssertScanHistoryExport(t, store, ctx)
+}
+
+func f225AssertVulnerabilityExport(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	var vulnerabilities []LocalVulnerabilityEntry
 	if err := store.StreamLocalVulnerabilities(ctx, func(item LocalVulnerabilityEntry) error {
 		vulnerabilities = append(vulnerabilities, item)
@@ -123,7 +136,10 @@ func TestF225StreamLocalExportsConvertNullableValuesAndOrderRows(t *testing.T) {
 	if string(populatedVulnerability.VersionRanges) != `[{"fixed":"2.0.0"}]` || !populatedVulnerability.CISAKEV || populatedVulnerability.Source != "osv" {
 		t.Fatalf("populated vulnerability = %+v", populatedVulnerability)
 	}
+}
 
+func f225AssertMaliciousExport(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	var malicious []LocalMaliciousEntry
 	if err := store.StreamLocalMalicious(ctx, func(item LocalMaliciousEntry) error {
 		malicious = append(malicious, item)
@@ -145,7 +161,10 @@ func TestF225StreamLocalExportsConvertNullableValuesAndOrderRows(t *testing.T) {
 	if string(populatedMalicious.VersionRanges) != `[{"introduced":"0"}]` || string(populatedMalicious.Versions) != `["1.0.0"]` {
 		t.Fatalf("populated malicious row = %+v", populatedMalicious)
 	}
+}
 
+func f225AssertReputationExport(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	var reputation []LocalReputationEntry
 	if err := store.StreamLocalReputation(ctx, func(item LocalReputationEntry) error {
 		reputation = append(reputation, item)
@@ -162,7 +181,10 @@ func TestF225StreamLocalExportsConvertNullableValuesAndOrderRows(t *testing.T) {
 	if reputation[0].Severity != "HIGH" || reputation[0].Summary != "" || reputation[1].Severity != "LOW" {
 		t.Fatalf("normalized reputation rows = %+v", reputation)
 	}
+}
 
+func f225AssertLifecycleExport(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	var lifecycle []LocalLifecycleEntry
 	if err := store.StreamLocalLifecycle(ctx, func(item LocalLifecycleEntry) error {
 		lifecycle = append(lifecycle, item)
@@ -192,7 +214,10 @@ func TestF225StreamLocalExportsConvertNullableValuesAndOrderRows(t *testing.T) {
 		!populatedLifecycle.IsMaintained {
 		t.Fatalf("populated lifecycle row = %+v", populatedLifecycle)
 	}
+}
 
+func f225AssertScanHistoryExport(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	var history []ScanEntry
 	if err := store.StreamLocalScanHistory(ctx, func(item ScanEntry) error {
 		history = append(history, item)

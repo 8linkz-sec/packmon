@@ -192,30 +192,36 @@ func TestPostInitialDownMigrationsDoNotDropBaselineSchemaObjects(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read matching up migration for %s: %v", migration.Name, err)
 		}
-		idempotentIndexes := migrationCreateIndexIfNotExistsNames(up.SQL)
-		idempotentTables := migrationCreateTableIfNotExistsNames(up.SQL)
-		idempotentColumns := migrationAddColumnIfNotExists(up.SQL)
-		for _, indexName := range migrationDropIndexNames(migration.SQL) {
-			if baselineIndexes[indexName] && idempotentIndexes[indexName] {
-				conflicts = append(conflicts, fmt.Sprintf("%s drops baseline-owned index %s", migration.Name, indexName))
-			}
-		}
-		for _, tableName := range migrationDropTableNames(migration.SQL) {
-			if baselineTables[tableName] && idempotentTables[tableName] {
-				conflicts = append(conflicts, fmt.Sprintf("%s drops baseline-owned table %s", migration.Name, tableName))
-			}
-		}
-		for tableName, columnNames := range migrationDropColumns(migration.SQL) {
-			for columnName := range columnNames {
-				if baselineColumns[tableName][columnName] && idempotentColumns[tableName][columnName] {
-					conflicts = append(conflicts, fmt.Sprintf("%s drops baseline-owned column %s.%s", migration.Name, tableName, columnName))
-				}
-			}
-		}
+		conflicts = append(conflicts, migrationBaselineConflicts(migration, up, baselineIndexes, baselineTables, baselineColumns)...)
 	}
 	if len(conflicts) > 0 {
 		t.Fatalf("post-initial down migrations must not drop baseline schema objects:\n%s", strings.Join(conflicts, "\n"))
 	}
+}
+
+func migrationBaselineConflicts(migration, up EmbeddedMigration, baselineIndexes, baselineTables map[string]bool, baselineColumns map[string]map[string]bool) []string {
+	var conflicts []string
+	idempotentIndexes := migrationCreateIndexIfNotExistsNames(up.SQL)
+	idempotentTables := migrationCreateTableIfNotExistsNames(up.SQL)
+	idempotentColumns := migrationAddColumnIfNotExists(up.SQL)
+	for _, indexName := range migrationDropIndexNames(migration.SQL) {
+		if baselineIndexes[indexName] && idempotentIndexes[indexName] {
+			conflicts = append(conflicts, fmt.Sprintf("%s drops baseline-owned index %s", migration.Name, indexName))
+		}
+	}
+	for _, tableName := range migrationDropTableNames(migration.SQL) {
+		if baselineTables[tableName] && idempotentTables[tableName] {
+			conflicts = append(conflicts, fmt.Sprintf("%s drops baseline-owned table %s", migration.Name, tableName))
+		}
+	}
+	for tableName, columnNames := range migrationDropColumns(migration.SQL) {
+		for columnName := range columnNames {
+			if baselineColumns[tableName][columnName] && idempotentColumns[tableName][columnName] {
+				conflicts = append(conflicts, fmt.Sprintf("%s drops baseline-owned column %s.%s", migration.Name, tableName, columnName))
+			}
+		}
+	}
+	return conflicts
 }
 
 func TestSystemSettingsRetentionMigrationDefinesAdminConfigurableMetadataRetention(t *testing.T) {
@@ -1053,17 +1059,7 @@ func TestVersionRangeBoundaryMigrationDefinesStrictCheck(t *testing.T) {
 		"VALIDATE CONSTRAINT affected_packages_version_ranges_array_check",
 		"VALIDATE CONSTRAINT malicious_findings_version_ranges_array_check",
 	}
-	last := -1
-	for _, want := range ordered {
-		index := strings.Index(upSQL, want)
-		if index < 0 {
-			t.Fatalf("050 up missing %q:\n%s", want, up.SQL)
-		}
-		if index < last {
-			t.Fatalf("050 up has %q out of order: repair rows before re-adding and validating the constraints", want)
-		}
-		last = index
-	}
+	assertMigration050OrderedMarkers(t, up.SQL, upSQL, ordered)
 	if strings.Contains(upSQL, "packmon_jsonb_string_array_valid") {
 		t.Fatal("050 up must leave the string-array check from 032 untouched")
 	}
@@ -1086,11 +1082,16 @@ func TestVersionRangeBoundaryMigrationDefinesStrictCheck(t *testing.T) {
 	if functionIndex < 0 || restoreIndex < functionIndex || dropIndex < restoreIndex {
 		t.Fatalf("050 down must restore the function, then the recorded rows, then drop the repair log:\n%s", down.SQL)
 	}
+	assertMigration050RepairGuards(t, down.SQL, downSQL, upSQL)
+}
+
+func assertMigration050RepairGuards(t *testing.T, downSQLRaw, downSQL, upSQL string) {
+	t.Helper()
 	// Only rows unchanged since the repair may be restored; a later write
 	// moves updated_at away from repaired_at.
 	for _, guard := range []string{"AND ap.updated_at = r.repaired_at", "AND mf.updated_at = r.repaired_at"} {
 		if !strings.Contains(downSQL, guard) {
-			t.Fatalf("050 down missing unchanged-since-repair guard %q:\n%s", guard, down.SQL)
+			t.Fatalf("050 down missing unchanged-since-repair guard %q:\n%s", guard, downSQLRaw)
 		}
 	}
 	for _, statement := range []string{
@@ -1102,6 +1103,21 @@ func TestVersionRangeBoundaryMigrationDefinesStrictCheck(t *testing.T) {
 		if !strings.Contains(upSQL, statement) {
 			t.Fatalf("050 up must stamp repaired rows and the repair log with the same NOW(): missing %q", statement)
 		}
+	}
+}
+
+func assertMigration050OrderedMarkers(t *testing.T, sql, normalized string, ordered []string) {
+	t.Helper()
+	last := -1
+	for _, want := range ordered {
+		index := strings.Index(normalized, want)
+		if index < 0 {
+			t.Fatalf("050 up missing %q:\n%s", want, sql)
+		}
+		if index < last {
+			t.Fatalf("050 up has %q out of order: repair rows before re-adding and validating the constraints", want)
+		}
+		last = index
 	}
 }
 
@@ -1882,17 +1898,8 @@ func migrationTableColumns(sql string) map[string]map[string]bool {
 	for _, match := range createTableRe.FindAllStringSubmatch(sql, -1) {
 		tableName := strings.ToLower(match[1])
 		for _, line := range strings.Split(match[2], "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "--") {
-				continue
-			}
-			columnMatch := columnRe.FindStringSubmatch(line)
-			if len(columnMatch) == 0 {
-				continue
-			}
-			columnName := strings.ToLower(columnMatch[1])
-			switch columnName {
-			case "constraint", "primary", "unique", "foreign", "check":
+			columnName := migrationColumnName(line, columnRe)
+			if columnName == "" {
 				continue
 			}
 			if columns[tableName] == nil {
@@ -1902,6 +1909,23 @@ func migrationTableColumns(sql string) map[string]map[string]bool {
 		}
 	}
 	return columns
+}
+
+func migrationColumnName(line string, columnRe *regexp.Regexp) string {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.HasPrefix(line, "--") {
+		return ""
+	}
+	columnMatch := columnRe.FindStringSubmatch(line)
+	if len(columnMatch) == 0 {
+		return ""
+	}
+	columnName := strings.ToLower(columnMatch[1])
+	switch columnName {
+	case "constraint", "primary", "unique", "foreign", "check":
+		return ""
+	}
+	return columnName
 }
 
 func migrationAddColumnIfNotExists(sql string) map[string]map[string]bool {
@@ -1970,20 +1994,6 @@ func TestChocolateyEcosystemConstraintMigrationCoversEveryEcosystemCheck(t *test
 	}
 	downSQL := string(down)
 
-	// checkList returns the CHECK (...) list text of the named constraint.
-	checkList := func(t *testing.T, sql, constraint string) string {
-		t.Helper()
-		start := strings.Index(sql, "ADD CONSTRAINT "+constraint)
-		if start < 0 {
-			t.Fatalf("migration missing ADD CONSTRAINT %s:\n%s", constraint, sql)
-		}
-		rest := sql[start:]
-		end := strings.Index(rest, "NOT VALID")
-		if end < 0 {
-			t.Fatalf("ADD CONSTRAINT %s must be added NOT VALID and validated afterwards:\n%s", constraint, sql)
-		}
-		return rest[:end]
-	}
 	for _, table := range []string{
 		"affected_packages",
 		"malicious_findings",
@@ -1994,39 +2004,64 @@ func TestChocolateyEcosystemConstraintMigrationCoversEveryEcosystemCheck(t *test
 		"lifecycle_sync_tombstones",
 	} {
 		constraint := table + "_ecosystem_check"
-		for _, sql := range []string{upSQL, downSQL} {
-			if strings.Count(sql, "DROP CONSTRAINT IF EXISTS "+constraint) != 1 {
-				t.Fatalf("migration must drop %s exactly once:\n%s", constraint, sql)
-			}
-			if strings.Count(sql, "ADD CONSTRAINT "+constraint) != 1 {
-				t.Fatalf("migration must re-add %s exactly once:\n%s", constraint, sql)
-			}
-			if strings.Count(sql, "VALIDATE CONSTRAINT "+constraint) != 1 {
-				t.Fatalf("migration must validate %s exactly once:\n%s", constraint, sql)
-			}
-		}
-		upList := checkList(t, upSQL, constraint)
-		if !strings.Contains(upList, "'chocolatey'") || !strings.Contains(upList, "'docker'") {
-			t.Fatalf("up migration %s must list 'docker' and 'chocolatey':\n%s", constraint, upList)
-		}
-		downList := checkList(t, downSQL, constraint)
-		if strings.Contains(downList, "'chocolatey'") {
-			t.Fatalf("down migration %s must restore the previous ecosystem list without 'chocolatey':\n%s", constraint, downList)
-		}
-		if !strings.Contains(downList, "'docker'") {
-			t.Fatalf("down migration %s must keep 'docker':\n%s", constraint, downList)
-		}
-		// The rollback must not leave rows behind that the restored constraint
-		// would reject during VALIDATE.
-		deleteStmt := "DELETE FROM " + table + " WHERE ecosystem = 'chocolatey';"
-		if strings.Count(downSQL, deleteStmt) != 1 {
-			t.Fatalf("down migration must remove chocolatey rows from %s before re-adding the constraint:\n%s", table, downSQL)
-		}
-		if strings.Index(downSQL, deleteStmt) > strings.Index(downSQL, "ADD CONSTRAINT "+constraint) {
-			t.Fatalf("down migration must delete chocolatey rows from %s before ADD CONSTRAINT %s", table, constraint)
-		}
+		assertChocolateyConstraintStatements(t, constraint, upSQL, downSQL)
+		assertChocolateyConstraintContent(t, table, constraint, upSQL, downSQL)
 	}
 	if strings.Contains(upSQL, "DELETE FROM") {
 		t.Fatalf("up migration only widens the ecosystem list and must not delete rows:\n%s", upSQL)
 	}
+}
+
+func assertChocolateyConstraintStatements(t *testing.T, constraint, upSQL, downSQL string) {
+	t.Helper()
+	for _, sql := range []string{upSQL, downSQL} {
+		if strings.Count(sql, "DROP CONSTRAINT IF EXISTS "+constraint) != 1 {
+			t.Fatalf("migration must drop %s exactly once:\n%s", constraint, sql)
+		}
+		if strings.Count(sql, "ADD CONSTRAINT "+constraint) != 1 {
+			t.Fatalf("migration must re-add %s exactly once:\n%s", constraint, sql)
+		}
+		if strings.Count(sql, "VALIDATE CONSTRAINT "+constraint) != 1 {
+			t.Fatalf("migration must validate %s exactly once:\n%s", constraint, sql)
+		}
+	}
+}
+
+func assertChocolateyConstraintContent(t *testing.T, table, constraint, upSQL, downSQL string) {
+	t.Helper()
+	upList := migrationCheckList(t, upSQL, constraint)
+	if !strings.Contains(upList, "'chocolatey'") || !strings.Contains(upList, "'docker'") {
+		t.Fatalf("up migration %s must list 'docker' and 'chocolatey':\n%s", constraint, upList)
+	}
+	downList := migrationCheckList(t, downSQL, constraint)
+	if strings.Contains(downList, "'chocolatey'") {
+		t.Fatalf("down migration %s must restore the previous ecosystem list without 'chocolatey':\n%s", constraint, downList)
+	}
+	if !strings.Contains(downList, "'docker'") {
+		t.Fatalf("down migration %s must keep 'docker':\n%s", constraint, downList)
+	}
+	// The rollback must not leave rows behind that the restored constraint
+	// would reject during VALIDATE.
+	deleteStmt := "DELETE FROM " + table + " WHERE ecosystem = 'chocolatey';"
+	if strings.Count(downSQL, deleteStmt) != 1 {
+		t.Fatalf("down migration must remove chocolatey rows from %s before re-adding the constraint:\n%s", table, downSQL)
+	}
+	if strings.Index(downSQL, deleteStmt) > strings.Index(downSQL, "ADD CONSTRAINT "+constraint) {
+		t.Fatalf("down migration must delete chocolatey rows from %s before ADD CONSTRAINT %s", table, constraint)
+	}
+}
+
+// migrationCheckList returns the CHECK (...) list text of the named constraint.
+func migrationCheckList(t *testing.T, sql, constraint string) string {
+	t.Helper()
+	start := strings.Index(sql, "ADD CONSTRAINT "+constraint)
+	if start < 0 {
+		t.Fatalf("migration missing ADD CONSTRAINT %s:\n%s", constraint, sql)
+	}
+	rest := sql[start:]
+	end := strings.Index(rest, "NOT VALID")
+	if end < 0 {
+		t.Fatalf("ADD CONSTRAINT %s must be added NOT VALID and validated afterwards:\n%s", constraint, sql)
+	}
+	return rest[:end]
 }
