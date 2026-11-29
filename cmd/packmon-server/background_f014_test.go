@@ -97,21 +97,7 @@ func TestAsyncWorkerDescriptorWiresConfiguredReversingLabsOptions(t *testing.T) 
 		{field: "cacheRetention", want: runtime.feeds.ReversingLabsCacheRetention},
 	}
 	for _, check := range checks {
-		field := value.FieldByName(check.field)
-		switch want := check.want.(type) {
-		case string:
-			if got := field.String(); got != want {
-				t.Errorf("worker.%s = %q, want %q", check.field, got, want)
-			}
-		case time.Duration:
-			if got := time.Duration(field.Int()); got != want {
-				t.Errorf("worker.%s = %s, want %s", check.field, got, want)
-			}
-		case int:
-			if got := int(field.Int()); got != want {
-				t.Errorf("worker.%s = %d, want %d", check.field, got, want)
-			}
-		}
+		assertReversingLabsWorkerField(t, value, check.field, check.want)
 	}
 	excludedField := value.FieldByName("excluded")
 	excluded := make([]string, excludedField.Len())
@@ -123,6 +109,25 @@ func TestAsyncWorkerDescriptorWiresConfiguredReversingLabsOptions(t *testing.T) 
 	}
 	if worker.RateLimiter != limiter {
 		t.Fatal("worker did not reuse the shared ReversingLabs rate limiter")
+	}
+}
+
+func assertReversingLabsWorkerField(t *testing.T, value reflect.Value, fieldName string, wanted any) {
+	t.Helper()
+	field := value.FieldByName(fieldName)
+	switch want := wanted.(type) {
+	case string:
+		if got := field.String(); got != want {
+			t.Errorf("worker.%s = %q, want %q", fieldName, got, want)
+		}
+	case time.Duration:
+		if got := time.Duration(field.Int()); got != want {
+			t.Errorf("worker.%s = %s, want %s", fieldName, got, want)
+		}
+	case int:
+		if got := int(field.Int()); got != want {
+			t.Errorf("worker.%s = %d, want %d", fieldName, got, want)
+		}
 	}
 }
 
@@ -403,54 +408,63 @@ func TestNewQueueProcessorUsesDefaultSkippedRecorder(t *testing.T) {
 
 func TestWaitForQueueProcessorDiagnostics(t *testing.T) {
 	t.Run("error", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			logger, logs := newCapturingLogger()
-			done := make(chan error, 1)
-			done <- errors.New("queue failed")
-			services := &backgroundServices{logger: logger, shutdownWait: time.Hour}
-			if !services.waitForQueueProcessor(done, "restart") {
-				t.Fatal("waitForQueueProcessor(error) = false, want completed")
-			}
-			output := logs.String()
-			for _, want := range []string{`"level":"ERROR"`, `"msg":"queue processor stopped with error"`, `"reason":"restart"`, `"error":"queue failed"`} {
-				if !strings.Contains(output, want) {
-					t.Fatalf("error logs = %s, want %s", output, want)
-				}
-			}
-		})
+		synctest.Test(t, assertQueueProcessorErrorDiagnostics)
 	})
 
 	t.Run("cancellation", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			logger, logs := newCapturingLogger()
-			done := make(chan error, 1)
-			done <- context.Canceled
-			services := &backgroundServices{logger: logger, shutdownWait: time.Hour}
-			if !services.waitForQueueProcessor(done, "shutdown") {
-				t.Fatal("waitForQueueProcessor(cancellation) = false, want completed")
-			}
-			output := logs.String()
-			if strings.Contains(output, `"level":"ERROR"`) || !strings.Contains(output, `"msg":"queue processor stopped"`) {
-				t.Fatalf("cancellation logs = %s, want informational stop only", output)
-			}
-		})
+		synctest.Test(t, assertQueueProcessorCancellationDiagnostics)
 	})
 
 	t.Run("timeout", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			logger, logs := newCapturingLogger()
-			services := &backgroundServices{logger: logger, shutdownWait: 2 * time.Second}
-			if services.waitForQueueProcessor(make(chan error), "reload") {
-				t.Fatal("waitForQueueProcessor(timeout) = true, want false")
-			}
-			output := logs.String()
-			for _, want := range []string{`"level":"WARN"`, `"msg":"queue processor did not stop before deadline; replacement deferred until it exits"`, `"reason":"reload"`, `"timeout":2000000000`} {
-				if !strings.Contains(output, want) {
-					t.Fatalf("timeout logs = %s, want %s", output, want)
-				}
-			}
-		})
+		synctest.Test(t, assertQueueProcessorTimeoutDiagnostics)
 	})
+}
+
+func assertQueueProcessorErrorDiagnostics(t *testing.T) {
+	t.Helper()
+	logger, logs := newCapturingLogger()
+	done := make(chan error, 1)
+	done <- errors.New("queue failed")
+	services := &backgroundServices{logger: logger, shutdownWait: time.Hour}
+	if !services.waitForQueueProcessor(done, "restart") {
+		t.Fatal("waitForQueueProcessor(error) = false, want completed")
+	}
+	output := logs.String()
+	for _, want := range []string{`"level":"ERROR"`, `"msg":"queue processor stopped with error"`, `"reason":"restart"`, `"error":"queue failed"`} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("error logs = %s, want %s", output, want)
+		}
+	}
+}
+
+func assertQueueProcessorCancellationDiagnostics(t *testing.T) {
+	t.Helper()
+	logger, logs := newCapturingLogger()
+	done := make(chan error, 1)
+	done <- context.Canceled
+	services := &backgroundServices{logger: logger, shutdownWait: time.Hour}
+	if !services.waitForQueueProcessor(done, "shutdown") {
+		t.Fatal("waitForQueueProcessor(cancellation) = false, want completed")
+	}
+	output := logs.String()
+	if strings.Contains(output, `"level":"ERROR"`) || !strings.Contains(output, `"msg":"queue processor stopped"`) {
+		t.Fatalf("cancellation logs = %s, want informational stop only", output)
+	}
+}
+
+func assertQueueProcessorTimeoutDiagnostics(t *testing.T) {
+	t.Helper()
+	logger, logs := newCapturingLogger()
+	services := &backgroundServices{logger: logger, shutdownWait: 2 * time.Second}
+	if services.waitForQueueProcessor(make(chan error), "reload") {
+		t.Fatal("waitForQueueProcessor(timeout) = true, want false")
+	}
+	output := logs.String()
+	for _, want := range []string{`"level":"WARN"`, `"msg":"queue processor did not stop before deadline; replacement deferred until it exits"`, `"reason":"reload"`, `"timeout":2000000000`} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("timeout logs = %s, want %s", output, want)
+		}
+	}
 }
 
 func TestBackgroundServicesWaitPreservesShutdownOrder(t *testing.T) {

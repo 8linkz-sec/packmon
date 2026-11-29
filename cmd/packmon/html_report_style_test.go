@@ -12,7 +12,13 @@ func TestCLIHTMLReportsShareShellAndBaseStyles(t *testing.T) {
 	shared := readCLIHTMLReportSource(t, "html_report_style.go")
 	outdated := readCLIHTMLReportSource(t, "outdated_html.go")
 	listAll := readCLIHTMLReportSource(t, "list_all_html.go")
+	assertCLIHTMLSharedFragments(t, shared, outdated, listAll)
+	assertCLIHTMLSharedThemes(t, outdated, listAll)
+	assertCLIHTMLNoDuplicatedFragments(t, outdated, listAll)
+}
 
+func assertCLIHTMLSharedFragments(t *testing.T, shared, outdated, listAll string) {
+	t.Helper()
 	for _, want := range []string{
 		"cliHTMLReportHeadPrefix",
 		"cliHTMLReportCSPMeta",
@@ -29,7 +35,10 @@ func TestCLIHTMLReportsShareShellAndBaseStyles(t *testing.T) {
 			t.Fatalf("list_all_html.go does not use shared report fragment %s", want)
 		}
 	}
+}
 
+func assertCLIHTMLSharedThemes(t *testing.T, outdated, listAll string) {
+	t.Helper()
 	for _, want := range []string{
 		"reporthtml.DarkBaseThemeCSS",
 		"reporthtml.LightBaseThemeCSS",
@@ -43,7 +52,10 @@ func TestCLIHTMLReportsShareShellAndBaseStyles(t *testing.T) {
 			t.Fatalf("list_all_html.go does not use shared report theme fragment %s", want)
 		}
 	}
+}
 
+func assertCLIHTMLNoDuplicatedFragments(t *testing.T, outdated, listAll string) {
+	t.Helper()
 	for _, duplicated := range []string{
 		`<meta http-equiv="Content-Security-Policy" content="default-src 'none';`,
 		`*{box-sizing:border-box;}`,

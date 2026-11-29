@@ -65,22 +65,7 @@ func TestF018MainDispatchesSuccessfulSubcommands(t *testing.T) {
 	})
 
 	t.Run("init-secrets", func(t *testing.T) {
-		target := t.TempDir() + string(os.PathSeparator) + "generated.env"
-		example := t.TempDir() + string(os.PathSeparator) + "missing-example.env"
-		os.Args = []string{"packmon-server", "init-secrets", "--env", target, "--example", example}
-		out := captureServerStdout(t, main)
-		if !strings.Contains(out, "init-secrets:") || !strings.Contains(out, target) {
-			t.Fatalf("init-secrets output = %q, want successful target report", out)
-		}
-		contents, err := os.ReadFile(target) // #nosec G304 -- target is the test's own t.TempDir output path.
-		if err != nil {
-			t.Fatalf("read generated env: %v", err)
-		}
-		for _, spec := range config.RequiredSecrets() {
-			if !bytes.Contains(contents, []byte(spec.Key+"=")) {
-				t.Fatalf("generated env missing %s: %s", spec.Key, contents)
-			}
-		}
+		assertF018InitSecretsDispatch(t)
 	})
 
 	t.Run("privacy", func(t *testing.T) {
@@ -104,6 +89,26 @@ func TestF018MainDispatchesSuccessfulSubcommands(t *testing.T) {
 			t.Fatalf("privacy dispatch closed=%v output=%q, want closed store and JSON", store.closed, output.String())
 		}
 	})
+}
+
+func assertF018InitSecretsDispatch(t *testing.T) {
+	t.Helper()
+	target := t.TempDir() + string(os.PathSeparator) + "generated.env"
+	example := t.TempDir() + string(os.PathSeparator) + "missing-example.env"
+	os.Args = []string{"packmon-server", "init-secrets", "--env", target, "--example", example}
+	out := captureServerStdout(t, main)
+	if !strings.Contains(out, "init-secrets:") || !strings.Contains(out, target) {
+		t.Fatalf("init-secrets output = %q, want successful target report", out)
+	}
+	contents, err := os.ReadFile(target) // #nosec G304 -- target is the test's own t.TempDir output path.
+	if err != nil {
+		t.Fatalf("read generated env: %v", err)
+	}
+	for _, spec := range config.RequiredSecrets() {
+		if !bytes.Contains(contents, []byte(spec.Key+"=")) {
+			t.Fatalf("generated env missing %s: %s", spec.Key, contents)
+		}
+	}
 }
 
 func TestF018MainSubcommandsUsePreconfigurationStderrFallback(t *testing.T) {
@@ -153,63 +158,70 @@ func TestF018MainHelperProcess(t *testing.T) {
 	}
 }
 
+type f018BootstrapFailureCase struct {
+	name      string
+	verifyErr error
+	openErr   error
+	applyErr  error
+	wantOrder []string
+	wantErr   error
+	wantClose int32
+}
+
 func TestF018BootstrapRuntimeDatabaseFailureOrderAndCleanup(t *testing.T) {
 	verifyErr := errors.New("schema unavailable")
 	openErr := errors.New("store unavailable")
 	applyErr := errors.New("state unavailable")
-	tests := []struct {
-		name      string
-		verifyErr error
-		openErr   error
-		applyErr  error
-		wantOrder []string
-		wantErr   error
-		wantClose int32
-	}{
+	tests := []f018BootstrapFailureCase{
 		{name: "schema failure", verifyErr: verifyErr, wantOrder: []string{"verify"}, wantErr: verifyErr},
 		{name: "open failure", openErr: openErr, wantOrder: []string{"verify", "open"}, wantErr: openErr},
 		{name: "apply failure", applyErr: applyErr, wantOrder: []string{"verify", "open", "apply"}, wantErr: applyErr, wantClose: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := &f018CloseStore{noopStore: newNoopStore()}
-			runtime := &runtimeConfig{cfg: &config.Config{}, logger: slog.New(slog.DiscardHandler)}
-			var order []string
-			hooks := runtimeDatabaseBootstrapHooks{
-				verifySchema: func(context.Context, *config.Config, *slog.Logger) (uint, error) {
-					order = append(order, "verify")
-					return 23, tt.verifyErr
-				},
-				openStore: func(context.Context, *config.Config, *slog.Logger) (*runtimeStore, error) {
-					order = append(order, "open")
-					if tt.openErr != nil {
-						return nil, tt.openErr
-					}
-					return &runtimeStore{store: store, pinger: &noopPinger{}}, nil
-				},
-				applyState: func(context.Context, *config.Config, db.Store, *slog.Logger) (config.FeedsConfig, error) {
-					order = append(order, "apply")
-					return config.FeedsConfig{}, tt.applyErr
-				},
-			}
-			opened, _, err := bootstrapRuntimeDatabase(context.Background(), runtime, hooks)
-			if opened != nil || !errors.Is(err, tt.wantErr) {
-				t.Fatalf("bootstrapRuntimeDatabase() = %#v, %v; want nil, %v", opened, err, tt.wantErr)
-			}
-			if strings.Join(order, ",") != strings.Join(tt.wantOrder, ",") {
-				t.Fatalf("call order = %v, want %v", order, tt.wantOrder)
-			}
-			wantVersion := uint(0)
-			if tt.verifyErr == nil {
-				wantVersion = 23
-			}
-			if runtime.schemaVersion != wantVersion {
-				t.Fatalf("schema version = %d, want %d", runtime.schemaVersion, wantVersion)
-			}
-			if got := store.closes.Load(); got != tt.wantClose {
-				t.Fatalf("store closes = %d, want %d", got, tt.wantClose)
-			}
+			assertF018BootstrapFailure(t, tt)
 		})
+	}
+}
+
+func assertF018BootstrapFailure(t *testing.T, tt f018BootstrapFailureCase) {
+	t.Helper()
+	store := &f018CloseStore{noopStore: newNoopStore()}
+	runtime := &runtimeConfig{cfg: &config.Config{}, logger: slog.New(slog.DiscardHandler)}
+	var order []string
+	hooks := runtimeDatabaseBootstrapHooks{
+		verifySchema: func(context.Context, *config.Config, *slog.Logger) (uint, error) {
+			order = append(order, "verify")
+			return 23, tt.verifyErr
+		},
+		openStore: func(context.Context, *config.Config, *slog.Logger) (*runtimeStore, error) {
+			order = append(order, "open")
+			if tt.openErr != nil {
+				return nil, tt.openErr
+			}
+			return &runtimeStore{store: store, pinger: &noopPinger{}}, nil
+		},
+		applyState: func(context.Context, *config.Config, db.Store, *slog.Logger) (config.FeedsConfig, error) {
+			order = append(order, "apply")
+			return config.FeedsConfig{}, tt.applyErr
+		},
+	}
+	opened, _, err := bootstrapRuntimeDatabase(context.Background(), runtime, hooks)
+	if opened != nil || !errors.Is(err, tt.wantErr) {
+		t.Fatalf("bootstrapRuntimeDatabase() = %#v, %v; want nil, %v", opened, err, tt.wantErr)
+	}
+	if strings.Join(order, ",") != strings.Join(tt.wantOrder, ",") {
+		t.Fatalf("call order = %v, want %v", order, tt.wantOrder)
+	}
+	wantVersion := uint(0)
+	if tt.verifyErr == nil {
+		wantVersion = 23
+	}
+	if runtime.schemaVersion != wantVersion {
+		t.Fatalf("schema version = %d, want %d", runtime.schemaVersion, wantVersion)
+	}
+	if got := store.closes.Load(); got != tt.wantClose {
+		t.Fatalf("store closes = %d, want %d", got, tt.wantClose)
 	}
 }
 

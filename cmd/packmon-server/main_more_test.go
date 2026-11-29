@@ -285,17 +285,22 @@ func TestVerifyProductionSchemaUsesVersionContextAndFailsClosed(t *testing.T) {
 			if !called {
 				t.Fatal("readDatabaseMigrationVersionContext was not called")
 			}
-			if tt.wantErrPart == "" {
-				if err != nil {
-					t.Fatalf("verifyProductionSchema() error = %v", err)
-				}
-				if got != tt.wantVersion {
-					t.Fatalf("verifyProductionSchema() version = %d, want %d", got, tt.wantVersion)
-				}
-			} else if err == nil || !strings.Contains(err.Error(), tt.wantErrPart) {
-				t.Fatalf("verifyProductionSchema() error = %v, want containing %q", err, tt.wantErrPart)
-			}
+			assertProductionSchemaResult(t, got, err, tt.wantVersion, tt.wantErrPart)
 		})
+	}
+}
+
+func assertProductionSchemaResult(t *testing.T, got uint, err error, wantVersion uint, wantErrPart string) {
+	t.Helper()
+	if wantErrPart == "" {
+		if err != nil {
+			t.Fatalf("verifyProductionSchema() error = %v", err)
+		}
+		if got != wantVersion {
+			t.Fatalf("verifyProductionSchema() version = %d, want %d", got, wantVersion)
+		}
+	} else if err == nil || !strings.Contains(err.Error(), wantErrPart) {
+		t.Fatalf("verifyProductionSchema() error = %v, want containing %q", err, wantErrPart)
 	}
 }
 

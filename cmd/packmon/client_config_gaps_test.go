@@ -213,28 +213,33 @@ func TestLoadExplicitCLIConfigRejectsTrailingYAMLDocuments(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "packmon.yaml")
-			if err := os.WriteFile(path, []byte(test.data), 0o600); err != nil {
-				t.Fatalf("write config: %v", err)
-			}
-
-			cfg, source, err := loadExplicitCLIConfig(path)
-			if !errors.Is(err, errCLIConfigAdditionalYAMLDocument) {
-				t.Fatalf("loadExplicitCLIConfig() error = %v, want additional-document sentinel", err)
-			}
-			wantError := "parse " + path + ": " + errCLIConfigAdditionalYAMLDocument.Error()
-			if err.Error() != wantError {
-				t.Fatalf("loadExplicitCLIConfig() error = %q, want %q", err, wantError)
-			}
-			if cfg != nil || source != "" {
-				t.Fatalf("rejected config returned cfg/source = %+v/%q, want nil/empty", cfg, source)
-			}
-			for _, forbidden := range test.forbidden {
-				if strings.Contains(err.Error(), forbidden) {
-					t.Fatalf("loadExplicitCLIConfig() error contains trailing YAML detail %q: %q", forbidden, err)
-				}
-			}
+			assertRejectTrailingYAMLDocument(t, test.data, test.forbidden)
 		})
+	}
+}
+
+func assertRejectTrailingYAMLDocument(t *testing.T, data string, forbidden []string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "packmon.yaml")
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, source, err := loadExplicitCLIConfig(path)
+	if !errors.Is(err, errCLIConfigAdditionalYAMLDocument) {
+		t.Fatalf("loadExplicitCLIConfig() error = %v, want additional-document sentinel", err)
+	}
+	wantError := "parse " + path + ": " + errCLIConfigAdditionalYAMLDocument.Error()
+	if err.Error() != wantError {
+		t.Fatalf("loadExplicitCLIConfig() error = %q, want %q", err, wantError)
+	}
+	if cfg != nil || source != "" {
+		t.Fatalf("rejected config returned cfg/source = %+v/%q, want nil/empty", cfg, source)
+	}
+	for _, detail := range forbidden {
+		if strings.Contains(err.Error(), detail) {
+			t.Fatalf("loadExplicitCLIConfig() error contains trailing YAML detail %q: %q", detail, err)
+		}
 	}
 }
 

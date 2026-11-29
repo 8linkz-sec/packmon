@@ -99,15 +99,20 @@ func TestNuGetLatestLookupPolicyRequiresConfiguredMirrorForPrivateOrUnknownSourc
 			status := resolveOutdatedLatestWithLookup(context.Background(), outdatedPackage{
 				Name: "private.package", Version: "1.0.0", Ecosystem: domain.EcosystemNuGet, SourceRefs: tt.refs,
 			}, lookup)
-			if tt.allowed {
-				if status.Unknown || status.Latest != "2.0.0" || !called.Load() {
-					t.Fatalf("configured NuGet mirror status = %+v, called=%v; want a hermetic resolver lookup", status, called.Load())
-				}
-				return
-			}
-			if !status.Unknown || called.Load() {
-				t.Fatalf("default NuGet policy status = %+v, called=%v; want lookup refusal without a request", status, called.Load())
-			}
+			assertNuGetLatestLookupPolicy(t, status, called.Load(), tt.allowed)
 		})
+	}
+}
+
+func assertNuGetLatestLookupPolicy(t *testing.T, status packageLatestStatus, called, allowed bool) {
+	t.Helper()
+	if allowed {
+		if status.Unknown || status.Latest != "2.0.0" || !called {
+			t.Fatalf("configured NuGet mirror status = %+v, called=%v; want a hermetic resolver lookup", status, called)
+		}
+		return
+	}
+	if !status.Unknown || called {
+		t.Fatalf("default NuGet policy status = %+v, called=%v; want lookup refusal without a request", status, called)
 	}
 }

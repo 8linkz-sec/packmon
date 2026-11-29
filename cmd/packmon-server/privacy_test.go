@@ -469,30 +469,8 @@ func runPrivacyWithStubExpectError(t *testing.T, store *privacyExportStoreStub, 
 	}
 	t.Setenv("PACKMON_ADMIN_AUDIT_HMAC_KEY", base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")))
 	t.Cleanup(db.ClearAdminAuditDigestHMACKey)
-	readDatabaseMigrationVersionContext = func(ctx context.Context, dsn string) (uint, bool, error) {
-		if store.order != nil {
-			*store.order = append(*store.order, "version")
-		}
-		if _, ok := ctx.Deadline(); !ok {
-			t.Fatal("privacy export schema context has no deadline")
-		}
-		if dsn == "" {
-			t.Fatal("privacy export DSN is empty")
-		}
-		return uint(migrations.ExpectedVersion), false, nil
-	}
-	openPrivacyExportStore = func(ctx context.Context, dsn string, timeout time.Duration) (privacyExportStore, error) {
-		if store.order != nil {
-			*store.order = append(*store.order, "open")
-		}
-		if _, ok := ctx.Deadline(); !ok {
-			t.Fatal("privacy export open context has no deadline")
-		}
-		if dsn == "" || timeout <= 0 {
-			t.Fatalf("openPrivacyExportStore dsn=%q timeout=%s, want configured values", dsn, timeout)
-		}
-		return store, nil
-	}
+	readDatabaseMigrationVersionContext = stubPrivacyMigrationVersion(t, store)
+	openPrivacyExportStore = stubPrivacyStoreOpen(t, store)
 	var output bytes.Buffer
 	privacyExportOutput = &output
 
@@ -510,6 +488,38 @@ func runPrivacyWithStubExpectError(t *testing.T, store *privacyExportStoreStub, 
 		t.Fatalf("runPrivacyExport() error = %v, want containing %q", err, wantErr)
 	}
 	return output.String()
+}
+
+func stubPrivacyMigrationVersion(t *testing.T, store *privacyExportStoreStub) func(context.Context, string) (uint, bool, error) {
+	t.Helper()
+	return func(ctx context.Context, dsn string) (uint, bool, error) {
+		if store.order != nil {
+			*store.order = append(*store.order, "version")
+		}
+		if _, ok := ctx.Deadline(); !ok {
+			t.Fatal("privacy export schema context has no deadline")
+		}
+		if dsn == "" {
+			t.Fatal("privacy export DSN is empty")
+		}
+		return uint(migrations.ExpectedVersion), false, nil
+	}
+}
+
+func stubPrivacyStoreOpen(t *testing.T, store *privacyExportStoreStub) func(context.Context, string, time.Duration) (privacyExportStore, error) {
+	t.Helper()
+	return func(ctx context.Context, dsn string, timeout time.Duration) (privacyExportStore, error) {
+		if store.order != nil {
+			*store.order = append(*store.order, "open")
+		}
+		if _, ok := ctx.Deadline(); !ok {
+			t.Fatal("privacy export open context has no deadline")
+		}
+		if dsn == "" || timeout <= 0 {
+			t.Fatalf("openPrivacyExportStore dsn=%q timeout=%s, want configured values", dsn, timeout)
+		}
+		return store, nil
+	}
 }
 
 type f019ErrorWriter struct {
