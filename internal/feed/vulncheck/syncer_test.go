@@ -81,24 +81,7 @@ func TestSyncStreamsEntriesAndSkipsInvalidCVEs(t *testing.T) {
 	  ]
 	}`)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case nvd2Endpoint:
-			if got := r.Header.Get("Authorization"); got != "Bearer test-key" {
-				t.Fatalf("Authorization = %q", got)
-			}
-			if got := r.Header.Get("User-Agent"); got == "" {
-				t.Fatal("User-Agent header is empty")
-			}
-			writeBackupLinkResponse(t, w, r, "/bulk/vulncheck-nvd2.zip", zipBody, "vulncheck-nvd2.zip")
-		case "/bulk/vulncheck-nvd2.zip":
-			if got := r.Header.Get("Authorization"); got != "" {
-				t.Fatalf("backup download leaked Authorization header = %q", got)
-			}
-			w.Header().Set("Content-Type", "application/zip")
-			_, _ = w.Write(zipBody)
-		default:
-			t.Fatalf("unexpected path %q", r.URL.Path)
-		}
+		serveVulnCheckStream(t, w, r, zipBody)
 	}))
 	defer server.Close()
 
@@ -127,6 +110,28 @@ func TestSyncStreamsEntriesAndSkipsInvalidCVEs(t *testing.T) {
 	}
 	if entries[1].CVEID != "CVE-2026-0002" {
 		t.Fatalf("second entry = %+v", entries[1])
+	}
+}
+
+func serveVulnCheckStream(t *testing.T, w http.ResponseWriter, r *http.Request, zipBody []byte) {
+	t.Helper()
+	switch r.URL.Path {
+	case nvd2Endpoint:
+		if got := r.Header.Get("Authorization"); got != "Bearer test-key" {
+			t.Fatalf("Authorization = %q", got)
+		}
+		if got := r.Header.Get("User-Agent"); got == "" {
+			t.Fatal("User-Agent header is empty")
+		}
+		writeBackupLinkResponse(t, w, r, "/bulk/vulncheck-nvd2.zip", zipBody, "vulncheck-nvd2.zip")
+	case "/bulk/vulncheck-nvd2.zip":
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Fatalf("backup download leaked Authorization header = %q", got)
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(zipBody)
+	default:
+		t.Fatalf("unexpected path %q", r.URL.Path)
 	}
 }
 
@@ -351,21 +356,7 @@ func TestSyncRejectsMissingOrMismatchedBackupSHA256BeforeEnrich(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case nvd2Endpoint:
-					link := map[string]string{"url": absoluteTestURL(r, "/bulk.json")}
-					if tt.sha256 != "" {
-						link["sha256"] = tt.sha256
-					}
-					resp := map[string][]map[string]string{"data": {link}}
-					if err := json.NewEncoder(w).Encode(resp); err != nil {
-						t.Fatalf("encode backup link response: %v", err)
-					}
-				case "/bulk.json":
-					_, _ = w.Write(body)
-				default:
-					t.Fatalf("unexpected path %q", r.URL.Path)
-				}
+				serveVulnCheckDigestMismatch(t, w, r, body, tt.sha256)
 			}))
 			defer server.Close()
 
@@ -379,6 +370,25 @@ func TestSyncRejectsMissingOrMismatchedBackupSHA256BeforeEnrich(t *testing.T) {
 				t.Fatalf("EnrichVulnCheck batches = %v, want none before digest verification", store.batchSizes)
 			}
 		})
+	}
+}
+
+func serveVulnCheckDigestMismatch(t *testing.T, w http.ResponseWriter, r *http.Request, body []byte, sha256 string) {
+	t.Helper()
+	switch r.URL.Path {
+	case nvd2Endpoint:
+		link := map[string]string{"url": absoluteTestURL(r, "/bulk.json")}
+		if sha256 != "" {
+			link["sha256"] = sha256
+		}
+		resp := map[string][]map[string]string{"data": {link}}
+		if err := json.NewEncoder(w).Encode(resp); err != nil {
+			t.Fatalf("encode backup link response: %v", err)
+		}
+	case "/bulk.json":
+		_, _ = w.Write(body)
+	default:
+		t.Fatalf("unexpected path %q", r.URL.Path)
 	}
 }
 
@@ -729,36 +739,40 @@ func TestStreamBackupJSONShapeHelpersPreserveArrayAndObjectBehavior(t *testing.T
 		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-
-			dec := json.NewDecoder(strings.NewReader(tt.body))
-			tok, err := dec.Token()
-			if err != nil {
-				t.Fatalf("decode opening token: %v", err)
-			}
-			if tok != tt.open {
-				t.Fatalf("opening token = %v, want %v", tok, tt.open)
-			}
-
-			var emitted []db.VulnCheckEntry
-			total, err := tt.stream(dec, func(entries []db.VulnCheckEntry) error {
-				emitted = append(emitted, entries...)
-				return nil
-			})
-			if err != nil {
-				t.Fatalf("%s helper returned error: %v", tt.name, err)
-			}
-			if total != len(tt.wantCVEs) {
-				t.Fatalf("%s helper total = %d, want %d", tt.name, total, len(tt.wantCVEs))
-			}
-			if len(emitted) != len(tt.wantCVEs) {
-				t.Fatalf("%s helper emitted %d entries, want %d", tt.name, len(emitted), len(tt.wantCVEs))
-			}
-			for i, want := range tt.wantCVEs {
-				if emitted[i].CVEID != want {
-					t.Fatalf("%s helper emitted[%d].CVEID = %q, want %q", tt.name, i, emitted[i].CVEID, want)
-				}
-			}
+			assertBackupJSONShape(t, tt.name, tt.body, tt.open, tt.stream, tt.wantCVEs)
 		})
+	}
+}
+
+func assertBackupJSONShape(t *testing.T, name, body string, open json.Delim, stream func(*json.Decoder, func([]db.VulnCheckEntry) error) (int, error), wantCVEs []string) {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(body))
+	tok, err := dec.Token()
+	if err != nil {
+		t.Fatalf("decode opening token: %v", err)
+	}
+	if tok != open {
+		t.Fatalf("opening token = %v, want %v", tok, open)
+	}
+
+	var emitted []db.VulnCheckEntry
+	total, err := stream(dec, func(entries []db.VulnCheckEntry) error {
+		emitted = append(emitted, entries...)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("%s helper returned error: %v", name, err)
+	}
+	if total != len(wantCVEs) {
+		t.Fatalf("%s helper total = %d, want %d", name, total, len(wantCVEs))
+	}
+	if len(emitted) != len(wantCVEs) {
+		t.Fatalf("%s helper emitted %d entries, want %d", name, len(emitted), len(wantCVEs))
+	}
+	for i, want := range wantCVEs {
+		if emitted[i].CVEID != want {
+			t.Fatalf("%s helper emitted[%d].CVEID = %q, want %q", name, i, emitted[i].CVEID, want)
+		}
 	}
 }
 

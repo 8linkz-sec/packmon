@@ -179,6 +179,11 @@ func TestSyncerReplacesProductsAndPackageMapsFromPURLs(t *testing.T) {
 	if result.EntriesSynced != 1 || result.EntriesTotal != 1 {
 		t.Fatalf("Sync() result = %+v, want 1/1", result)
 	}
+	assertLifecycleReplacement(t, store)
+}
+
+func assertLifecycleReplacement(t *testing.T, store *lifecycleStoreStub) {
+	t.Helper()
 	if store.replaceCalls != 1 {
 		t.Fatalf("ReplaceLifecycleProducts calls = %d, want 1", store.replaceCalls)
 	}
@@ -386,71 +391,81 @@ func TestSyncerRejectsMalformedLifecyclePayload(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(tt.body))
-			}))
-			defer server.Close()
-
-			store := &lifecycleStoreStub{}
-			syncer := NewSyncer(nil, WithBaseURL(server.URL), WithHTTPClient(server.Client()))
-			result, err := syncer.Sync(context.Background(), store)
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("Sync() error = %v, want containing %q", err, tt.want)
-			}
-			if !feed.IsNonRetryableError(err) {
-				t.Fatalf("Sync() error = %v, want non-retryable marker", err)
-			}
-			if result != nil {
-				t.Fatalf("Sync() result = %+v, want nil", result)
-			}
-			if len(store.products) != 0 {
-				t.Fatalf("replaced products = %+v, want none", store.products)
-			}
-			if len(store.statuses) != 1 || store.statuses[0].LastSyncStatus != "error" {
-				t.Fatalf("status = %+v, want one error status", store.statuses)
-			}
+			assertMalformedLifecyclePayload(t, tt.body, tt.want)
 		})
 	}
 
 	t.Run("manager stops without retrying non retryable malformed payload", func(t *testing.T) {
-		requests := 0
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			requests++
-			_, _ = w.Write([]byte(`{"total":1,"result":[{"name":"django","label":"Django","identifiers":[{"type":"purl","id":"pkg:pypi/django"}],"releases":[{"name":"4.2","eolFrom":"not-a-date"}]}]}`))
-		}))
-		defer server.Close()
-
-		store := &lifecycleStoreStub{}
-		syncer := NewSyncer(nil, WithBaseURL(server.URL), WithHTTPClient(server.Client()))
-		manager := feed.NewManager(store, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Hour)
-		if err := manager.Register(feed.FeedConfig{
-			Syncer:  syncer,
-			Mode:    feed.FeedModeSelf,
-			Enabled: true,
-		}); err != nil {
-			t.Fatalf("Register() error = %v", err)
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		defer cancel()
-
-		err := manager.SyncOne(ctx, FeedName)
-		if err == nil {
-			t.Fatal("SyncOne() error = nil, want malformed payload error")
-		}
-		if !feed.IsNonRetryableError(err) {
-			t.Fatalf("SyncOne() error = %v, want non-retryable marker", err)
-		}
-		if ctx.Err() != nil {
-			t.Fatalf("SyncOne() exhausted context before returning non-retryable error: %v", ctx.Err())
-		}
-		if requests != 1 {
-			t.Fatalf("endoflife requests = %d, want 1", requests)
-		}
-		if len(store.statuses) == 0 || store.statuses[len(store.statuses)-1].LastSyncStatus != db.FeedSyncStatusError {
-			t.Fatalf("statuses = %+v, want final error status", store.statuses)
-		}
+		assertMalformedLifecycleManagerStops(t)
 	})
+}
+
+func assertMalformedLifecyclePayload(t *testing.T, body, want string) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+
+	store := &lifecycleStoreStub{}
+	syncer := NewSyncer(nil, WithBaseURL(server.URL), WithHTTPClient(server.Client()))
+	result, err := syncer.Sync(context.Background(), store)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Sync() error = %v, want containing %q", err, want)
+	}
+	if !feed.IsNonRetryableError(err) {
+		t.Fatalf("Sync() error = %v, want non-retryable marker", err)
+	}
+	if result != nil {
+		t.Fatalf("Sync() result = %+v, want nil", result)
+	}
+	if len(store.products) != 0 {
+		t.Fatalf("replaced products = %+v, want none", store.products)
+	}
+	if len(store.statuses) != 1 || store.statuses[0].LastSyncStatus != "error" {
+		t.Fatalf("status = %+v, want one error status", store.statuses)
+	}
+}
+
+func assertMalformedLifecycleManagerStops(t *testing.T) {
+	t.Helper()
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		_, _ = w.Write([]byte(`{"total":1,"result":[{"name":"django","label":"Django","identifiers":[{"type":"purl","id":"pkg:pypi/django"}],"releases":[{"name":"4.2","eolFrom":"not-a-date"}]}]}`))
+	}))
+	defer server.Close()
+
+	store := &lifecycleStoreStub{}
+	syncer := NewSyncer(nil, WithBaseURL(server.URL), WithHTTPClient(server.Client()))
+	manager := feed.NewManager(store, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Hour)
+	if err := manager.Register(feed.FeedConfig{
+		Syncer:  syncer,
+		Mode:    feed.FeedModeSelf,
+		Enabled: true,
+	}); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	err := manager.SyncOne(ctx, FeedName)
+	if err == nil {
+		t.Fatal("SyncOne() error = nil, want malformed payload error")
+	}
+	if !feed.IsNonRetryableError(err) {
+		t.Fatalf("SyncOne() error = %v, want non-retryable marker", err)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("SyncOne() exhausted context before returning non-retryable error: %v", ctx.Err())
+	}
+	if requests != 1 {
+		t.Fatalf("endoflife requests = %d, want 1", requests)
+	}
+	if len(store.statuses) == 0 || store.statuses[len(store.statuses)-1].LastSyncStatus != db.FeedSyncStatusError {
+		t.Fatalf("statuses = %+v, want final error status", store.statuses)
+	}
 }
 
 func TestSyncerHTTP429RecordsFailureWithoutStoreWrite(t *testing.T) {

@@ -793,7 +793,11 @@ func TestSync_ClassifiesRustSecMaliciousCategoryAsMaliciousFinding(t *testing.T)
 	if result.EntriesSynced < 1 {
 		t.Fatalf("EntriesSynced = %d, want at least one malicious finding", result.EntriesSynced)
 	}
+	assertRustSecMaliciousFinding(t, store)
+}
 
+func assertRustSecMaliciousFinding(t *testing.T, store *osvStoreStub) {
+	t.Helper()
 	store.mu.Lock()
 	defer store.mu.Unlock()
 
@@ -833,80 +837,15 @@ func TestProcessOSVEntryReturnsOutcomeForEntryTypes(t *testing.T) {
 	syncer := NewSyncer(slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	t.Run("skipped MAL advisory", func(t *testing.T) {
-		t.Parallel()
-
-		store := &osvStoreStub{}
-		result := syncer.processOSVEntry(context.Background(), store, zipEntry(t, "MAL-2026-0001.json", []byte(`{"id":"MAL-2026-0001"}`)))
-
-		if result.outcome != osvEntryOutcomeSkipped {
-			t.Fatalf("outcome = %s, want %s", result.outcome, osvEntryOutcomeSkipped)
-		}
-		if result.synced != 0 || result.errors != 0 {
-			t.Fatalf("result = %+v, want no synced entries or errors", result)
-		}
-		if len(store.vulns) != 0 || len(store.malicious) != 0 || len(store.deletedVulns) != 0 {
-			t.Fatalf("store mutated for skipped entry: vulns=%d malicious=%d deleted=%d", len(store.vulns), len(store.malicious), len(store.deletedVulns))
-		}
+		assertOSVSkippedEntry(t, syncer)
 	})
 
 	t.Run("withdrawn vulnerability delete", func(t *testing.T) {
-		t.Parallel()
-
-		withdrawn := "2026-06-09T15:56:00Z"
-		raw, err := json.Marshal(osvEntry{
-			ID:        "PYSEC-2026-0001",
-			Withdrawn: &withdrawn,
-		})
-		if err != nil {
-			t.Fatalf("marshal entry: %v", err)
-		}
-		store := &osvStoreStub{}
-		result := syncer.processOSVEntry(context.Background(), store, zipEntry(t, "PYSEC-2026-0001.json", raw))
-
-		if result.outcome != osvEntryOutcomeDeleted {
-			t.Fatalf("outcome = %s, want %s", result.outcome, osvEntryOutcomeDeleted)
-		}
-		if result.synced != 1 || result.errors != 0 {
-			t.Fatalf("result = %+v, want one synced delete and no errors", result)
-		}
-		if len(store.deletedVulns) != 1 || store.deletedVulns[0] != "PYSEC-2026-0001" {
-			t.Fatalf("deleted vulnerabilities = %+v, want PYSEC-2026-0001", store.deletedVulns)
-		}
-		if len(store.deletedSources) != 1 || store.deletedSources[0] != FeedName {
-			t.Fatalf("deleted sources = %+v, want %s", store.deletedSources, FeedName)
-		}
+		assertOSVWithdrawnEntry(t, syncer)
 	})
 
 	t.Run("malicious category finding", func(t *testing.T) {
-		t.Parallel()
-
-		raw := []byte(`{
-			"id":"RUSTSEC-2026-0001",
-			"summary":"malware package",
-			"published":"2026-01-01T00:00:00Z",
-			"affected":[{
-				"package":{"name":"badcrate","ecosystem":"crates.io"},
-				"database_specific":{"categories":["malicious"]}
-			}]
-		}`)
-		store := &osvStoreStub{}
-		result := syncer.processOSVEntry(context.Background(), store, zipEntry(t, "RUSTSEC-2026-0001.json", raw))
-
-		if result.outcome != osvEntryOutcomeMalicious {
-			t.Fatalf("outcome = %s, want %s", result.outcome, osvEntryOutcomeMalicious)
-		}
-		if result.synced != 1 || result.errors != 0 {
-			t.Fatalf("result = %+v, want one synced malicious finding and no errors", result)
-		}
-		if len(store.deletedVulns) != 1 || store.deletedVulns[0] != "RUSTSEC-2026-0001" {
-			t.Fatalf("deleted vulnerabilities = %+v, want cleanup of superseded vulnerability", store.deletedVulns)
-		}
-		if len(store.deletedSources) != 1 || store.deletedSources[0] != FeedName {
-			t.Fatalf("deleted sources = %+v, want %s cleanup", store.deletedSources, FeedName)
-		}
-		if len(store.malicious) != 1 || store.malicious[0].ID != "RUSTSEC-2026-0001" {
-			t.Fatalf("malicious findings = %+v, want RUSTSEC-2026-0001", store.malicious)
-		}
+		assertOSVMaliciousEntry(t, syncer)
 	})
 
 	t.Run("vulnerability upsert", func(t *testing.T) {
@@ -949,6 +888,86 @@ func TestProcessOSVEntryReturnsOutcomeForEntryTypes(t *testing.T) {
 			t.Fatalf("result = %+v, want one entry error and no synced entries", result)
 		}
 	})
+}
+
+func assertOSVMaliciousEntry(t *testing.T, syncer *Syncer) {
+	t.Helper()
+	t.Parallel()
+
+	raw := []byte(`{
+		"id":"RUSTSEC-2026-0001",
+		"summary":"malware package",
+		"published":"2026-01-01T00:00:00Z",
+		"affected":[{
+			"package":{"name":"badcrate","ecosystem":"crates.io"},
+			"database_specific":{"categories":["malicious"]}
+		}]
+	}`)
+	store := &osvStoreStub{}
+	result := syncer.processOSVEntry(context.Background(), store, zipEntry(t, "RUSTSEC-2026-0001.json", raw))
+
+	if result.outcome != osvEntryOutcomeMalicious {
+		t.Fatalf("outcome = %s, want %s", result.outcome, osvEntryOutcomeMalicious)
+	}
+	if result.synced != 1 || result.errors != 0 {
+		t.Fatalf("result = %+v, want one synced malicious finding and no errors", result)
+	}
+	if len(store.deletedVulns) != 1 || store.deletedVulns[0] != "RUSTSEC-2026-0001" {
+		t.Fatalf("deleted vulnerabilities = %+v, want cleanup of superseded vulnerability", store.deletedVulns)
+	}
+	if len(store.deletedSources) != 1 || store.deletedSources[0] != FeedName {
+		t.Fatalf("deleted sources = %+v, want %s cleanup", store.deletedSources, FeedName)
+	}
+	if len(store.malicious) != 1 || store.malicious[0].ID != "RUSTSEC-2026-0001" {
+		t.Fatalf("malicious findings = %+v, want RUSTSEC-2026-0001", store.malicious)
+	}
+}
+
+func assertOSVSkippedEntry(t *testing.T, syncer *Syncer) {
+	t.Helper()
+	t.Parallel()
+
+	store := &osvStoreStub{}
+	result := syncer.processOSVEntry(context.Background(), store, zipEntry(t, "MAL-2026-0001.json", []byte(`{"id":"MAL-2026-0001"}`)))
+
+	if result.outcome != osvEntryOutcomeSkipped {
+		t.Fatalf("outcome = %s, want %s", result.outcome, osvEntryOutcomeSkipped)
+	}
+	if result.synced != 0 || result.errors != 0 {
+		t.Fatalf("result = %+v, want no synced entries or errors", result)
+	}
+	if len(store.vulns) != 0 || len(store.malicious) != 0 || len(store.deletedVulns) != 0 {
+		t.Fatalf("store mutated for skipped entry: vulns=%d malicious=%d deleted=%d", len(store.vulns), len(store.malicious), len(store.deletedVulns))
+	}
+}
+
+func assertOSVWithdrawnEntry(t *testing.T, syncer *Syncer) {
+	t.Helper()
+	t.Parallel()
+
+	withdrawn := "2026-06-09T15:56:00Z"
+	raw, err := json.Marshal(osvEntry{
+		ID:        "PYSEC-2026-0001",
+		Withdrawn: &withdrawn,
+	})
+	if err != nil {
+		t.Fatalf("marshal entry: %v", err)
+	}
+	store := &osvStoreStub{}
+	result := syncer.processOSVEntry(context.Background(), store, zipEntry(t, "PYSEC-2026-0001.json", raw))
+
+	if result.outcome != osvEntryOutcomeDeleted {
+		t.Fatalf("outcome = %s, want %s", result.outcome, osvEntryOutcomeDeleted)
+	}
+	if result.synced != 1 || result.errors != 0 {
+		t.Fatalf("result = %+v, want one synced delete and no errors", result)
+	}
+	if len(store.deletedVulns) != 1 || store.deletedVulns[0] != "PYSEC-2026-0001" {
+		t.Fatalf("deleted vulnerabilities = %+v, want PYSEC-2026-0001", store.deletedVulns)
+	}
+	if len(store.deletedSources) != 1 || store.deletedSources[0] != FeedName {
+		t.Fatalf("deleted sources = %+v, want %s", store.deletedSources, FeedName)
+	}
 }
 
 func TestSyncerName(t *testing.T) {
@@ -1039,7 +1058,13 @@ func TestLoadFeedStatusLogsReadFailureBeforeFullSyncFallback(t *testing.T) {
 
 func TestOSVMappingHelpersCoverMaliciousAndSeverityBranches(t *testing.T) {
 	t.Parallel()
+	assertOSVMaliciousRiskTypes(t)
+	assertOSVAffectedMaliciousMapping(t)
+	assertOSVSeverityMapping(t)
+}
 
+func assertOSVMaliciousRiskTypes(t *testing.T) {
+	t.Helper()
 	for _, tt := range []struct {
 		summary string
 		details string
@@ -1061,7 +1086,10 @@ func TestOSVMappingHelpersCoverMaliciousAndSeverityBranches(t *testing.T) {
 	}); got != "typosquatting" {
 		t.Fatalf("classifyMaliciousRiskType(database_specific) = %q, want typosquatting", got)
 	}
+}
 
+func assertOSVAffectedMaliciousMapping(t *testing.T) {
+	t.Helper()
 	affected := osvAffected{
 		Package:          osvPackage{Ecosystem: "npm", Name: "left-pad"},
 		Versions:         []string{"1.0.0"},
@@ -1095,7 +1123,10 @@ func TestOSVMappingHelpersCoverMaliciousAndSeverityBranches(t *testing.T) {
 	if len(findings) != 1 || findings[0].RiskType != "supply_chain" {
 		t.Fatalf("mapToMaliciousFindings(affected risk) = %+v, want supply_chain", findings)
 	}
+}
 
+func assertOSVSeverityMapping(t *testing.T) {
+	t.Helper()
 	if got := mapSeverity(&osvEntry{DatabaseSpecific: json.RawMessage(`{"severity":"moderate"}`)}); got != "MEDIUM" {
 		t.Fatalf("mapSeverity(database_specific) = %q, want MEDIUM", got)
 	}
