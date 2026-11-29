@@ -46,18 +46,10 @@ func (m *dashboardStatsMemo) get(ctx context.Context, load dashboardStatsLoadFun
 		}
 		if loading := m.loading; loading != nil {
 			m.mu.Unlock()
-			select {
-			case <-loading.done:
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				if loading.err != nil && !dashboardStatsLoadContextError(loading.err) {
-					return nil, loading.err
-				}
-				continue
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			if err := waitForDashboardStatsLoad(ctx, loading); err != nil {
+				return nil, err
 			}
+			continue
 		}
 
 		generation := m.generation
@@ -68,30 +60,50 @@ func (m *dashboardStatsMemo) get(ctx context.Context, load dashboardStatsLoadFun
 		value, databaseMidnight, err := load(ctx)
 		loadedAt := m.currentTime()
 
-		m.mu.Lock()
-		generationChanged := generation != m.generation
-		databaseDayChanged := err == nil && !databaseMidnight.After(loadedAt)
-		if err == nil && !generationChanged && !databaseDayChanged {
-			validUntil := loadedAt.Add(dashboardStatsFallbackTTL)
-			if databaseMidnight.Before(validUntil) {
-				validUntil = databaseMidnight
-			}
-			m.value = cloneDashboardStatsResult(value)
-			m.validUntil = validUntil
-		}
-		loading.err = err
-		m.loading = nil
-		close(loading.done)
-		m.mu.Unlock()
+		retry := m.publishLoad(generation, loading, value, databaseMidnight, loadedAt, err)
 
 		if err != nil {
 			return nil, err
 		}
-		if generationChanged || databaseDayChanged {
+		if retry {
 			continue
 		}
 		return cloneDashboardStatsResult(value), nil
 	}
+}
+
+func waitForDashboardStatsLoad(ctx context.Context, loading *dashboardStatsFlight) error {
+	select {
+	case <-loading.done:
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if loading.err != nil && !dashboardStatsLoadContextError(loading.err) {
+			return loading.err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *dashboardStatsMemo) publishLoad(generation uint64, loading *dashboardStatsFlight, value *db.DashboardStatsResult, databaseMidnight, loadedAt time.Time, err error) bool {
+	m.mu.Lock()
+	generationChanged := generation != m.generation
+	databaseDayChanged := err == nil && !databaseMidnight.After(loadedAt)
+	if err == nil && !generationChanged && !databaseDayChanged {
+		validUntil := loadedAt.Add(dashboardStatsFallbackTTL)
+		if databaseMidnight.Before(validUntil) {
+			validUntil = databaseMidnight
+		}
+		m.value = cloneDashboardStatsResult(value)
+		m.validUntil = validUntil
+	}
+	loading.err = err
+	m.loading = nil
+	close(loading.done)
+	m.mu.Unlock()
+	return generationChanged || databaseDayChanged
 }
 
 func dashboardStatsLoadContextError(err error) bool {

@@ -63,13 +63,8 @@ func (s *Store) FindMalicious(ctx context.Context, ecosystem, name, version stri
 			continue
 		}
 
-		title := summary
-		if title == "" {
-			title = fmt.Sprintf("malicious package: %s (%s)", name, riskType)
-		}
-		if source == "" {
-			source = "unknown"
-		}
+		title := maliciousFindingTitle(summary, name, riskType)
+		source = maliciousFindingSource(source)
 
 		findings = append(findings, domain.Finding{
 			Name:       name,
@@ -102,27 +97,26 @@ func maliciousFindingAffectsVersion(ecosystem, version, rangesJSON, versionsJSON
 	return affected
 }
 
+func maliciousFindingTitle(summary, name, riskType string) string {
+	if summary == "" {
+		return fmt.Sprintf("malicious package: %s (%s)", name, riskType)
+	}
+	return summary
+}
+
+func maliciousFindingSource(source string) string {
+	if source == "" {
+		return "unknown"
+	}
+	return source
+}
+
 func (s *Store) FindMaliciousBatch(ctx context.Context, packages []db.PackageQuery) ([]domain.Finding, error) {
 	if len(packages) == 0 {
 		return nil, nil
 	}
 
-	type ecoName struct{ ecosystem, name string }
-	seen := make(map[ecoName]struct{}, len(packages))
-	var args []any
-	var placeholders []string
-	paramIdx := 1
-	for _, pkg := range packages {
-		normalizedName := normalizePackageName(pkg.Ecosystem, pkg.Name)
-		key := ecoName{ecosystem: pkg.Ecosystem, name: normalizedName}
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		placeholders = append(placeholders, fmt.Sprintf("($%d, $%d)", paramIdx, paramIdx+1))
-		args = append(args, pkg.Ecosystem, normalizedName)
-		paramIdx += 2
-	}
+	placeholders, args := packageLookupValues(packages)
 
 	query := `
 		SELECT id, ecosystem, name, severity, summary, risk_type, source,
@@ -130,7 +124,7 @@ func (s *Store) FindMaliciousBatch(ctx context.Context, packages []db.PackageQue
 			COALESCE(versions::text, ''),
 			COALESCE(reference_urls::text, '[]')
 		FROM malicious_findings
-		WHERE (ecosystem, name) IN (VALUES ` + strings.Join(placeholders, ", ") + `)
+		WHERE (ecosystem, name) IN (VALUES ` + placeholders + `)
 		  AND removed_at IS NULL
 		ORDER BY updated_at DESC, id DESC`
 
@@ -148,13 +142,8 @@ func (s *Store) FindMaliciousBatch(ctx context.Context, packages []db.PackageQue
 		if err := rows.Scan(&id, &ecosystem, &name, &severity, &summary, &riskType, &source, &versionRangesRaw, &versionsRaw, &referenceURLsRaw); err != nil {
 			return nil, fmt.Errorf("postgres: scan malicious batch row: %w", err)
 		}
-		title := summary
-		if title == "" {
-			title = fmt.Sprintf("malicious package: %s (%s)", name, riskType)
-		}
-		if source == "" {
-			source = "unknown"
-		}
+		title := maliciousFindingTitle(summary, name, riskType)
+		source = maliciousFindingSource(source)
 
 		versions := versionMap[packageLookupKey{ecosystem: ecosystem, name: normalizePackageName(ecosystem, name)}]
 		if len(versions) == 0 {
@@ -515,58 +504,10 @@ func (s *Store) ListMaliciousFindings(ctx context.Context, source string, limit 
 
 	out := make([]db.MaliciousFinding, 0)
 	for rows.Next() {
-		var (
-			item             db.MaliciousFinding
-			versionRangesRaw *string
-			versionsRaw      *string
-			referenceURLsRaw *string
-			description      *string
-			originRef        *string
-			createdBy        *string
-			published        *time.Time
-		)
-
-		if err := rows.Scan(
-			&item.ID,
-			&item.Ecosystem,
-			&item.Name,
-			&versionRangesRaw,
-			&versionsRaw,
-			&item.Source,
-			&item.RiskType,
-			&item.Severity,
-			&item.Summary,
-			&description,
-			&referenceURLsRaw,
-			&originRef,
-			&published,
-			&createdBy,
-		); err != nil {
-			return nil, fmt.Errorf("postgres: scan malicious finding row: %w", err)
+		item, err := scanListedMaliciousFinding(rows)
+		if err != nil {
+			return nil, err
 		}
-
-		if versionRangesRaw != nil {
-			item.VersionRanges = json.RawMessage(*versionRangesRaw)
-		}
-		if versionsRaw != nil {
-			item.Versions = json.RawMessage(*versionsRaw)
-		}
-		if referenceURLsRaw != nil {
-			item.ReferenceURLs = json.RawMessage(*referenceURLsRaw)
-		}
-		if description != nil {
-			item.Description = *description
-		}
-		if originRef != nil {
-			item.OriginRef = *originRef
-		}
-		if published != nil {
-			item.Published = published
-		}
-		if createdBy != nil {
-			item.CreatedBy = *createdBy
-		}
-
 		out = append(out, item)
 	}
 
@@ -574,4 +515,57 @@ func (s *Store) ListMaliciousFindings(ctx context.Context, source string, limit 
 		return nil, fmt.Errorf("postgres: iterate malicious findings: %w", err)
 	}
 	return out, nil
+}
+
+func scanListedMaliciousFinding(rows pgx.Rows) (db.MaliciousFinding, error) {
+	var (
+		item             db.MaliciousFinding
+		versionRangesRaw *string
+		versionsRaw      *string
+		referenceURLsRaw *string
+		description      *string
+		originRef        *string
+		createdBy        *string
+		published        *time.Time
+	)
+	if err := rows.Scan(
+		&item.ID,
+		&item.Ecosystem,
+		&item.Name,
+		&versionRangesRaw,
+		&versionsRaw,
+		&item.Source,
+		&item.RiskType,
+		&item.Severity,
+		&item.Summary,
+		&description,
+		&referenceURLsRaw,
+		&originRef,
+		&published,
+		&createdBy,
+	); err != nil {
+		return db.MaliciousFinding{}, fmt.Errorf("postgres: scan malicious finding row: %w", err)
+	}
+	if versionRangesRaw != nil {
+		item.VersionRanges = json.RawMessage(*versionRangesRaw)
+	}
+	if versionsRaw != nil {
+		item.Versions = json.RawMessage(*versionsRaw)
+	}
+	if referenceURLsRaw != nil {
+		item.ReferenceURLs = json.RawMessage(*referenceURLsRaw)
+	}
+	if description != nil {
+		item.Description = *description
+	}
+	if originRef != nil {
+		item.OriginRef = *originRef
+	}
+	if published != nil {
+		item.Published = published
+	}
+	if createdBy != nil {
+		item.CreatedBy = *createdBy
+	}
+	return item, nil
 }

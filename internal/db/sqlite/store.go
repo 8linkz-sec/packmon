@@ -823,35 +823,7 @@ func localPackagePredicateChunks(packages []db.PackageQuery, maxKeys int) []loca
 	chunkByKey := make(map[localPackageKey]int, len(packages))
 
 	for _, pkg := range packages {
-		ecosystem := strings.TrimSpace(pkg.Ecosystem)
-		name := normalizePackageName(ecosystem, strings.TrimSpace(pkg.Name))
-		if ecosystem == "" || name == "" {
-			continue
-		}
-		key := localPackageKey{ecosystem: ecosystem, name: name}
-		chunkIndex, ok := chunkByKey[key]
-		if !ok {
-			if len(builders) == 0 || len(builders[len(builders)-1].clauses) >= maxKeys {
-				builders = append(builders, localPackagePredicateChunkBuilder{
-					clauses:           make([]string, 0, maxKeys),
-					values:            make([]string, 0, maxKeys),
-					args:              make([]any, 0, maxKeys*2),
-					versionsByPackage: make(map[localPackageKey][]string, maxKeys),
-				})
-			}
-			chunkIndex = len(builders) - 1
-			chunkByKey[key] = chunkIndex
-			builders[chunkIndex].clauses = append(builders[chunkIndex].clauses, `(ecosystem = ? AND name = ?)`)
-			builders[chunkIndex].values = append(builders[chunkIndex].values, `(?, ?)`)
-			builders[chunkIndex].args = append(builders[chunkIndex].args, ecosystem, name)
-		}
-		// An empty version is kept: as in FindVulnerabilities/FindMalicious
-		// with an empty version, it asks for every finding of the package,
-		// also when the same batch requests concrete versions of it.
-		version := strings.TrimSpace(pkg.Version)
-		if !slices.Contains(builders[chunkIndex].versionsByPackage[key], version) {
-			builders[chunkIndex].versionsByPackage[key] = append(builders[chunkIndex].versionsByPackage[key], version)
-		}
+		builders = addLocalPackagePredicate(builders, chunkByKey, pkg, maxKeys)
 	}
 
 	chunks := make([]localPackagePredicateChunk, 0, len(builders))
@@ -867,6 +839,37 @@ func localPackagePredicateChunks(packages []db.PackageQuery, maxKeys int) []loca
 		})
 	}
 	return chunks
+}
+
+func addLocalPackagePredicate(builders []localPackagePredicateChunkBuilder, chunkByKey map[localPackageKey]int, pkg db.PackageQuery, maxKeys int) []localPackagePredicateChunkBuilder {
+	ecosystem := strings.TrimSpace(pkg.Ecosystem)
+	name := normalizePackageName(ecosystem, strings.TrimSpace(pkg.Name))
+	if ecosystem == "" || name == "" {
+		return builders
+	}
+	key := localPackageKey{ecosystem: ecosystem, name: name}
+	chunkIndex, ok := chunkByKey[key]
+	if !ok {
+		if len(builders) == 0 || len(builders[len(builders)-1].clauses) >= maxKeys {
+			builders = append(builders, localPackagePredicateChunkBuilder{
+				clauses:           make([]string, 0, maxKeys),
+				values:            make([]string, 0, maxKeys),
+				args:              make([]any, 0, maxKeys*2),
+				versionsByPackage: make(map[localPackageKey][]string, maxKeys),
+			})
+		}
+		chunkIndex = len(builders) - 1
+		chunkByKey[key] = chunkIndex
+		builders[chunkIndex].clauses = append(builders[chunkIndex].clauses, `(ecosystem = ? AND name = ?)`)
+		builders[chunkIndex].values = append(builders[chunkIndex].values, `(?, ?)`)
+		builders[chunkIndex].args = append(builders[chunkIndex].args, ecosystem, name)
+	}
+	// An empty version also asks for every finding when concrete versions share the package.
+	version := strings.TrimSpace(pkg.Version)
+	if !slices.Contains(builders[chunkIndex].versionsByPackage[key], version) {
+		builders[chunkIndex].versionsByPackage[key] = append(builders[chunkIndex].versionsByPackage[key], version)
+	}
+	return builders
 }
 
 func localReputationPackagePredicateChunks(packages []db.PackageQuery, maxKeys int) []localReputationPackagePredicateChunk {

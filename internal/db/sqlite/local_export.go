@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/8linkz-sec/packmon/internal/domain"
 	"github.com/8linkz-sec/packmon/internal/ioutils"
@@ -142,43 +141,10 @@ func (s *Store) StreamLocalVulnerabilities(ctx context.Context, emit func(LocalV
 	defer ioutils.CloseSilently(rows)
 
 	for rows.Next() {
-		var (
-			item           LocalVulnerabilityEntry
-			versionRanges  sql.NullString
-			severity       sql.NullString
-			cvss           sql.NullFloat64
-			epss           sql.NullFloat64
-			epssPercentile sql.NullFloat64
-			cisaKEV        int
-			summary        sql.NullString
-			source         sql.NullString
-		)
-
-		if err := rows.Scan(&item.ID, &item.Ecosystem, &item.Name, &versionRanges, &severity, &cvss, &epss, &epssPercentile, &cisaKEV, &summary, &source); err != nil {
-			return fmt.Errorf("scan local vulnerability row: %w", err)
+		item, err := scanLocalVulnerabilityEntry(rows)
+		if err != nil {
+			return err
 		}
-
-		item.VersionRanges = json.RawMessage("[]")
-		if versionRanges.Valid && strings.TrimSpace(versionRanges.String) != "" {
-			item.VersionRanges = json.RawMessage(versionRanges.String)
-		}
-		item.Severity = strings.TrimSpace(severity.String)
-		item.Summary = summary.String
-		item.Source = localExportSource(source.String)
-		item.CISAKEV = cisaKEV > 0
-		if cvss.Valid {
-			value := cvss.Float64
-			item.CVSSScore = &value
-		}
-		if epss.Valid {
-			value := epss.Float64
-			item.EPSSScore = &value
-		}
-		if epssPercentile.Valid {
-			value := epssPercentile.Float64
-			item.EPSSPercentile = &value
-		}
-
 		if err := emit(item); err != nil {
 			return fmt.Errorf("write local vulnerability row: %w", err)
 		}
@@ -187,6 +153,44 @@ func (s *Store) StreamLocalVulnerabilities(ctx context.Context, emit func(LocalV
 		return fmt.Errorf("iterate local vulnerabilities: %w", err)
 	}
 	return nil
+}
+
+func scanLocalVulnerabilityEntry(rows *sql.Rows) (LocalVulnerabilityEntry, error) {
+	var (
+		item           LocalVulnerabilityEntry
+		versionRanges  sql.NullString
+		severity       sql.NullString
+		cvss           sql.NullFloat64
+		epss           sql.NullFloat64
+		epssPercentile sql.NullFloat64
+		cisaKEV        int
+		summary        sql.NullString
+		source         sql.NullString
+	)
+	if err := rows.Scan(&item.ID, &item.Ecosystem, &item.Name, &versionRanges, &severity, &cvss, &epss, &epssPercentile, &cisaKEV, &summary, &source); err != nil {
+		return LocalVulnerabilityEntry{}, fmt.Errorf("scan local vulnerability row: %w", err)
+	}
+	item.VersionRanges = json.RawMessage("[]")
+	if versionRanges.Valid && strings.TrimSpace(versionRanges.String) != "" {
+		item.VersionRanges = json.RawMessage(versionRanges.String)
+	}
+	item.Severity = strings.TrimSpace(severity.String)
+	item.Summary = summary.String
+	item.Source = localExportSource(source.String)
+	item.CISAKEV = cisaKEV > 0
+	if cvss.Valid {
+		value := cvss.Float64
+		item.CVSSScore = &value
+	}
+	if epss.Valid {
+		value := epss.Float64
+		item.EPSSScore = &value
+	}
+	if epssPercentile.Valid {
+		value := epssPercentile.Float64
+		item.EPSSPercentile = &value
+	}
+	return item, nil
 }
 
 func (s *Store) StreamLocalMalicious(ctx context.Context, emit func(LocalMaliciousEntry) error) error {
@@ -358,51 +362,10 @@ func (s *Store) StreamLocalScanHistory(ctx context.Context, emit func(ScanEntry)
 	defer ioutils.CloseSilently(rows)
 
 	for rows.Next() {
-		var (
-			entry        ScanEntry
-			repoName     *string
-			branch       *string
-			commit       *string
-			scannedAtStr string
-			idsJSON      *string
-			sevsJSON     *string
-		)
-
-		if err := rows.Scan(
-			&entry.ID, &repoName, &branch, &commit, &scannedAtStr,
-			&entry.PackagesCount, &entry.FindingsCount,
-			&idsJSON, &sevsJSON,
-		); err != nil {
-			return fmt.Errorf("scan local scan-history row: %w", err)
-		}
-
-		if repoName != nil {
-			entry.RepoName = *repoName
-		}
-		if branch != nil {
-			entry.Branch = *branch
-		}
-		if commit != nil {
-			entry.Commit = *commit
-		}
-
-		parsedAt, err := time.Parse(time.RFC3339, scannedAtStr)
+		entry, err := scanHistoryEntry(rows, "scan local scan-history row", "decode local scan-history row")
 		if err != nil {
-			return fmt.Errorf("decode local scan-history row %d scanned_at: %w", entry.ID, err)
+			return err
 		}
-		entry.ScannedAt = parsedAt
-
-		if idsJSON != nil && *idsJSON != "" {
-			if err := json.Unmarshal([]byte(*idsJSON), &entry.FindingIDs); err != nil {
-				return fmt.Errorf("decode local scan-history row %d finding_ids: %w", entry.ID, err)
-			}
-		}
-		if sevsJSON != nil && *sevsJSON != "" {
-			if err := json.Unmarshal([]byte(*sevsJSON), &entry.FindingSeverities); err != nil {
-				return fmt.Errorf("decode local scan-history row %d finding_severities: %w", entry.ID, err)
-			}
-		}
-
 		if err := emit(entry); err != nil {
 			return fmt.Errorf("write local scan-history row: %w", err)
 		}

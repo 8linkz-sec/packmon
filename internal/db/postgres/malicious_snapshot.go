@@ -215,52 +215,66 @@ func stageMaliciousSnapshotBatch(ctx context.Context, conn *pgxpool.Conn, source
 		return fmt.Errorf("malicious snapshot batch has %d entries; maximum is %d", len(active)+len(withdrawnIDs), db.MaliciousSnapshotBatchSize)
 	}
 	if len(active) > 0 {
-		rows := make([][]any, 0, len(active))
-		for i := range active {
-			normalized, err := normalizeMaliciousFinding(&active[i])
-			if err != nil {
-				return fmt.Errorf("normalize active malicious snapshot entry %d: %w", i, err)
-			}
-			if normalized.Source != source {
-				return fmt.Errorf("malicious snapshot entry %s has source %q; expected %q", normalized.ID, normalized.Source, source)
-			}
-			rows = append(rows, []any{
-				normalized.ID, normalized.Ecosystem, normalized.Name,
-				normalized.VersionRanges, normalized.Versions, normalized.Source,
-				normalized.RiskType, normalized.Severity, normalized.Summary,
-				normalized.Description, normalized.ReferenceURLs, normalized.OriginRef,
-				normalized.Published, normalized.CreatedBy,
-			})
-		}
-		copied, err := conn.CopyFrom(
-			ctx,
-			pgx.Identifier{"pg_temp", maliciousSnapshotTable},
-			[]string{"id", "ecosystem", "name", "version_ranges", "versions", "source", "risk_type", "severity", "summary", "description", "reference_urls", "origin_ref", "published", "created_by"},
-			pgx.CopyFromRows(rows),
-		)
-		if err != nil {
-			return fmt.Errorf("copy active malicious snapshot batch: %w", err)
-		}
-		if copied != int64(len(rows)) {
-			return fmt.Errorf("copy active malicious snapshot batch: copied %d of %d rows", copied, len(rows))
+		if err := stageActiveMaliciousSnapshotRows(ctx, conn, source, active); err != nil {
+			return err
 		}
 	}
 	if len(withdrawnIDs) > 0 {
-		rows := make([][]any, 0, len(withdrawnIDs))
-		for _, id := range withdrawnIDs {
-			id = strings.TrimSpace(id)
-			if id == "" {
-				return fmt.Errorf("malicious snapshot withdrawn ID is empty")
-			}
-			rows = append(rows, []any{id})
+		if err := stageWithdrawnMaliciousSnapshotRows(ctx, conn, withdrawnIDs); err != nil {
+			return err
 		}
-		copied, err := conn.CopyFrom(ctx, pgx.Identifier{"pg_temp", maliciousWithdrawnTable}, []string{"id"}, pgx.CopyFromRows(rows))
+	}
+	return nil
+}
+
+func stageActiveMaliciousSnapshotRows(ctx context.Context, conn *pgxpool.Conn, source string, active []db.MaliciousFinding) error {
+	rows := make([][]any, 0, len(active))
+	for i := range active {
+		normalized, err := normalizeMaliciousFinding(&active[i])
 		if err != nil {
-			return fmt.Errorf("copy withdrawn malicious snapshot batch: %w", err)
+			return fmt.Errorf("normalize active malicious snapshot entry %d: %w", i, err)
 		}
-		if copied != int64(len(rows)) {
-			return fmt.Errorf("copy withdrawn malicious snapshot batch: copied %d of %d rows", copied, len(rows))
+		if normalized.Source != source {
+			return fmt.Errorf("malicious snapshot entry %s has source %q; expected %q", normalized.ID, normalized.Source, source)
 		}
+		rows = append(rows, []any{
+			normalized.ID, normalized.Ecosystem, normalized.Name,
+			normalized.VersionRanges, normalized.Versions, normalized.Source,
+			normalized.RiskType, normalized.Severity, normalized.Summary,
+			normalized.Description, normalized.ReferenceURLs, normalized.OriginRef,
+			normalized.Published, normalized.CreatedBy,
+		})
+	}
+	copied, err := conn.CopyFrom(
+		ctx,
+		pgx.Identifier{"pg_temp", maliciousSnapshotTable},
+		[]string{"id", "ecosystem", "name", "version_ranges", "versions", "source", "risk_type", "severity", "summary", "description", "reference_urls", "origin_ref", "published", "created_by"},
+		pgx.CopyFromRows(rows),
+	)
+	if err != nil {
+		return fmt.Errorf("copy active malicious snapshot batch: %w", err)
+	}
+	if copied != int64(len(rows)) {
+		return fmt.Errorf("copy active malicious snapshot batch: copied %d of %d rows", copied, len(rows))
+	}
+	return nil
+}
+
+func stageWithdrawnMaliciousSnapshotRows(ctx context.Context, conn *pgxpool.Conn, withdrawnIDs []string) error {
+	rows := make([][]any, 0, len(withdrawnIDs))
+	for _, id := range withdrawnIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return fmt.Errorf("malicious snapshot withdrawn ID is empty")
+		}
+		rows = append(rows, []any{id})
+	}
+	copied, err := conn.CopyFrom(ctx, pgx.Identifier{"pg_temp", maliciousWithdrawnTable}, []string{"id"}, pgx.CopyFromRows(rows))
+	if err != nil {
+		return fmt.Errorf("copy withdrawn malicious snapshot batch: %w", err)
+	}
+	if copied != int64(len(rows)) {
+		return fmt.Errorf("copy withdrawn malicious snapshot batch: copied %d of %d rows", copied, len(rows))
 	}
 	return nil
 }
