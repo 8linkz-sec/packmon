@@ -74,35 +74,46 @@ func recentRangeEvents(r recentRange) []recentRangeEvent {
 }
 
 func summarizeRecentRangeEvents(events []recentRangeEvent) []string {
-	clauses := make([]string, 0, len(events))
-	introduced := ""
-	hadIntroduced := false
+	summary := recentRangeSummary{clauses: make([]string, 0, len(events))}
 	for _, event := range events {
-		if event.Introduced != "" {
-			introduced = normalizeIntroduced(event.Introduced)
-			hadIntroduced = true
-		}
-		if event.Fixed != "" {
-			if clause := formatAffectedClause(introduced, event.Fixed, "", hadIntroduced); clause != "" {
-				clauses = append(clauses, clause)
-			}
-			introduced = ""
-			hadIntroduced = false
-		}
-		if event.LastAffected != "" {
-			if clause := formatAffectedClause(introduced, "", event.LastAffected, hadIntroduced); clause != "" {
-				clauses = append(clauses, clause)
-			}
-			introduced = ""
-			hadIntroduced = false
-		}
+		summary.addEvent(event)
 	}
-	if hadIntroduced {
-		if clause := formatAffectedClause(introduced, "", "", true); clause != "" {
-			clauses = append(clauses, clause)
-		}
+	if summary.hadIntroduced {
+		summary.addClause("", "")
 	}
-	return clauses
+	return summary.clauses
+}
+
+type recentRangeSummary struct {
+	clauses       []string
+	introduced    string
+	hadIntroduced bool
+}
+
+func (s *recentRangeSummary) addEvent(event recentRangeEvent) {
+	if event.Introduced != "" {
+		s.introduced = normalizeIntroduced(event.Introduced)
+		s.hadIntroduced = true
+	}
+	if event.Fixed != "" {
+		s.addClause(event.Fixed, "")
+		s.resetIntroduced()
+	}
+	if event.LastAffected != "" {
+		s.addClause("", event.LastAffected)
+		s.resetIntroduced()
+	}
+}
+
+func (s *recentRangeSummary) addClause(fixed, lastAffected string) {
+	if clause := formatAffectedClause(s.introduced, fixed, lastAffected, s.hadIntroduced); clause != "" {
+		s.clauses = append(s.clauses, clause)
+	}
+}
+
+func (s *recentRangeSummary) resetIntroduced() {
+	s.introduced = ""
+	s.hadIntroduced = false
 }
 
 func summarizeExplicitVersions(raw string) string {

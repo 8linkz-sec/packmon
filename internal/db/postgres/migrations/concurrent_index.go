@@ -214,36 +214,50 @@ func repairInvalidConcurrentIndexes(ctx context.Context, db noTransactionConn, m
 		if migrationRunsInTransaction(migration) {
 			continue
 		}
-		statements, err := splitSQLStatements(migration.sql)
-		if err != nil {
-			return fmt.Errorf("migrations: parse %s: %w", migration.name, err)
+		if err := repairMigrationConcurrentIndexes(ctx, db, migration); err != nil {
+			return err
 		}
-		for _, statement := range statements {
-			build, ok := parseConcurrentIndexBuild(statement)
-			if !ok {
-				continue
-			}
-			state, err := db.indexState(ctx, build.name)
-			if err != nil {
-				return fmt.Errorf("migrations: read state of index %s from %s: %w", build.name, migration.name, err)
-			}
-			switch state {
-			case indexInvalid:
-				if err := rebuildInvalidIndex(ctx, db, build.name, statement); err != nil {
-					return fmt.Errorf("migrations: rebuild INVALID index %s from %s: %w; rerun packmon-server migrate to retry the rebuild", build.name, migration.name, err)
-				}
-			case indexMissing:
-				exists, err := db.tableExists(ctx, build.table)
-				if err != nil {
-					return fmt.Errorf("migrations: read state of table %s for index %s from %s: %w", build.table, build.name, migration.name, err)
-				}
-				if !exists {
-					continue
-				}
-				if err := buildIndex(ctx, db, build.name, statement); err != nil {
-					return fmt.Errorf("migrations: recreate missing index %s from %s: %w; rerun packmon-server migrate to retry the build", build.name, migration.name, err)
-				}
-			}
+	}
+	return nil
+}
+
+func repairMigrationConcurrentIndexes(ctx context.Context, db noTransactionConn, migration migrationFile) error {
+	statements, err := splitSQLStatements(migration.sql)
+	if err != nil {
+		return fmt.Errorf("migrations: parse %s: %w", migration.name, err)
+	}
+	for _, statement := range statements {
+		build, ok := parseConcurrentIndexBuild(statement)
+		if !ok {
+			continue
+		}
+		if err := repairConcurrentIndex(ctx, db, migration.name, build, statement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func repairConcurrentIndex(ctx context.Context, db noTransactionConn, migrationName string, build concurrentIndexBuild, statement string) error {
+	state, err := db.indexState(ctx, build.name)
+	if err != nil {
+		return fmt.Errorf("migrations: read state of index %s from %s: %w", build.name, migrationName, err)
+	}
+	switch state {
+	case indexInvalid:
+		if err := rebuildInvalidIndex(ctx, db, build.name, statement); err != nil {
+			return fmt.Errorf("migrations: rebuild INVALID index %s from %s: %w; rerun packmon-server migrate to retry the rebuild", build.name, migrationName, err)
+		}
+	case indexMissing:
+		exists, err := db.tableExists(ctx, build.table)
+		if err != nil {
+			return fmt.Errorf("migrations: read state of table %s for index %s from %s: %w", build.table, build.name, migrationName, err)
+		}
+		if !exists {
+			return nil
+		}
+		if err := buildIndex(ctx, db, build.name, statement); err != nil {
+			return fmt.Errorf("migrations: recreate missing index %s from %s: %w; rerun packmon-server migrate to retry the build", build.name, migrationName, err)
 		}
 	}
 	return nil

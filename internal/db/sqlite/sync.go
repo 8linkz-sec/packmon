@@ -153,24 +153,8 @@ func newSyncAffectedReplacement(pass syncPass, resp *syncResponse, ecosystems []
 	if pass.full || pass.cursorState.Since == "" || !resp.VulnerabilityAffectedComplete {
 		return nil
 	}
-	withdrawn := make(map[string]struct{})
-	for _, v := range resp.Vulnerabilities {
-		if v.Withdrawn {
-			withdrawn[v.ID] = struct{}{}
-		}
-	}
-	received := make(map[string]map[string]struct{})
-	for _, v := range resp.Vulnerabilities {
-		if _, ok := withdrawn[v.ID]; ok {
-			continue
-		}
-		keys := received[v.ID]
-		if keys == nil {
-			keys = make(map[string]struct{})
-			received[v.ID] = keys
-		}
-		keys[syncVulnerabilityRowKey(v.ID, v.Ecosystem, normalizePackageName(v.Ecosystem, v.Name))] = struct{}{}
-	}
+	withdrawn := syncWithdrawnVulnerabilityIDs(resp.Vulnerabilities)
+	received := syncReceivedAffectedRows(resp.Vulnerabilities, withdrawn)
 	for _, id := range resp.VulnerabilitiesWithoutAffected {
 		if id = strings.TrimSpace(id); id == "" {
 			continue
@@ -187,6 +171,32 @@ func newSyncAffectedReplacement(pass syncPass, resp *syncResponse, ecosystems []
 		return nil
 	}
 	return &syncAffectedReplacement{ecosystems: syncReplacementScope(ecosystems), received: received}
+}
+
+func syncWithdrawnVulnerabilityIDs(vulnerabilities []syncVulnerability) map[string]struct{} {
+	withdrawn := make(map[string]struct{})
+	for _, v := range vulnerabilities {
+		if v.Withdrawn {
+			withdrawn[v.ID] = struct{}{}
+		}
+	}
+	return withdrawn
+}
+
+func syncReceivedAffectedRows(vulnerabilities []syncVulnerability, withdrawn map[string]struct{}) map[string]map[string]struct{} {
+	received := make(map[string]map[string]struct{})
+	for _, v := range vulnerabilities {
+		if _, ok := withdrawn[v.ID]; ok {
+			continue
+		}
+		keys := received[v.ID]
+		if keys == nil {
+			keys = make(map[string]struct{})
+			received[v.ID] = keys
+		}
+		keys[syncVulnerabilityRowKey(v.ID, v.Ecosystem, normalizePackageName(v.Ecosystem, v.Name))] = struct{}{}
+	}
+	return received
 }
 
 // syncReplacementScope returns the requested ecosystems a replacement is
@@ -654,22 +664,29 @@ func storeSyncedFeedState(ctx context.Context, tx *sql.Tx, resp *syncResponse) e
 		}
 	}
 	if resp.FeedVersions != nil || status != "" {
-		versions := make(map[string]string, len(resp.FeedVersions))
-		for feedName, version := range resp.FeedVersions {
-			feedName = strings.TrimSpace(feedName)
-			version = strings.TrimSpace(version)
-			if feedName == "" || version == "" {
-				continue
-			}
-			versions[feedName] = version
+		if err := storeSyncFeedVersions(ctx, tx, resp.FeedVersions); err != nil {
+			return err
 		}
-		payload, err := json.Marshal(versions)
-		if err != nil {
-			return fmt.Errorf("sync: encode feed versions: %w", err)
+	}
+	return nil
+}
+
+func storeSyncFeedVersions(ctx context.Context, tx *sql.Tx, raw map[string]string) error {
+	versions := make(map[string]string, len(raw))
+	for feedName, version := range raw {
+		feedName = strings.TrimSpace(feedName)
+		version = strings.TrimSpace(version)
+		if feedName == "" || version == "" {
+			continue
 		}
-		if err := setSyncMetaTx(ctx, tx, syncMetaKeyFeedVersions, string(payload)); err != nil {
-			return fmt.Errorf("sync: store feed versions: %w", err)
-		}
+		versions[feedName] = version
+	}
+	payload, err := json.Marshal(versions)
+	if err != nil {
+		return fmt.Errorf("sync: encode feed versions: %w", err)
+	}
+	if err := setSyncMetaTx(ctx, tx, syncMetaKeyFeedVersions, string(payload)); err != nil {
+		return fmt.Errorf("sync: store feed versions: %w", err)
 	}
 	return nil
 }
@@ -788,33 +805,10 @@ type syncPageRequest struct {
 // fetchSyncPageOnce makes a single HTTP request to the server sync endpoint.
 func fetchSyncPageOnce(ctx context.Context, client *http.Client, cfg SyncConfig, page syncPageRequest, correlationID string) (*syncResponse, time.Duration, error) {
 	displayServerURL := logsafe.RedactURL(cfg.ServerURL)
-	u, err := url.Parse(strings.TrimRight(cfg.ServerURL, "/") + "/api/v1/sync")
+	u, err := syncPageURL(cfg, page)
 	if err != nil {
-		return nil, 0, fmt.Errorf("sync: parse server URL %q: %w", displayServerURL, err)
+		return nil, 0, err
 	}
-
-	q := u.Query()
-	if page.from.Since != "" {
-		q.Set("since", page.from.Since)
-	}
-	if page.from.SinceXID != "" {
-		q.Set("since_xid", page.from.SinceXID)
-	}
-	if page.snapshot.SyncedAt != "" {
-		q.Set("snapshot", page.snapshot.SyncedAt)
-	}
-	if page.snapshot.SyncedXID != "" {
-		q.Set("snapshot_xid", page.snapshot.SyncedXID)
-	}
-	q.Set("limit", strconv.Itoa(syncPageLimit))
-	if !page.cursor.IsZero() {
-		setSyncCursorQuery(q, page.cursor)
-	}
-	if len(cfg.Ecosystems) > 0 {
-		q.Set("ecosystem", strings.Join(cfg.Ecosystems, ","))
-	}
-	u.RawQuery = q.Encode()
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, 0, fmt.Errorf("sync: create request for server URL %q: %s", displayServerURL, logsafe.RedactDiagnosticMessage(err.Error()))
@@ -855,6 +849,36 @@ func fetchSyncPageOnce(ctx context.Context, client *http.Client, cfg SyncConfig,
 	}
 
 	return &syncResp, 0, nil
+}
+
+func syncPageURL(cfg SyncConfig, page syncPageRequest) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimRight(cfg.ServerURL, "/") + "/api/v1/sync")
+	if err != nil {
+		return nil, fmt.Errorf("sync: parse server URL %q: %w", logsafe.RedactURL(cfg.ServerURL), err)
+	}
+
+	q := u.Query()
+	if page.from.Since != "" {
+		q.Set("since", page.from.Since)
+	}
+	if page.from.SinceXID != "" {
+		q.Set("since_xid", page.from.SinceXID)
+	}
+	if page.snapshot.SyncedAt != "" {
+		q.Set("snapshot", page.snapshot.SyncedAt)
+	}
+	if page.snapshot.SyncedXID != "" {
+		q.Set("snapshot_xid", page.snapshot.SyncedXID)
+	}
+	q.Set("limit", strconv.Itoa(syncPageLimit))
+	if !page.cursor.IsZero() {
+		setSyncCursorQuery(q, page.cursor)
+	}
+	if len(cfg.Ecosystems) > 0 {
+		q.Set("ecosystem", strings.Join(cfg.Ecosystems, ","))
+	}
+	u.RawQuery = q.Encode()
+	return u, nil
 }
 
 func parseSyncRetryAfter(raw string) time.Duration {
@@ -1259,41 +1283,46 @@ func applySyncMalicious(ctx context.Context, tx *sql.Tx, malicious []syncMalicio
 
 	var deleted int64
 	for _, m := range malicious {
-		if m.Withdrawn {
-			result, err := malDelStmt.ExecContext(ctx, m.ID)
-			if err != nil {
-				return 0, fmt.Errorf("sync: delete withdrawn malicious %s: %w", m.ID, err)
-			}
-			deleted += rowsAffected(result)
-			continue
+		removed, err := applySyncMaliciousRow(ctx, malStmt, malDelStmt, m)
+		if err != nil {
+			return 0, err
 		}
-
-		if err := validateLocalVersionRanges(m.ID, "version_ranges", m.VersionRanges, true); err != nil {
-			return 0, fmt.Errorf("sync: invalid malicious version_ranges %s: %w", m.ID, err)
-		}
-		if err := validateLocalMaliciousVersions(m.ID, m.Versions); err != nil {
-			return 0, fmt.Errorf("sync: invalid malicious versions %s: %w", m.ID, err)
-		}
-
-		var versions interface{}
-		if m.Versions != "" {
-			versions = m.Versions
-		}
-		var versionRanges interface{}
-		if m.VersionRanges != "" {
-			versionRanges = m.VersionRanges
-		}
-
-		name := normalizePackageName(m.Ecosystem, m.Name)
-		if _, err := malStmt.ExecContext(ctx,
-			m.ID, m.Ecosystem, name, versionRanges, versions,
-			m.ReferenceURLs, m.RiskType, m.Severity, m.Summary, syncFindingSource(m.Source),
-		); err != nil {
-			return 0, fmt.Errorf("sync: upsert malicious %s: %w", m.ID, err)
-		}
+		deleted += removed
 	}
 
 	return deleted, nil
+}
+
+func applySyncMaliciousRow(ctx context.Context, upsertStmt, deleteStmt *sql.Stmt, m syncMalicious) (int64, error) {
+	if m.Withdrawn {
+		result, err := deleteStmt.ExecContext(ctx, m.ID)
+		if err != nil {
+			return 0, fmt.Errorf("sync: delete withdrawn malicious %s: %w", m.ID, err)
+		}
+		return rowsAffected(result), nil
+	}
+	if err := validateLocalVersionRanges(m.ID, "version_ranges", m.VersionRanges, true); err != nil {
+		return 0, fmt.Errorf("sync: invalid malicious version_ranges %s: %w", m.ID, err)
+	}
+	if err := validateLocalMaliciousVersions(m.ID, m.Versions); err != nil {
+		return 0, fmt.Errorf("sync: invalid malicious versions %s: %w", m.ID, err)
+	}
+	var versions interface{}
+	if m.Versions != "" {
+		versions = m.Versions
+	}
+	var versionRanges interface{}
+	if m.VersionRanges != "" {
+		versionRanges = m.VersionRanges
+	}
+	name := normalizePackageName(m.Ecosystem, m.Name)
+	if _, err := upsertStmt.ExecContext(ctx,
+		m.ID, m.Ecosystem, name, versionRanges, versions,
+		m.ReferenceURLs, m.RiskType, m.Severity, m.Summary, syncFindingSource(m.Source),
+	); err != nil {
+		return 0, fmt.Errorf("sync: upsert malicious %s: %w", m.ID, err)
+	}
+	return 0, nil
 }
 
 func applySyncReputation(ctx context.Context, tx *sql.Tx, reputation []syncReputation) (int64, error) {

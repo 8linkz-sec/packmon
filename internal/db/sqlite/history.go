@@ -175,51 +175,10 @@ func (s *Store) getRecentScansPage(ctx context.Context, repo string, limit, offs
 
 	var entries []ScanEntry
 	for rows.Next() {
-		var (
-			entry        ScanEntry
-			repoName     *string
-			branch       *string
-			commit       *string
-			scannedAtStr string
-			idsJSON      *string
-			sevsJSON     *string
-		)
-
-		if err := rows.Scan(
-			&entry.ID, &repoName, &branch, &commit, &scannedAtStr,
-			&entry.PackagesCount, &entry.FindingsCount,
-			&idsJSON, &sevsJSON,
-		); err != nil {
-			return nil, fmt.Errorf("sqlite: scan history row: %w", err)
-		}
-
-		if repoName != nil {
-			entry.RepoName = *repoName
-		}
-		if branch != nil {
-			entry.Branch = *branch
-		}
-		if commit != nil {
-			entry.Commit = *commit
-		}
-
-		parsedAt, err := time.Parse(time.RFC3339, scannedAtStr)
+		entry, err := scanHistoryEntry(rows, "sqlite: scan history row", "sqlite: decode scan history row")
 		if err != nil {
-			return nil, fmt.Errorf("sqlite: decode scan history row %d scanned_at: %w", entry.ID, err)
+			return nil, err
 		}
-		entry.ScannedAt = parsedAt
-
-		if idsJSON != nil && *idsJSON != "" {
-			if err := json.Unmarshal([]byte(*idsJSON), &entry.FindingIDs); err != nil {
-				return nil, fmt.Errorf("sqlite: decode scan history row %d finding_ids: %w", entry.ID, err)
-			}
-		}
-		if sevsJSON != nil && *sevsJSON != "" {
-			if err := json.Unmarshal([]byte(*sevsJSON), &entry.FindingSeverities); err != nil {
-				return nil, fmt.Errorf("sqlite: decode scan history row %d finding_severities: %w", entry.ID, err)
-			}
-		}
-
 		entries = append(entries, entry)
 	}
 	if err := rows.Err(); err != nil {
@@ -227,4 +186,48 @@ func (s *Store) getRecentScansPage(ctx context.Context, repo string, limit, offs
 	}
 
 	return entries, nil
+}
+
+func scanHistoryEntry(rows *sql.Rows, scanError, decodeError string) (ScanEntry, error) {
+	var (
+		entry        ScanEntry
+		repoName     *string
+		branch       *string
+		commit       *string
+		scannedAtStr string
+		idsJSON      *string
+		sevsJSON     *string
+	)
+	if err := rows.Scan(
+		&entry.ID, &repoName, &branch, &commit, &scannedAtStr,
+		&entry.PackagesCount, &entry.FindingsCount,
+		&idsJSON, &sevsJSON,
+	); err != nil {
+		return ScanEntry{}, fmt.Errorf("%s: %w", scanError, err)
+	}
+	if repoName != nil {
+		entry.RepoName = *repoName
+	}
+	if branch != nil {
+		entry.Branch = *branch
+	}
+	if commit != nil {
+		entry.Commit = *commit
+	}
+	parsedAt, err := time.Parse(time.RFC3339, scannedAtStr)
+	if err != nil {
+		return ScanEntry{}, fmt.Errorf("%s %d scanned_at: %w", decodeError, entry.ID, err)
+	}
+	entry.ScannedAt = parsedAt
+	if idsJSON != nil && *idsJSON != "" {
+		if err := json.Unmarshal([]byte(*idsJSON), &entry.FindingIDs); err != nil {
+			return ScanEntry{}, fmt.Errorf("%s %d finding_ids: %w", decodeError, entry.ID, err)
+		}
+	}
+	if sevsJSON != nil && *sevsJSON != "" {
+		if err := json.Unmarshal([]byte(*sevsJSON), &entry.FindingSeverities); err != nil {
+			return ScanEntry{}, fmt.Errorf("%s %d finding_severities: %w", decodeError, entry.ID, err)
+		}
+	}
+	return entry, nil
 }
