@@ -140,42 +140,47 @@ func testSyncXIDConditionsMatchTheirModel(ctx context.Context, t *testing.T, sto
 	watermarks := []int64{next - 100, next - 1, next, next + 1, next - 2147483647, next - 2147483648, syncTestEpoch5 + 1000}
 
 	for _, watermark := range watermarks {
-		rows, err := store.pool.Query(ctx, `
-			SELECT txid_snapshot_xmax(txid_current_snapshot()), x.row_xid::text::bigint,
-				`+syncXIDAtOrAfterSQL("x.row_xid", "$1")+`,
-				`+syncXIDBeforeSQL("x.row_xid", "$1")+`
-			FROM unnest($2::text[]) AS raw(value)
-			CROSS JOIN LATERAL (SELECT raw.value::xid AS row_xid) x`,
-			strconv.FormatInt(watermark, 10), xmins)
-		if err != nil {
-			t.Fatalf("evaluate xid conditions for watermark %d: %v", watermark, err)
+		assertSyncXIDModelForWatermark(ctx, t, store, watermark, xmins)
+	}
+}
+
+func assertSyncXIDModelForWatermark(ctx context.Context, t *testing.T, store *Store, watermark int64, xmins []string) {
+	t.Helper()
+	rows, err := store.pool.Query(ctx, `
+		SELECT txid_snapshot_xmax(txid_current_snapshot()), x.row_xid::text::bigint,
+			`+syncXIDAtOrAfterSQL("x.row_xid", "$1")+`,
+			`+syncXIDBeforeSQL("x.row_xid", "$1")+`
+		FROM unnest($2::text[]) AS raw(value)
+		CROSS JOIN LATERAL (SELECT raw.value::xid AS row_xid) x`,
+		strconv.FormatInt(watermark, 10), xmins)
+	if err != nil {
+		t.Fatalf("evaluate xid conditions for watermark %d: %v", watermark, err)
+	}
+	count := 0
+	for rows.Next() {
+		var (
+			stmtNext          int64
+			xmin              uint32
+			atOrAfter, before bool
+		)
+		if err := rows.Scan(&stmtNext, &xmin, &atOrAfter, &before); err != nil {
+			rows.Close()
+			t.Fatalf("scan xid conditions: %v", err)
 		}
-		count := 0
-		for rows.Next() {
-			var (
-				stmtNext          int64
-				xmin              uint32
-				atOrAfter, before bool
-			)
-			if err := rows.Scan(&stmtNext, &xmin, &atOrAfter, &before); err != nil {
-				rows.Close()
-				t.Fatalf("scan xid conditions: %v", err)
-			}
-			count++
-			if want := syncTestXIDAtOrAfter(xmin, watermark, stmtNext); atOrAfter != want {
-				t.Errorf("at or after(xmin %d, watermark %d, next %d) = %v on PostgreSQL, want %v", xmin, watermark, stmtNext, atOrAfter, want)
-			}
-			if want := syncTestXIDBefore(xmin, watermark, stmtNext); before != want {
-				t.Errorf("before(xmin %d, watermark %d, next %d) = %v on PostgreSQL, want %v", xmin, watermark, stmtNext, before, want)
-			}
+		count++
+		if want := syncTestXIDAtOrAfter(xmin, watermark, stmtNext); atOrAfter != want {
+			t.Errorf("at or after(xmin %d, watermark %d, next %d) = %v on PostgreSQL, want %v", xmin, watermark, stmtNext, atOrAfter, want)
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			t.Fatalf("iterate xid conditions: %v", err)
+		if want := syncTestXIDBefore(xmin, watermark, stmtNext); before != want {
+			t.Errorf("before(xmin %d, watermark %d, next %d) = %v on PostgreSQL, want %v", xmin, watermark, stmtNext, before, want)
 		}
-		if count != len(xmins) {
-			t.Fatalf("evaluated %d xmin values for watermark %d, want %d", count, watermark, len(xmins))
-		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate xid conditions: %v", err)
+	}
+	if count != len(xmins) {
+		t.Fatalf("evaluated %d xmin values for watermark %d, want %d", count, watermark, len(xmins))
 	}
 }
 

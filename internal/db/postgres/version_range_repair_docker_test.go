@@ -23,7 +23,13 @@ import (
 func TestVersionRangeBoundaryRepairKeepsMaliciousFindingsScopedAgainstPostgres(t *testing.T) {
 	store, dsn := startDockerPostgresStore(t)
 	ctx := context.Background()
+	since, notices := applyVersionRangeBoundaryRepair(t, ctx, store, dsn)
+	assertVersionRangeBoundaryRepairFindings(t, ctx, store, notices)
+	assertVersionRangeBoundaryRepairDelta(t, ctx, store, since)
+}
 
+func applyVersionRangeBoundaryRepair(t *testing.T, ctx context.Context, store *Store, dsn string) (time.Time, []string) {
+	t.Helper()
 	down, err := migrations.ReadEmbeddedMigration(50, migrations.MigrationDirectionDown)
 	if err != nil {
 		t.Fatalf("read migration 050 down: %v", err)
@@ -66,7 +72,11 @@ func TestVersionRangeBoundaryRepairKeepsMaliciousFindingsScopedAgainstPostgres(t
 	if err := conn.Close(ctx); err != nil {
 		t.Fatalf("close connection: %v", err)
 	}
+	return since, notices
+}
 
+func assertVersionRangeBoundaryRepairFindings(t *testing.T, ctx context.Context, store *Store, notices []string) {
+	t.Helper()
 	wantNotice := "malicious_findings version_ranges cleared (exact versions apply): 1; malicious_findings quarantined (removed_at set): 1"
 	if len(notices) != 1 || !strings.Contains(notices[0], wantNotice) {
 		t.Fatalf("050 notices = %q, want one containing %q", notices, wantNotice)
@@ -83,7 +93,10 @@ func TestVersionRangeBoundaryRepairKeepsMaliciousFindingsScopedAgainstPostgres(t
 			t.Fatalf("FindMalicious(repair-unscoped@%s) = %+v, %v; want none (quarantined, not all-version)", version, findings, err)
 		}
 	}
+}
 
+func assertVersionRangeBoundaryRepairDelta(t *testing.T, ctx context.Context, store *Store, since time.Time) {
+	t.Helper()
 	exported, err := store.ExportSync(ctx, db.SyncExportOptions{
 		Since:      &since,
 		SnapshotAt: time.Now().UTC().Add(time.Minute),

@@ -703,6 +703,14 @@ func TestDashboardStatsAndVulnerabilityUpsertsPreserveCurrentFindingState(t *tes
 			VersionsAffected: json.RawMessage(`[]`),
 		}},
 	}
+	assertIdenticalVulnerabilityUpsert(t, store, ctx, vuln)
+	assertVulnerabilitySourcesMerge(t, store, ctx, vuln)
+	assertSourceAwareVulnerabilityUpserts(t, store, ctx, vuln)
+	assertReputationDashboardStats(t, store, ctx)
+}
+
+func assertIdenticalVulnerabilityUpsert(t *testing.T, store *Store, ctx context.Context, vuln *db.Vulnerability) {
+	t.Helper()
 	if err := store.UpsertVulnerability(ctx, vuln); err != nil {
 		t.Fatalf("UpsertVulnerability(first) error = %v", err)
 	}
@@ -731,7 +739,10 @@ func TestDashboardStatsAndVulnerabilityUpsertsPreserveCurrentFindingState(t *tes
 	if !secondAffectedUpdatedAt.Equal(firstAffectedUpdatedAt) {
 		t.Fatalf("affected package updated_at changed on identical upsert: first=%s second=%s", firstAffectedUpdatedAt, secondAffectedUpdatedAt)
 	}
+}
 
+func assertVulnerabilitySourcesMerge(t *testing.T, store *Store, ctx context.Context, vuln *db.Vulnerability) {
+	t.Helper()
 	otherSource := *vuln
 	otherSource.Sources = []db.VulnerabilitySource{{Source: "ghsa", SourceID: "GHSA-noop-upsert-0001"}}
 	otherSource.AffectedPackages = []db.AffectedPackage{{
@@ -762,7 +773,10 @@ func TestDashboardStatsAndVulnerabilityUpsertsPreserveCurrentFindingState(t *tes
 	if strings.Join(affected, ",") != "npm/stable-left-pad,pypi/stable-pkg" {
 		t.Fatalf("affected packages after source merge = %v, want npm and pypi rows preserved", affected)
 	}
+}
 
+func assertSourceAwareVulnerabilityUpserts(t *testing.T, store *Store, ctx context.Context, vuln *db.Vulnerability) {
+	t.Helper()
 	sourceA := *vuln
 	sourceA.ID = "GHSA-source-aware-upsert"
 	sourceA.Summary = "source-aware upsert"
@@ -805,7 +819,10 @@ func TestDashboardStatsAndVulnerabilityUpsertsPreserveCurrentFindingState(t *tes
 	if strings.Join(refs, ",") != wantRefs {
 		t.Fatalf("references after source refresh = %v, want %s", refs, wantRefs)
 	}
+}
 
+func assertReputationDashboardStats(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if err := store.UpsertPackageReputation(ctx, &db.PackageReputation{
 		Ecosystem: "npm",
 		Name:      "rep-risk",
@@ -1497,7 +1514,13 @@ func syncExportReferencesContain(vulns []db.SyncVulnerability, advisoryID, refTy
 func TestPostgresRefreshQueueLifecycle(t *testing.T) {
 	store, _ := startDockerPostgresStore(t)
 	ctx := context.Background()
+	jobID := assertRefreshQueueInitialEnqueueAndPause(t, store, ctx)
+	assertRefreshQueuePausedAndProcessing(t, store, ctx, jobID)
+	assertRefreshQueueRetryAndCleanup(t, store, ctx, jobID)
+}
 
+func assertRefreshQueueInitialEnqueueAndPause(t *testing.T, store *Store, ctx context.Context) int {
+	t.Helper()
 	created, position, err := store.EnqueueRefresh(ctx, &db.RefreshJob{Ecosystem: "npm", Name: "left-pad", Source: "socket", Priority: 3})
 	if err != nil {
 		t.Fatalf("EnqueueRefresh() error = %v", err)
@@ -1530,7 +1553,12 @@ func TestPostgresRefreshQueueLifecycle(t *testing.T) {
 	if err := store.PauseQueueJob(ctx, jobID); err != nil {
 		t.Fatalf("PauseQueueJob() error = %v", err)
 	}
-	created, position, err = store.EnqueueRefresh(ctx, &db.RefreshJob{Ecosystem: "npm", Name: "left-pad", Source: "socket", Priority: 0})
+	return jobID
+}
+
+func assertRefreshQueuePausedAndProcessing(t *testing.T, store *Store, ctx context.Context, jobID int) {
+	t.Helper()
+	created, position, err := store.EnqueueRefresh(ctx, &db.RefreshJob{Ecosystem: "npm", Name: "left-pad", Source: "socket", Priority: 0})
 	if err != nil {
 		t.Fatalf("EnqueueRefresh(paused duplicate) error = %v", err)
 	}
@@ -1565,11 +1593,20 @@ func TestPostgresRefreshQueueLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListQueueJobs(pending after processing duplicate) error = %v", err)
 	}
-	for _, pendingJob := range pendingAfterProcessingDuplicate {
+	assertRefreshQueueNotRequeued(t, pendingAfterProcessingDuplicate, jobID)
+}
+
+func assertRefreshQueueNotRequeued(t *testing.T, pendingJobs []db.RefreshJob, jobID int) {
+	t.Helper()
+	for _, pendingJob := range pendingJobs {
 		if pendingJob.ID == jobID {
 			t.Fatalf("processing job %d was requeued as pending after duplicate enqueue", jobID)
 		}
 	}
+}
+
+func assertRefreshQueueRetryAndCleanup(t *testing.T, store *Store, ctx context.Context, jobID int) {
+	t.Helper()
 	if err := store.CompleteRefresh(ctx, jobID, errors.New("temporary")); err != nil {
 		t.Fatalf("CompleteRefresh(error) error = %v", err)
 	}
@@ -1850,6 +1887,13 @@ func TestReplaceEPSSScoresStreamIsAtomicAndClearsStaleScores(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 
+	seedEPSSStreamingVulnerabilities(t, store, ctx, now)
+	assertEPSSStreamingCommit(t, store, ctx)
+	assertEPSSStreamingRollback(t, store, ctx)
+}
+
+func seedEPSSStreamingVulnerabilities(t *testing.T, store *Store, ctx context.Context, now time.Time) {
+	t.Helper()
 	for _, id := range []string{"CVE-2026-9101", "CVE-2026-9102"} {
 		if err := store.UpsertVulnerability(ctx, &db.Vulnerability{
 			ID:        id,
@@ -1874,7 +1918,10 @@ func TestReplaceEPSSScoresStreamIsAtomicAndClearsStaleScores(t *testing.T) {
 	}); err != nil || updated != 2 {
 		t.Fatalf("SetEPSSScores() = %d, %v; want 2 nil", updated, err)
 	}
+}
 
+func assertEPSSStreamingCommit(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	updated, cleared, total, err := store.ReplaceEPSSScoresStream(ctx, func(yield func([]db.EPSSEntry) error) error {
 		return yield([]db.EPSSEntry{{CVEID: "CVE-2026-9101", Score: 0.11, Percentile: 0.22}})
 	})
@@ -1897,7 +1944,10 @@ func TestReplaceEPSSScoresStreamIsAtomicAndClearsStaleScores(t *testing.T) {
 	if !ok || exportedScore == nil || exportedPercentile == nil || *exportedScore < 0.10 || *exportedScore > 0.12 || *exportedPercentile < 0.21 || *exportedPercentile > 0.23 {
 		t.Fatalf("ExportSync() EPSS = score %v percentile %v ok %v, want 0.11/0.22", exportedScore, exportedPercentile, ok)
 	}
+}
 
+func assertEPSSStreamingRollback(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if updated, err := store.SetEPSSScores(ctx, []db.EPSSEntry{{CVEID: "CVE-2026-9101", Score: 0.33, Percentile: 0.44}}); err != nil || updated != 1 {
 		t.Fatalf("SetEPSSScores(reset) = %d, %v; want 1 nil", updated, err)
 	}
@@ -1910,7 +1960,7 @@ func TestReplaceEPSSScoresStreamIsAtomicAndClearsStaleScores(t *testing.T) {
 	}); !errors.Is(err, streamErr) {
 		t.Fatalf("ReplaceEPSSScoresStream(failing) error = %v, want %v", err, streamErr)
 	}
-	score, percentile = readEPSSScore(t, store, ctx, "CVE-2026-9101")
+	score, percentile := readEPSSScore(t, store, ctx, "CVE-2026-9101")
 	if !score.Valid || !percentile.Valid || score.Float64 < 0.32 || score.Float64 > 0.34 || percentile.Float64 < 0.43 || percentile.Float64 > 0.45 {
 		t.Fatalf("CVE-2026-9101 EPSS after rollback = %v/%v, want 0.33/0.44", score, percentile)
 	}
@@ -3931,6 +3981,12 @@ func assertQueueTransitionAudit(t *testing.T, store *Store, ctx context.Context,
 	if entry.Action != want.action {
 		t.Fatalf("latest audit action = %q, want %q", entry.Action, want.action)
 	}
+	assertQueueTransitionAuditDetails(t, entry, want)
+	assertQueueTransitionAuditSnapshots(t, entry, want)
+}
+
+func assertQueueTransitionAuditDetails(t *testing.T, entry db.AdminAuditLogEntry, want queueTransitionAuditExpectation) {
+	t.Helper()
 	details := queueAuditDetailsFromEntry(t, entry)
 	for key, value := range map[string]string{
 		"job_id":            strconv.Itoa(want.jobID),
@@ -3943,7 +3999,10 @@ func assertQueueTransitionAudit(t *testing.T, store *Store, ctx context.Context,
 			t.Fatalf("%s detail %s = %q, want %q; details=%v", want.action, key, details[key], value, details)
 		}
 	}
+}
 
+func assertQueueTransitionAuditSnapshots(t *testing.T, entry db.AdminAuditLogEntry, want queueTransitionAuditExpectation) {
+	t.Helper()
 	previous := queueAuditJobsFromEntry(t, entry, "previous_job")
 	next := queueAuditJobsFromEntry(t, entry, "new_job")
 	if len(previous) != 1 || len(next) != 1 {
@@ -3963,6 +4022,11 @@ func assertQueueTransitionAudit(t *testing.T, store *Store, ctx context.Context,
 	if before.RequestedAt == "" || after.RequestedAt == "" {
 		t.Fatalf("%s snapshots missing requested_at: %+v -> %+v", want.action, before, after)
 	}
+	assertQueueTransitionAuditRedaction(t, before, after, want)
+}
+
+func assertQueueTransitionAuditRedaction(t *testing.T, before, after queueAuditJobFixture, want queueTransitionAuditExpectation) {
+	t.Helper()
 	if want.wantRedactedError {
 		if strings.Contains(before.Error, "query-secret") {
 			t.Fatalf("%s previous error leaked secret: %q", want.action, before.Error)
