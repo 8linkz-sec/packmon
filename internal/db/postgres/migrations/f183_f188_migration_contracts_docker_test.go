@@ -40,300 +40,420 @@ func TestF183F188MigrationContractsAgainstPostgres(t *testing.T) {
 	}
 
 	t.Run("migration_038", func(t *testing.T) {
-		t.Run("catalog_replay_rows_and_exact_dashboard_shapes", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 37)
-			f183F188Seed038Rows(t, leaf)
-			rows := f183F188Rows038(t, leaf)
-			f159F164Apply(t, leaf, 38, MigrationDirectionUp)
-			f183F188Assert038Catalog(t, leaf)
-			f159F164AssertEqual(t, "038 rows", f183F188Rows038(t, leaf), rows)
-			identities := f177F182IndexIdentities(t, leaf, f183F188Indexes038)
-			f183F188Assert038DashboardShapes(t, leaf)
-			f159F164Apply(t, leaf, 38, MigrationDirectionUp)
-			f159F164AssertEqual(t, "038 replay identities", f177F182IndexIdentities(t, leaf, f183F188Indexes038), identities)
-			f159F164AssertEqual(t, "038 replay rows", f183F188Rows038(t, leaf), rows)
-		})
-
-		t.Run("down_partial_repeat_up_preserves_rows_and_distinct_objects", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 38)
-			f183F188Seed038Rows(t, leaf)
-			rows := f183F188Rows038(t, leaf)
-			f159F164Exec(t, leaf, `DROP INDEX idx_reputation_active_package; CREATE INDEX f183_unrelated_distinct_index ON package_reputation_cache(summary)`)
-			unrelated := f159F164IndexIdentity(t, leaf, "f183_unrelated_distinct_index")
-			f159F164ApplyDownAndDelete(t, leaf, 38)
-			f183F188Assert038Absent(t, leaf)
-			f159F164ApplyDownAndDelete(t, leaf, 38)
-			f183F188Assert038Absent(t, leaf)
-			if got := f159F164IndexIdentity(t, leaf, "f183_unrelated_distinct_index"); got != unrelated {
-				t.Fatalf("distinct unrelated index changed: got %q, want %q", got, unrelated)
-			}
-			f159F164AssertEqual(t, "038 down rows", f183F188Rows038(t, leaf), rows)
-			f159F164Apply(t, leaf, 38, MigrationDirectionUp)
-			f183F188Assert038Catalog(t, leaf)
-			f159F164AssertEqual(t, "038 reapplied rows", f183F188Rows038(t, leaf), rows)
-		})
-
-		t.Run("up_and_down_late_failures_are_atomic_dirty_and_recoverable", func(t *testing.T) {
-			t.Run("up", func(t *testing.T) {
-				leaf := newLeaf(t)
-				f159F164ApplyThrough(t, leaf, 37)
-				f183F188Seed038Rows(t, leaf)
-				beforeRows := f183F188Rows038(t, leaf)
-				beforeCatalog := f183F188Catalog038(t, leaf)
-				up := f159F164WithFailure(f159F164Embedded(t, 38, MigrationDirectionUp))
-				err := applyMigration(leaf.ctx, leaf.conn, up)
-				f159F164ExpectSQLState(t, err, "P0001")
-				f159F164AssertEqual(t, "038 failed-up rows", f183F188Rows038(t, leaf), beforeRows)
-				f159F164AssertEqual(t, "038 failed-up catalog", f183F188Catalog038(t, leaf), beforeCatalog)
-				f159F164AssertDirtyEventAndRefusal(t, leaf, up)
-				f159F164ClearDirty(t, leaf, 38)
-				f159F164Apply(t, leaf, 38, MigrationDirectionUp)
-				f183F188Assert038Catalog(t, leaf)
-			})
-			t.Run("down", func(t *testing.T) {
-				leaf := newLeaf(t)
-				f159F164ApplyThrough(t, leaf, 38)
-				f183F188Seed038Rows(t, leaf)
-				beforeRows := f183F188Rows038(t, leaf)
-				beforeCatalog := f183F188Catalog038(t, leaf)
-				down := f159F164WithFailure(f159F164Embedded(t, 38, MigrationDirectionDown))
-				err := applyMigration(leaf.ctx, leaf.conn, down)
-				f159F164ExpectSQLState(t, err, "P0001")
-				f159F164AssertEqual(t, "038 failed-down rows", f183F188Rows038(t, leaf), beforeRows)
-				f159F164AssertEqual(t, "038 failed-down catalog", f183F188Catalog038(t, leaf), beforeCatalog)
-				f159F164AssertDirtyEventAndRefusal(t, leaf, down)
-				f159F164ClearDirty(t, leaf, 38)
-				f159F164Apply(t, leaf, 38, MigrationDirectionDown)
-				f183F188Assert038Absent(t, leaf)
-			})
-		})
-
-		t.Run("unrelated_same_name_ownership_probe", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 38)
-			f159F164Exec(t, leaf, `DROP INDEX idx_reputation_active_package; CREATE TABLE public.f183_foreign_index_owner(id INTEGER); CREATE INDEX idx_reputation_active_package ON public.f183_foreign_index_owner(id)`)
-			f159F164ApplyDownAndDelete(t, leaf, 38)
-			var remains int
-			if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='idx_reputation_active_package'`).Scan(&remains); err != nil {
-				t.Fatalf("inspect foreign 038 index: %v", err)
-			}
-			f159F164Exec(t, leaf, `DROP TABLE public.f183_foreign_index_owner`)
-			f159F164Apply(t, leaf, 38, MigrationDirectionUp)
-			f183F188Assert038Catalog(t, leaf)
-			if remains == 0 {
-				t.Skip("F183-bugs-1 P2 reproduced: migration 038 down drops a same-named foreign index resolved later on search_path")
-			}
-		})
-
-		t.Run("both_same_named_wrong_definitions_probe", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 37)
-			f159F164Exec(t, leaf, `CREATE INDEX idx_reputation_active_package ON package_reputation_cache(id); CREATE INDEX idx_reputation_active_status_severity ON package_reputation_cache(id)`)
-			f159F164Apply(t, leaf, 38, MigrationDirectionUp)
-			wrong := f183F188CountWrong038(t, leaf)
-			f159F164ApplyDownAndDelete(t, leaf, 38)
-			f159F164Apply(t, leaf, 38, MigrationDirectionUp)
-			f183F188Assert038Catalog(t, leaf)
-			if wrong == 2 {
-				t.Skip("F184-bugs-1 P3 reproduced: migration 038 accepts both same-named dashboard indexes with wrong definitions")
-			}
-			if wrong != 0 {
-				t.Fatalf("migration 038 left %d partially wrong index definitions", wrong)
-			}
-		})
+		f183F188Migration038(t, newLeaf)
 	})
 
 	t.Run("migration_039", func(t *testing.T) {
-		t.Run("legacy_creation_catalog_defaults_constraints_and_replay", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 38)
-			f159F164Exec(t, leaf, `DROP TABLE nvd_cvss_negative_cache`)
-			f159F164Apply(t, leaf, 39, MigrationDirectionUp)
-			f183F188Assert039Catalog(t, leaf)
-			f159F164Exec(t, leaf, `INSERT INTO nvd_cvss_negative_cache(cve_id) VALUES ('CVE-2026-F186')`)
-			rows := f183F188Rows039(t, leaf)
-			identity := f159F164IndexIdentity(t, leaf, "idx_nvd_cvss_negative_cache_checked_at")
-			f159F164Apply(t, leaf, 39, MigrationDirectionUp)
-			f159F164AssertEqual(t, "039 replay rows", f183F188Rows039(t, leaf), rows)
-			if got := f159F164IndexIdentity(t, leaf, "idx_nvd_cvss_negative_cache_checked_at"); got != identity {
-				t.Fatalf("039 replay index identity = %q, want %q", got, identity)
-			}
-		})
-
-		t.Run("no_op_down_repeat_up_preserves_cache_and_index", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 39)
-			f159F164Exec(t, leaf, `INSERT INTO nvd_cvss_negative_cache(cve_id,checked_at,vulnerability_updated_at) VALUES ('CVE-2026-F185','2025-01-01Z','2025-01-02Z')`)
-			rows := f183F188Rows039(t, leaf)
-			catalog := f183F188Catalog039(t, leaf)
-			f159F164ApplyDownAndDelete(t, leaf, 39)
-			f159F164ApplyDownAndDelete(t, leaf, 39)
-			f159F164AssertEqual(t, "039 down rows", f183F188Rows039(t, leaf), rows)
-			f159F164AssertEqual(t, "039 down catalog", f183F188Catalog039(t, leaf), catalog)
-			f159F164Apply(t, leaf, 39, MigrationDirectionUp)
-			f159F164AssertEqual(t, "039 reapplied rows", f183F188Rows039(t, leaf), rows)
-			f159F164AssertEqual(t, "039 reapplied catalog", f183F188Catalog039(t, leaf), catalog)
-		})
-
-		t.Run("up_and_down_late_failures_are_atomic_dirty_and_recoverable", func(t *testing.T) {
-			t.Run("up", func(t *testing.T) {
-				leaf := newLeaf(t)
-				f159F164ApplyThrough(t, leaf, 38)
-				f159F164Exec(t, leaf, `DROP TABLE nvd_cvss_negative_cache`)
-				before := f183F188Catalog039(t, leaf)
-				up := f159F164WithFailure(f159F164Embedded(t, 39, MigrationDirectionUp))
-				err := applyMigration(leaf.ctx, leaf.conn, up)
-				f159F164ExpectSQLState(t, err, "P0001")
-				f159F164AssertEqual(t, "039 failed-up catalog", f183F188Catalog039(t, leaf), before)
-				f159F164AssertDirtyEventAndRefusal(t, leaf, up)
-				f159F164ClearDirty(t, leaf, 39)
-				f159F164Apply(t, leaf, 39, MigrationDirectionUp)
-				f183F188Assert039Catalog(t, leaf)
-			})
-			t.Run("down", func(t *testing.T) {
-				leaf := newLeaf(t)
-				f159F164ApplyThrough(t, leaf, 39)
-				f159F164Exec(t, leaf, `INSERT INTO nvd_cvss_negative_cache(cve_id) VALUES ('CVE-2026-F185-DOWN')`)
-				beforeRows := f183F188Rows039(t, leaf)
-				beforeCatalog := f183F188Catalog039(t, leaf)
-				down := f159F164WithFailure(f159F164Embedded(t, 39, MigrationDirectionDown))
-				err := applyMigration(leaf.ctx, leaf.conn, down)
-				f159F164ExpectSQLState(t, err, "P0001")
-				f159F164AssertEqual(t, "039 failed-down rows", f183F188Rows039(t, leaf), beforeRows)
-				f159F164AssertEqual(t, "039 failed-down catalog", f183F188Catalog039(t, leaf), beforeCatalog)
-				f159F164AssertDirtyEventAndRefusal(t, leaf, down)
-				f159F164ClearDirty(t, leaf, 39)
-				f159F164Apply(t, leaf, 39, MigrationDirectionDown)
-				f159F164AssertEqual(t, "039 recovered-down rows", f183F188Rows039(t, leaf), beforeRows)
-			})
-		})
-
-		t.Run("malformed_existing_table_probe", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 38)
-			f159F164Exec(t, leaf, `DROP TABLE nvd_cvss_negative_cache; CREATE TABLE nvd_cvss_negative_cache(cve_id TEXT, checked_at TEXT, vulnerability_updated_at TIMESTAMPTZ)`)
-			f159F164Apply(t, leaf, 39, MigrationDirectionUp)
-			wrong := !f183F188039TableExact(t, leaf)
-			f159F164ApplyDownAndDelete(t, leaf, 39)
-			f159F164Exec(t, leaf, `DROP TABLE nvd_cvss_negative_cache`)
-			f159F164Apply(t, leaf, 39, MigrationDirectionUp)
-			f183F188Assert039Catalog(t, leaf)
-			if wrong {
-				t.Skip("F186-bugs-1 P2 reproduced: migration 039 accepts an existing malformed negative-cache table")
-			}
-		})
-
-		t.Run("same_named_wrong_checked_at_index_probe", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 38)
-			f159F164Exec(t, leaf, `DROP INDEX idx_nvd_cvss_negative_cache_checked_at; CREATE INDEX idx_nvd_cvss_negative_cache_checked_at ON nvd_cvss_negative_cache(cve_id)`)
-			f159F164Apply(t, leaf, 39, MigrationDirectionUp)
-			wrong := !f183F188039IndexExact(t, leaf)
-			f159F164ApplyDownAndDelete(t, leaf, 39)
-			f159F164Exec(t, leaf, `DROP INDEX idx_nvd_cvss_negative_cache_checked_at`)
-			f159F164Apply(t, leaf, 39, MigrationDirectionUp)
-			f183F188Assert039Catalog(t, leaf)
-			if wrong {
-				t.Skip("F186-bugs-2 P3 reproduced: migration 039 accepts a same-named checked-at index with the wrong definition")
-			}
-		})
+		f183F188Migration039(t, newLeaf)
 	})
 
 	t.Run("migration_040", func(t *testing.T) {
-		t.Run("all_legacy_columns_are_dropped_with_rows_preserved_and_replay", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 39)
-			f159F164ApplyDownAndDelete(t, leaf, 40)
-			f183F188Seed040Rows(t, leaf)
-			rows := f159F164ScanSurvivingSnapshot(t, leaf)
-			if got := f183F188Metadata040(t, leaf); !strings.Contains(got, "feature/f188") || !strings.Contains(got, "commit-f188") || !strings.Contains(got, "agent/f188") {
-				t.Fatalf("040 legacy metadata fixture = %s", got)
-			}
-			f159F164Apply(t, leaf, 40, MigrationDirectionUp)
-			f183F188Assert040Absent(t, leaf)
-			f159F164AssertEqual(t, "040 surviving rows", f159F164ScanSurvivingSnapshot(t, leaf), rows)
-			f159F164Apply(t, leaf, 40, MigrationDirectionUp)
-			f183F188Assert040Absent(t, leaf)
-		})
+		f183F188Migration040(t, newLeaf)
+	})
+}
 
-		t.Run("partially_absent_columns_before_up_are_harmless", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 39)
-			f159F164ApplyDownAndDelete(t, leaf, 40)
-			f183F188Seed040Rows(t, leaf)
-			rows := f159F164ScanSurvivingSnapshot(t, leaf)
-			f159F164Exec(t, leaf, `ALTER TABLE scan_log DROP COLUMN commit, DROP COLUMN user_agent`)
-			f159F164Apply(t, leaf, 40, MigrationDirectionUp)
-			f183F188Assert040Absent(t, leaf)
-			f159F164AssertEqual(t, "040 partial-up rows", f159F164ScanSurvivingSnapshot(t, leaf), rows)
-		})
+func f183F188Migration038CatalogReplayRowsAndExactDashboardShapes(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 37)
+	f183F188Seed038Rows(t, leaf)
+	rows := f183F188Rows038(t, leaf)
+	f159F164Apply(t, leaf, 38, MigrationDirectionUp)
+	f183F188Assert038Catalog(t, leaf)
+	f159F164AssertEqual(t, "038 rows", f183F188Rows038(t, leaf), rows)
+	identities := f177F182IndexIdentities(t, leaf, f183F188Indexes038)
+	f183F188Assert038DashboardShapes(t, leaf)
+	f159F164Apply(t, leaf, 38, MigrationDirectionUp)
+	f159F164AssertEqual(t, "038 replay identities", f177F182IndexIdentities(t, leaf, f183F188Indexes038), identities)
+	f159F164AssertEqual(t, "038 replay rows", f183F188Rows038(t, leaf), rows)
+}
 
-		t.Run("partial_down_preserves_existing_value_and_adds_missing_columns", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 39)
-			f159F164Exec(t, leaf, `ALTER TABLE scan_log ADD COLUMN branch TEXT; INSERT INTO scan_log(scan_id,repo_name,packages_count,findings_count,duration_ms,branch) VALUES ('f187-partial','repo/f187',1,0,7,'keep-branch')`)
-			rows := f159F164ScanSurvivingSnapshot(t, leaf)
-			f159F164ApplyDownAndDelete(t, leaf, 40)
-			f183F188Assert040Exact(t, leaf)
-			if got := f183F188Metadata040(t, leaf); !strings.Contains(got, "keep-branch") {
-				t.Fatalf("040 partial-down existing value lost: %s", got)
-			}
-			f159F164ApplyDownAndDelete(t, leaf, 40)
-			f183F188Assert040Exact(t, leaf)
-			f159F164AssertEqual(t, "040 partial-down rows", f159F164ScanSurvivingSnapshot(t, leaf), rows)
-			f159F164Apply(t, leaf, 40, MigrationDirectionUp)
-			f183F188Assert040Absent(t, leaf)
-		})
+func f183F188Migration038DownPartialRepeatUpPreservesRowsAndDistinctObjects(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 38)
+	f183F188Seed038Rows(t, leaf)
+	rows := f183F188Rows038(t, leaf)
+	f159F164Exec(t, leaf, `DROP INDEX idx_reputation_active_package; CREATE INDEX f183_unrelated_distinct_index ON package_reputation_cache(summary)`)
+	unrelated := f159F164IndexIdentity(t, leaf, "f183_unrelated_distinct_index")
+	f159F164ApplyDownAndDelete(t, leaf, 38)
+	f183F188Assert038Absent(t, leaf)
+	f159F164ApplyDownAndDelete(t, leaf, 38)
+	f183F188Assert038Absent(t, leaf)
+	if got := f159F164IndexIdentity(t, leaf, "f183_unrelated_distinct_index"); got != unrelated {
+		t.Fatalf("distinct unrelated index changed: got %q, want %q", got, unrelated)
+	}
+	f159F164AssertEqual(t, "038 down rows", f183F188Rows038(t, leaf), rows)
+	f159F164Apply(t, leaf, 38, MigrationDirectionUp)
+	f183F188Assert038Catalog(t, leaf)
+	f159F164AssertEqual(t, "038 reapplied rows", f183F188Rows038(t, leaf), rows)
+}
 
-		t.Run("up_and_down_late_failures_are_atomic_dirty_and_recoverable", func(t *testing.T) {
-			t.Run("up", func(t *testing.T) {
-				leaf := newLeaf(t)
-				f159F164ApplyThrough(t, leaf, 39)
-				f159F164ApplyDownAndDelete(t, leaf, 40)
-				f183F188Seed040Rows(t, leaf)
-				beforeRows := f159F164ScanSurvivingSnapshot(t, leaf)
-				beforeMetadata := f183F188Metadata040(t, leaf)
-				up := f159F164WithFailure(f159F164Embedded(t, 40, MigrationDirectionUp))
-				err := applyMigration(leaf.ctx, leaf.conn, up)
-				f159F164ExpectSQLState(t, err, "P0001")
-				f159F164AssertEqual(t, "040 failed-up rows", f159F164ScanSurvivingSnapshot(t, leaf), beforeRows)
-				f159F164AssertEqual(t, "040 failed-up metadata", f183F188Metadata040(t, leaf), beforeMetadata)
-				f159F164AssertDirtyEventAndRefusal(t, leaf, up)
-				f159F164ClearDirty(t, leaf, 40)
-				f159F164Apply(t, leaf, 40, MigrationDirectionUp)
-				f183F188Assert040Absent(t, leaf)
-			})
-			t.Run("down", func(t *testing.T) {
-				leaf := newLeaf(t)
-				f159F164ApplyThrough(t, leaf, 40)
-				beforeRows := f159F164ScanSurvivingSnapshot(t, leaf)
-				down := f159F164WithFailure(f159F164Embedded(t, 40, MigrationDirectionDown))
-				err := applyMigration(leaf.ctx, leaf.conn, down)
-				f159F164ExpectSQLState(t, err, "P0001")
-				f183F188Assert040Absent(t, leaf)
-				f159F164AssertEqual(t, "040 failed-down rows", f159F164ScanSurvivingSnapshot(t, leaf), beforeRows)
-				f159F164AssertDirtyEventAndRefusal(t, leaf, down)
-				f159F164ClearDirty(t, leaf, 40)
-				f159F164Apply(t, leaf, 40, MigrationDirectionDown)
-				f183F188Assert040Exact(t, leaf)
-			})
-		})
+func f183F188Migration038UpAndDownLateFailuresAreAtomicDirtyAndRecoverableUp(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 37)
+	f183F188Seed038Rows(t, leaf)
+	beforeRows := f183F188Rows038(t, leaf)
+	beforeCatalog := f183F188Catalog038(t, leaf)
+	up := f159F164WithFailure(f159F164Embedded(t, 38, MigrationDirectionUp))
+	err := applyMigration(leaf.ctx, leaf.conn, up)
+	f159F164ExpectSQLState(t, err, "P0001")
+	f159F164AssertEqual(t, "038 failed-up rows", f183F188Rows038(t, leaf), beforeRows)
+	f159F164AssertEqual(t, "038 failed-up catalog", f183F188Catalog038(t, leaf), beforeCatalog)
+	f159F164AssertDirtyEventAndRefusal(t, leaf, up)
+	f159F164ClearDirty(t, leaf, 38)
+	f159F164Apply(t, leaf, 38, MigrationDirectionUp)
+	f183F188Assert038Catalog(t, leaf)
+}
 
-		t.Run("wrong_existing_legacy_column_shape_probe", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 39)
-			f159F164Exec(t, leaf, `ALTER TABLE scan_log ADD COLUMN branch INTEGER NOT NULL DEFAULT 7`)
-			f159F164ApplyDownAndDelete(t, leaf, 40)
-			wrong := !f183F188040ColumnsExact(t, leaf)
-			f159F164Exec(t, leaf, `ALTER TABLE scan_log DROP COLUMN branch, DROP COLUMN commit, DROP COLUMN user_agent`)
-			f159F164Apply(t, leaf, 40, MigrationDirectionUp)
-			f183F188Assert040Absent(t, leaf)
-			if wrong {
-				t.Skip("F187-bugs-1 P3 reproduced: migration 040 down accepts an existing legacy column with the wrong type, nullability, and default")
-			}
-		})
+func f183F188Migration038UpAndDownLateFailuresAreAtomicDirtyAndRecoverableDown(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 38)
+	f183F188Seed038Rows(t, leaf)
+	beforeRows := f183F188Rows038(t, leaf)
+	beforeCatalog := f183F188Catalog038(t, leaf)
+	down := f159F164WithFailure(f159F164Embedded(t, 38, MigrationDirectionDown))
+	err := applyMigration(leaf.ctx, leaf.conn, down)
+	f159F164ExpectSQLState(t, err, "P0001")
+	f159F164AssertEqual(t, "038 failed-down rows", f183F188Rows038(t, leaf), beforeRows)
+	f159F164AssertEqual(t, "038 failed-down catalog", f183F188Catalog038(t, leaf), beforeCatalog)
+	f159F164AssertDirtyEventAndRefusal(t, leaf, down)
+	f159F164ClearDirty(t, leaf, 38)
+	f159F164Apply(t, leaf, 38, MigrationDirectionDown)
+	f183F188Assert038Absent(t, leaf)
+}
+
+func f183F188Migration038UpAndDownLateFailuresAreAtomicDirtyAndRecoverable(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	t.Run("up", func(t *testing.T) {
+		f183F188Migration038UpAndDownLateFailuresAreAtomicDirtyAndRecoverableUp(t, newLeaf)
+	})
+	t.Run("down", func(t *testing.T) {
+		f183F188Migration038UpAndDownLateFailuresAreAtomicDirtyAndRecoverableDown(t, newLeaf)
+	})
+}
+
+func f183F188Migration038UnrelatedSameNameOwnershipProbe(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 38)
+	f159F164Exec(t, leaf, `DROP INDEX idx_reputation_active_package; CREATE TABLE public.f183_foreign_index_owner(id INTEGER); CREATE INDEX idx_reputation_active_package ON public.f183_foreign_index_owner(id)`)
+	f159F164ApplyDownAndDelete(t, leaf, 38)
+	var remains int
+	if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='idx_reputation_active_package'`).Scan(&remains); err != nil {
+		t.Fatalf("inspect foreign 038 index: %v", err)
+	}
+	f159F164Exec(t, leaf, `DROP TABLE public.f183_foreign_index_owner`)
+	f159F164Apply(t, leaf, 38, MigrationDirectionUp)
+	f183F188Assert038Catalog(t, leaf)
+	if remains == 0 {
+		t.Skip("F183-bugs-1 P2 reproduced: migration 038 down drops a same-named foreign index resolved later on search_path")
+	}
+}
+
+func f183F188Migration038BothSameNamedWrongDefinitionsProbe(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 37)
+	f159F164Exec(t, leaf, `CREATE INDEX idx_reputation_active_package ON package_reputation_cache(id); CREATE INDEX idx_reputation_active_status_severity ON package_reputation_cache(id)`)
+	f159F164Apply(t, leaf, 38, MigrationDirectionUp)
+	wrong := f183F188CountWrong038(t, leaf)
+	f159F164ApplyDownAndDelete(t, leaf, 38)
+	f159F164Apply(t, leaf, 38, MigrationDirectionUp)
+	f183F188Assert038Catalog(t, leaf)
+	if wrong == 2 {
+		t.Skip("F184-bugs-1 P3 reproduced: migration 038 accepts both same-named dashboard indexes with wrong definitions")
+	}
+	if wrong != 0 {
+		t.Fatalf("migration 038 left %d partially wrong index definitions", wrong)
+	}
+}
+
+func f183F188Migration038(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	t.Run("catalog_replay_rows_and_exact_dashboard_shapes", func(t *testing.T) {
+		f183F188Migration038CatalogReplayRowsAndExactDashboardShapes(t, newLeaf)
+	})
+
+	t.Run("down_partial_repeat_up_preserves_rows_and_distinct_objects", func(t *testing.T) {
+		f183F188Migration038DownPartialRepeatUpPreservesRowsAndDistinctObjects(t, newLeaf)
+	})
+
+	t.Run("up_and_down_late_failures_are_atomic_dirty_and_recoverable", func(t *testing.T) {
+		f183F188Migration038UpAndDownLateFailuresAreAtomicDirtyAndRecoverable(t, newLeaf)
+	})
+
+	t.Run("unrelated_same_name_ownership_probe", func(t *testing.T) {
+		f183F188Migration038UnrelatedSameNameOwnershipProbe(t, newLeaf)
+	})
+
+	t.Run("both_same_named_wrong_definitions_probe", func(t *testing.T) {
+		f183F188Migration038BothSameNamedWrongDefinitionsProbe(t, newLeaf)
+	})
+}
+
+func f183F188Migration039LegacyCreationCatalogDefaultsConstraintsAndReplay(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 38)
+	f159F164Exec(t, leaf, `DROP TABLE nvd_cvss_negative_cache`)
+	f159F164Apply(t, leaf, 39, MigrationDirectionUp)
+	f183F188Assert039Catalog(t, leaf)
+	f159F164Exec(t, leaf, `INSERT INTO nvd_cvss_negative_cache(cve_id) VALUES ('CVE-2026-F186')`)
+	rows := f183F188Rows039(t, leaf)
+	identity := f159F164IndexIdentity(t, leaf, "idx_nvd_cvss_negative_cache_checked_at")
+	f159F164Apply(t, leaf, 39, MigrationDirectionUp)
+	f159F164AssertEqual(t, "039 replay rows", f183F188Rows039(t, leaf), rows)
+	if got := f159F164IndexIdentity(t, leaf, "idx_nvd_cvss_negative_cache_checked_at"); got != identity {
+		t.Fatalf("039 replay index identity = %q, want %q", got, identity)
+	}
+}
+
+func f183F188Migration039NoOpDownRepeatUpPreservesCacheAndIndex(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 39)
+	f159F164Exec(t, leaf, `INSERT INTO nvd_cvss_negative_cache(cve_id,checked_at,vulnerability_updated_at) VALUES ('CVE-2026-F185','2025-01-01Z','2025-01-02Z')`)
+	rows := f183F188Rows039(t, leaf)
+	catalog := f183F188Catalog039(t, leaf)
+	f159F164ApplyDownAndDelete(t, leaf, 39)
+	f159F164ApplyDownAndDelete(t, leaf, 39)
+	f159F164AssertEqual(t, "039 down rows", f183F188Rows039(t, leaf), rows)
+	f159F164AssertEqual(t, "039 down catalog", f183F188Catalog039(t, leaf), catalog)
+	f159F164Apply(t, leaf, 39, MigrationDirectionUp)
+	f159F164AssertEqual(t, "039 reapplied rows", f183F188Rows039(t, leaf), rows)
+	f159F164AssertEqual(t, "039 reapplied catalog", f183F188Catalog039(t, leaf), catalog)
+}
+
+func f183F188Migration039UpAndDownLateFailuresAreAtomicDirtyAndRecoverableUp(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 38)
+	f159F164Exec(t, leaf, `DROP TABLE nvd_cvss_negative_cache`)
+	before := f183F188Catalog039(t, leaf)
+	up := f159F164WithFailure(f159F164Embedded(t, 39, MigrationDirectionUp))
+	err := applyMigration(leaf.ctx, leaf.conn, up)
+	f159F164ExpectSQLState(t, err, "P0001")
+	f159F164AssertEqual(t, "039 failed-up catalog", f183F188Catalog039(t, leaf), before)
+	f159F164AssertDirtyEventAndRefusal(t, leaf, up)
+	f159F164ClearDirty(t, leaf, 39)
+	f159F164Apply(t, leaf, 39, MigrationDirectionUp)
+	f183F188Assert039Catalog(t, leaf)
+}
+
+func f183F188Migration039UpAndDownLateFailuresAreAtomicDirtyAndRecoverableDown(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 39)
+	f159F164Exec(t, leaf, `INSERT INTO nvd_cvss_negative_cache(cve_id) VALUES ('CVE-2026-F185-DOWN')`)
+	beforeRows := f183F188Rows039(t, leaf)
+	beforeCatalog := f183F188Catalog039(t, leaf)
+	down := f159F164WithFailure(f159F164Embedded(t, 39, MigrationDirectionDown))
+	err := applyMigration(leaf.ctx, leaf.conn, down)
+	f159F164ExpectSQLState(t, err, "P0001")
+	f159F164AssertEqual(t, "039 failed-down rows", f183F188Rows039(t, leaf), beforeRows)
+	f159F164AssertEqual(t, "039 failed-down catalog", f183F188Catalog039(t, leaf), beforeCatalog)
+	f159F164AssertDirtyEventAndRefusal(t, leaf, down)
+	f159F164ClearDirty(t, leaf, 39)
+	f159F164Apply(t, leaf, 39, MigrationDirectionDown)
+	f159F164AssertEqual(t, "039 recovered-down rows", f183F188Rows039(t, leaf), beforeRows)
+}
+
+func f183F188Migration039UpAndDownLateFailuresAreAtomicDirtyAndRecoverable(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	t.Run("up", func(t *testing.T) {
+		f183F188Migration039UpAndDownLateFailuresAreAtomicDirtyAndRecoverableUp(t, newLeaf)
+	})
+	t.Run("down", func(t *testing.T) {
+		f183F188Migration039UpAndDownLateFailuresAreAtomicDirtyAndRecoverableDown(t, newLeaf)
+	})
+}
+
+func f183F188Migration039MalformedExistingTableProbe(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 38)
+	f159F164Exec(t, leaf, `DROP TABLE nvd_cvss_negative_cache; CREATE TABLE nvd_cvss_negative_cache(cve_id TEXT, checked_at TEXT, vulnerability_updated_at TIMESTAMPTZ)`)
+	f159F164Apply(t, leaf, 39, MigrationDirectionUp)
+	wrong := !f183F188039TableExact(t, leaf)
+	f159F164ApplyDownAndDelete(t, leaf, 39)
+	f159F164Exec(t, leaf, `DROP TABLE nvd_cvss_negative_cache`)
+	f159F164Apply(t, leaf, 39, MigrationDirectionUp)
+	f183F188Assert039Catalog(t, leaf)
+	if wrong {
+		t.Skip("F186-bugs-1 P2 reproduced: migration 039 accepts an existing malformed negative-cache table")
+	}
+}
+
+func f183F188Migration039SameNamedWrongCheckedAtIndexProbe(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 38)
+	f159F164Exec(t, leaf, `DROP INDEX idx_nvd_cvss_negative_cache_checked_at; CREATE INDEX idx_nvd_cvss_negative_cache_checked_at ON nvd_cvss_negative_cache(cve_id)`)
+	f159F164Apply(t, leaf, 39, MigrationDirectionUp)
+	wrong := !f183F188039IndexExact(t, leaf)
+	f159F164ApplyDownAndDelete(t, leaf, 39)
+	f159F164Exec(t, leaf, `DROP INDEX idx_nvd_cvss_negative_cache_checked_at`)
+	f159F164Apply(t, leaf, 39, MigrationDirectionUp)
+	f183F188Assert039Catalog(t, leaf)
+	if wrong {
+		t.Skip("F186-bugs-2 P3 reproduced: migration 039 accepts a same-named checked-at index with the wrong definition")
+	}
+}
+
+func f183F188Migration039(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	t.Run("legacy_creation_catalog_defaults_constraints_and_replay", func(t *testing.T) {
+		f183F188Migration039LegacyCreationCatalogDefaultsConstraintsAndReplay(t, newLeaf)
+	})
+
+	t.Run("no_op_down_repeat_up_preserves_cache_and_index", func(t *testing.T) {
+		f183F188Migration039NoOpDownRepeatUpPreservesCacheAndIndex(t, newLeaf)
+	})
+
+	t.Run("up_and_down_late_failures_are_atomic_dirty_and_recoverable", func(t *testing.T) {
+		f183F188Migration039UpAndDownLateFailuresAreAtomicDirtyAndRecoverable(t, newLeaf)
+	})
+
+	t.Run("malformed_existing_table_probe", func(t *testing.T) {
+		f183F188Migration039MalformedExistingTableProbe(t, newLeaf)
+	})
+
+	t.Run("same_named_wrong_checked_at_index_probe", func(t *testing.T) {
+		f183F188Migration039SameNamedWrongCheckedAtIndexProbe(t, newLeaf)
+	})
+}
+
+func f183F188Migration040AllLegacyColumnsAreDroppedWithRowsPreservedAndReplay(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 39)
+	f159F164ApplyDownAndDelete(t, leaf, 40)
+	f183F188Seed040Rows(t, leaf)
+	rows := f159F164ScanSurvivingSnapshot(t, leaf)
+	if got := f183F188Metadata040(t, leaf); !strings.Contains(got, "feature/f188") || !strings.Contains(got, "commit-f188") || !strings.Contains(got, "agent/f188") {
+		t.Fatalf("040 legacy metadata fixture = %s", got)
+	}
+	f159F164Apply(t, leaf, 40, MigrationDirectionUp)
+	f183F188Assert040Absent(t, leaf)
+	f159F164AssertEqual(t, "040 surviving rows", f159F164ScanSurvivingSnapshot(t, leaf), rows)
+	f159F164Apply(t, leaf, 40, MigrationDirectionUp)
+	f183F188Assert040Absent(t, leaf)
+}
+
+func f183F188Migration040PartiallyAbsentColumnsBeforeUpAreHarmless(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 39)
+	f159F164ApplyDownAndDelete(t, leaf, 40)
+	f183F188Seed040Rows(t, leaf)
+	rows := f159F164ScanSurvivingSnapshot(t, leaf)
+	f159F164Exec(t, leaf, `ALTER TABLE scan_log DROP COLUMN commit, DROP COLUMN user_agent`)
+	f159F164Apply(t, leaf, 40, MigrationDirectionUp)
+	f183F188Assert040Absent(t, leaf)
+	f159F164AssertEqual(t, "040 partial-up rows", f159F164ScanSurvivingSnapshot(t, leaf), rows)
+}
+
+func f183F188Migration040PartialDownPreservesExistingValueAndAddsMissingColumns(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 39)
+	f159F164Exec(t, leaf, `ALTER TABLE scan_log ADD COLUMN branch TEXT; INSERT INTO scan_log(scan_id,repo_name,packages_count,findings_count,duration_ms,branch) VALUES ('f187-partial','repo/f187',1,0,7,'keep-branch')`)
+	rows := f159F164ScanSurvivingSnapshot(t, leaf)
+	f159F164ApplyDownAndDelete(t, leaf, 40)
+	f183F188Assert040Exact(t, leaf)
+	if got := f183F188Metadata040(t, leaf); !strings.Contains(got, "keep-branch") {
+		t.Fatalf("040 partial-down existing value lost: %s", got)
+	}
+	f159F164ApplyDownAndDelete(t, leaf, 40)
+	f183F188Assert040Exact(t, leaf)
+	f159F164AssertEqual(t, "040 partial-down rows", f159F164ScanSurvivingSnapshot(t, leaf), rows)
+	f159F164Apply(t, leaf, 40, MigrationDirectionUp)
+	f183F188Assert040Absent(t, leaf)
+}
+
+func f183F188Migration040UpAndDownLateFailuresAreAtomicDirtyAndRecoverableUp(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 39)
+	f159F164ApplyDownAndDelete(t, leaf, 40)
+	f183F188Seed040Rows(t, leaf)
+	beforeRows := f159F164ScanSurvivingSnapshot(t, leaf)
+	beforeMetadata := f183F188Metadata040(t, leaf)
+	up := f159F164WithFailure(f159F164Embedded(t, 40, MigrationDirectionUp))
+	err := applyMigration(leaf.ctx, leaf.conn, up)
+	f159F164ExpectSQLState(t, err, "P0001")
+	f159F164AssertEqual(t, "040 failed-up rows", f159F164ScanSurvivingSnapshot(t, leaf), beforeRows)
+	f159F164AssertEqual(t, "040 failed-up metadata", f183F188Metadata040(t, leaf), beforeMetadata)
+	f159F164AssertDirtyEventAndRefusal(t, leaf, up)
+	f159F164ClearDirty(t, leaf, 40)
+	f159F164Apply(t, leaf, 40, MigrationDirectionUp)
+	f183F188Assert040Absent(t, leaf)
+}
+
+func f183F188Migration040UpAndDownLateFailuresAreAtomicDirtyAndRecoverableDown(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 40)
+	beforeRows := f159F164ScanSurvivingSnapshot(t, leaf)
+	down := f159F164WithFailure(f159F164Embedded(t, 40, MigrationDirectionDown))
+	err := applyMigration(leaf.ctx, leaf.conn, down)
+	f159F164ExpectSQLState(t, err, "P0001")
+	f183F188Assert040Absent(t, leaf)
+	f159F164AssertEqual(t, "040 failed-down rows", f159F164ScanSurvivingSnapshot(t, leaf), beforeRows)
+	f159F164AssertDirtyEventAndRefusal(t, leaf, down)
+	f159F164ClearDirty(t, leaf, 40)
+	f159F164Apply(t, leaf, 40, MigrationDirectionDown)
+	f183F188Assert040Exact(t, leaf)
+}
+
+func f183F188Migration040UpAndDownLateFailuresAreAtomicDirtyAndRecoverable(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	t.Run("up", func(t *testing.T) {
+		f183F188Migration040UpAndDownLateFailuresAreAtomicDirtyAndRecoverableUp(t, newLeaf)
+	})
+	t.Run("down", func(t *testing.T) {
+		f183F188Migration040UpAndDownLateFailuresAreAtomicDirtyAndRecoverableDown(t, newLeaf)
+	})
+}
+
+func f183F188Migration040WrongExistingLegacyColumnShapeProbe(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 39)
+	f159F164Exec(t, leaf, `ALTER TABLE scan_log ADD COLUMN branch INTEGER NOT NULL DEFAULT 7`)
+	f159F164ApplyDownAndDelete(t, leaf, 40)
+	wrong := !f183F188040ColumnsExact(t, leaf)
+	f159F164Exec(t, leaf, `ALTER TABLE scan_log DROP COLUMN branch, DROP COLUMN commit, DROP COLUMN user_agent`)
+	f159F164Apply(t, leaf, 40, MigrationDirectionUp)
+	f183F188Assert040Absent(t, leaf)
+	if wrong {
+		t.Skip("F187-bugs-1 P3 reproduced: migration 040 down accepts an existing legacy column with the wrong type, nullability, and default")
+	}
+}
+
+func f183F188Migration040(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Helper()
+	t.Run("all_legacy_columns_are_dropped_with_rows_preserved_and_replay", func(t *testing.T) {
+		f183F188Migration040AllLegacyColumnsAreDroppedWithRowsPreservedAndReplay(t, newLeaf)
+	})
+
+	t.Run("partially_absent_columns_before_up_are_harmless", func(t *testing.T) {
+		f183F188Migration040PartiallyAbsentColumnsBeforeUpAreHarmless(t, newLeaf)
+	})
+
+	t.Run("partial_down_preserves_existing_value_and_adds_missing_columns", func(t *testing.T) {
+		f183F188Migration040PartialDownPreservesExistingValueAndAddsMissingColumns(t, newLeaf)
+	})
+
+	t.Run("up_and_down_late_failures_are_atomic_dirty_and_recoverable", func(t *testing.T) {
+		f183F188Migration040UpAndDownLateFailuresAreAtomicDirtyAndRecoverable(t, newLeaf)
+	})
+
+	t.Run("wrong_existing_legacy_column_shape_probe", func(t *testing.T) {
+		f183F188Migration040WrongExistingLegacyColumnShapeProbe(t, newLeaf)
 	})
 }
 
