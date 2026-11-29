@@ -86,6 +86,23 @@ func TestVersionRangeBoundaryMigrationRepairsAndTightensAgainstPostgres(t *testi
 	defer ioutils.CloseSilently(db)
 
 	ctx := context.Background()
+	const invalidRanges = `[{"events":[{"introduced":null}]}]`
+	versionRangeBoundarySeedBaseline(t, ctx, db)
+	versionRangeBoundarySeedMaliciousRepairs(t, ctx, db, invalidRanges)
+	versionRangeBoundaryApplyUp(t, ctx, db)
+	versionRangeBoundaryAssertRowsAfterUp(t, ctx, db)
+	versionRangeBoundaryAssertMaliciousAfterUp(t, ctx, db, invalidRanges)
+	versionRangeBoundaryAssertConstraints(t, ctx, db)
+	versionRangeBoundaryAssertStrictWrites(t, ctx, db)
+	versionRangeBoundaryWriteAfterRepair(t, ctx, db)
+	versionRangeBoundaryApplyDown(t, ctx, db)
+	versionRangeBoundaryAssertRowsAfterDown(t, ctx, db)
+	versionRangeBoundaryAssertMaliciousAfterDown(t, ctx, db, invalidRanges)
+	versionRangeBoundaryAssertRewriteAndCleanup(t, ctx, db)
+}
+
+func versionRangeBoundarySeedBaseline(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
 	if err := ensureVersionTable(ctx, db); err != nil {
 		t.Fatalf("ensureVersionTable() error = %v", err)
 	}
@@ -124,7 +141,10 @@ func TestVersionRangeBoundaryMigrationRepairsAndTightensAgainstPostgres(t *testi
 			t.Fatalf("seed malicious finding %s (must pass the pre-050 check): %v", row.name, err)
 		}
 	}
-	const invalidRanges = `[{"events":[{"introduced":null}]}]`
+}
+
+func versionRangeBoundarySeedMaliciousRepairs(t *testing.T, ctx context.Context, db *sql.DB, invalidRanges string) {
+	t.Helper()
 	for _, row := range maliciousRepairRows {
 		source, id := "openssf", row.id
 		if row.id == "MAL-repair-manual" {
@@ -142,7 +162,10 @@ func TestVersionRangeBoundaryMigrationRepairsAndTightensAgainstPostgres(t *testi
 			t.Fatalf("seed malicious repair row %s: %v", row.id, err)
 		}
 	}
+}
 
+func versionRangeBoundaryApplyUp(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
 	up, err := ReadEmbeddedMigration(versionRangeBoundaryMigrationVersion, MigrationDirectionUp)
 	if err != nil {
 		t.Fatalf("read migration 050 up: %v", err)
@@ -150,80 +173,99 @@ func TestVersionRangeBoundaryMigrationRepairsAndTightensAgainstPostgres(t *testi
 	if err := applyMigration(ctx, db, migrationFile{version: up.Version, name: up.Name, direction: up.Direction, sql: up.SQL}); err != nil {
 		t.Fatalf("apply migration 050 up: %v", err)
 	}
+}
 
+func versionRangeBoundaryAssertRowsAfterUp(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
 	for _, row := range versionRangeBoundaryRows {
-		var affectedRanges, affectedVersions string
-		if err := db.QueryRowContext(ctx, `
+		versionRangeBoundaryAssertRowsAfterUpRow(t, ctx, db, row)
+	}
+}
+
+func versionRangeBoundaryAssertRowsAfterUpRow(t *testing.T, ctx context.Context, db *sql.DB, row versionRangeBoundaryRow) {
+	t.Helper()
+	var affectedRanges, affectedVersions string
+	if err := db.QueryRowContext(ctx, `
 			SELECT version_ranges::text, versions_affected::text
 			FROM affected_packages
 			WHERE vulnerability_id = 'GHSA-boundary-fixture' AND name = $1`, row.name).Scan(&affectedRanges, &affectedVersions); err != nil {
-			t.Fatalf("read affected package %s: %v", row.name, err)
-		}
-		var maliciousRanges sql.NullString
-		var maliciousActive bool
-		if err := db.QueryRowContext(ctx, `SELECT version_ranges::text, removed_at IS NULL FROM malicious_findings WHERE id = $1`, "MAL-"+row.name).Scan(&maliciousRanges, &maliciousActive); err != nil {
-			t.Fatalf("read malicious finding %s: %v", row.name, err)
-		}
-		if affectedVersions != `["1.0.0"]` {
-			t.Fatalf("%s versions_affected = %s, want untouched", row.name, affectedVersions)
-		}
-		if !maliciousActive {
-			t.Fatalf("%s malicious finding with exact versions was tombstoned, want active", row.name)
-		}
-		if row.keep {
-			if !jsonTextEqual(t, db, affectedRanges, row.ranges) {
-				t.Fatalf("%s affected version_ranges = %s, want kept %s", row.name, affectedRanges, row.ranges)
-			}
-			if !maliciousRanges.Valid || !jsonTextEqual(t, db, maliciousRanges.String, row.ranges) {
-				t.Fatalf("%s malicious version_ranges = %v, want kept %s", row.name, maliciousRanges, row.ranges)
-			}
-			assertNoRepairLogEntry(t, db, "malicious_findings", "MAL-"+row.name)
-			continue
-		}
-		if affectedRanges != `[]` {
-			t.Fatalf("%s affected version_ranges = %s, want repaired to []", row.name, affectedRanges)
-		}
-		if maliciousRanges.Valid {
-			t.Fatalf("%s malicious version_ranges = %s, want repaired to NULL", row.name, maliciousRanges.String)
-		}
-		assertRepairLogEntry(t, db, "malicious_findings", "MAL-"+row.name, "ranges_cleared", row.ranges)
-		var affectedID string
-		if err := db.QueryRowContext(ctx, `SELECT id::text FROM affected_packages WHERE vulnerability_id = 'GHSA-boundary-fixture' AND name = $1`, row.name).Scan(&affectedID); err != nil {
-			t.Fatalf("read affected package id %s: %v", row.name, err)
-		}
-		assertRepairLogEntry(t, db, "affected_packages", affectedID, "ranges_reset", row.ranges)
+		t.Fatalf("read affected package %s: %v", row.name, err)
 	}
+	var maliciousRanges sql.NullString
+	var maliciousActive bool
+	if err := db.QueryRowContext(ctx, `SELECT version_ranges::text, removed_at IS NULL FROM malicious_findings WHERE id = $1`, "MAL-"+row.name).Scan(&maliciousRanges, &maliciousActive); err != nil {
+		t.Fatalf("read malicious finding %s: %v", row.name, err)
+	}
+	if affectedVersions != `["1.0.0"]` {
+		t.Fatalf("%s versions_affected = %s, want untouched", row.name, affectedVersions)
+	}
+	if !maliciousActive {
+		t.Fatalf("%s malicious finding with exact versions was tombstoned, want active", row.name)
+	}
+	if row.keep {
+		if !jsonTextEqual(t, db, affectedRanges, row.ranges) {
+			t.Fatalf("%s affected version_ranges = %s, want kept %s", row.name, affectedRanges, row.ranges)
+		}
+		if !maliciousRanges.Valid || !jsonTextEqual(t, db, maliciousRanges.String, row.ranges) {
+			t.Fatalf("%s malicious version_ranges = %v, want kept %s", row.name, maliciousRanges, row.ranges)
+		}
+		assertNoRepairLogEntry(t, db, "malicious_findings", "MAL-"+row.name)
+		return
+	}
+	if affectedRanges != `[]` {
+		t.Fatalf("%s affected version_ranges = %s, want repaired to []", row.name, affectedRanges)
+	}
+	if maliciousRanges.Valid {
+		t.Fatalf("%s malicious version_ranges = %s, want repaired to NULL", row.name, maliciousRanges.String)
+	}
+	assertRepairLogEntry(t, db, "malicious_findings", "MAL-"+row.name, "ranges_cleared", row.ranges)
+	var affectedID string
+	if err := db.QueryRowContext(ctx, `SELECT id::text FROM affected_packages WHERE vulnerability_id = 'GHSA-boundary-fixture' AND name = $1`, row.name).Scan(&affectedID); err != nil {
+		t.Fatalf("read affected package id %s: %v", row.name, err)
+	}
+	assertRepairLogEntry(t, db, "affected_packages", affectedID, "ranges_reset", row.ranges)
+}
 
+func versionRangeBoundaryAssertMaliciousAfterUp(t *testing.T, ctx context.Context, db *sql.DB, invalidRanges string) {
+	t.Helper()
 	for _, row := range maliciousRepairRows {
-		id := row.id
-		if row.id == "MAL-repair-manual" {
-			id = "manual:repair-fixture"
-		}
-		var ranges sql.NullString
-		var removedAt sql.NullTime
-		if err := db.QueryRowContext(ctx, `SELECT version_ranges::text, removed_at FROM malicious_findings WHERE id = $1`, id).Scan(&ranges, &removedAt); err != nil {
-			t.Fatalf("read malicious repair row %s: %v", id, err)
-		}
-		if ranges.Valid {
-			t.Fatalf("%s version_ranges = %s, want NULL", id, ranges.String)
-		}
-		switch {
-		case row.removed:
-			if !removedAt.Valid || removedAt.Time.UTC().Format("2006-01-02T15:04:05Z") != "2026-01-02T03:04:05Z" {
-				t.Fatalf("%s removed_at = %v, want the original tombstone kept", id, removedAt)
-			}
-		case row.wantAction == "quarantined":
-			if !removedAt.Valid {
-				t.Fatalf("%s removed_at = NULL, want quarantined (no exact versions)", id)
-			}
-		default:
-			if removedAt.Valid {
-				t.Fatalf("%s removed_at = %v, want active with its exact versions", id, removedAt.Time)
-			}
-		}
-		assertRepairLogEntry(t, db, "malicious_findings", id, row.wantAction, invalidRanges)
+		versionRangeBoundaryAssertMaliciousAfterUpRow(t, ctx, db, row, invalidRanges)
 	}
+}
 
+func versionRangeBoundaryAssertMaliciousAfterUpRow(t *testing.T, ctx context.Context, db *sql.DB, row maliciousRepairRow, invalidRanges string) {
+	t.Helper()
+	id := row.id
+	if row.id == "MAL-repair-manual" {
+		id = "manual:repair-fixture"
+	}
+	var ranges sql.NullString
+	var removedAt sql.NullTime
+	if err := db.QueryRowContext(ctx, `SELECT version_ranges::text, removed_at FROM malicious_findings WHERE id = $1`, id).Scan(&ranges, &removedAt); err != nil {
+		t.Fatalf("read malicious repair row %s: %v", id, err)
+	}
+	if ranges.Valid {
+		t.Fatalf("%s version_ranges = %s, want NULL", id, ranges.String)
+	}
+	switch {
+	case row.removed:
+		if !removedAt.Valid || removedAt.Time.UTC().Format("2006-01-02T15:04:05Z") != "2026-01-02T03:04:05Z" {
+			t.Fatalf("%s removed_at = %v, want the original tombstone kept", id, removedAt)
+		}
+	case row.wantAction == "quarantined":
+		if !removedAt.Valid {
+			t.Fatalf("%s removed_at = NULL, want quarantined (no exact versions)", id)
+		}
+	default:
+		if removedAt.Valid {
+			t.Fatalf("%s removed_at = %v, want active with its exact versions", id, removedAt.Time)
+		}
+	}
+	assertRepairLogEntry(t, db, "malicious_findings", id, row.wantAction, invalidRanges)
+}
+
+func versionRangeBoundaryAssertConstraints(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
 	for _, constraint := range []string{
 		"affected_packages_version_ranges_array_check",
 		"malicious_findings_version_ranges_array_check",
@@ -236,6 +278,10 @@ func TestVersionRangeBoundaryMigrationRepairsAndTightensAgainstPostgres(t *testi
 			t.Fatalf("constraint %s is NOT VALID after 050 up, want validated", constraint)
 		}
 	}
+}
+
+func versionRangeBoundaryAssertStrictWrites(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
 	for _, row := range versionRangeBoundaryRows {
 		_, err := db.ExecContext(ctx, `
 			UPDATE affected_packages SET version_ranges = $2::jsonb
@@ -251,7 +297,10 @@ func TestVersionRangeBoundaryMigrationRepairsAndTightensAgainstPostgres(t *testi
 			t.Fatalf("write invalid version_ranges %s after 050 error = %v, want check violation", row.name, err)
 		}
 	}
+}
 
+func versionRangeBoundaryWriteAfterRepair(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
 	// Writes after the repair: each moves updated_at away from repaired_at.
 	if _, err := db.ExecContext(ctx, `
 		UPDATE affected_packages SET version_ranges = '[]'::jsonb, versions_affected = '["3.0.0"]'::jsonb, updated_at = clock_timestamp()
@@ -277,7 +326,10 @@ func TestVersionRangeBoundaryMigrationRepairsAndTightensAgainstPostgres(t *testi
 			}
 		}
 	}
+}
 
+func versionRangeBoundaryApplyDown(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
 	down, err := ReadEmbeddedMigration(versionRangeBoundaryMigrationVersion, MigrationDirectionDown)
 	if err != nil {
 		t.Fatalf("read migration 050 down: %v", err)
@@ -285,7 +337,10 @@ func TestVersionRangeBoundaryMigrationRepairsAndTightensAgainstPostgres(t *testi
 	if err := applyMigration(ctx, db, migrationFile{version: down.Version, name: down.Name, direction: down.Direction, sql: down.SQL}); err != nil {
 		t.Fatalf("apply migration 050 down: %v", err)
 	}
+}
 
+func versionRangeBoundaryAssertRowsAfterDown(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
 	for _, row := range versionRangeBoundaryRows {
 		var affectedRanges, maliciousRanges string
 		if err := db.QueryRowContext(ctx, `
@@ -300,35 +355,48 @@ func TestVersionRangeBoundaryMigrationRepairsAndTightensAgainstPostgres(t *testi
 			t.Fatalf("%s after 050 down: affected=%s malicious=%s, want restored %s", row.name, affectedRanges, maliciousRanges, row.ranges)
 		}
 	}
+}
+
+func versionRangeBoundaryAssertMaliciousAfterDown(t *testing.T, ctx context.Context, db *sql.DB, invalidRanges string) {
+	t.Helper()
 	for _, row := range maliciousRepairRows {
-		id := row.id
-		if row.id == "MAL-repair-manual" {
-			id = "manual:repair-fixture"
-		}
-		var ranges, versions sql.NullString
-		var removedAt sql.NullTime
-		if err := db.QueryRowContext(ctx, `SELECT version_ranges::text, versions::text, removed_at FROM malicious_findings WHERE id = $1`, id).Scan(&ranges, &versions, &removedAt); err != nil {
-			t.Fatalf("read malicious repair row %s after down: %v", id, err)
-		}
-		switch row.changedAfterRepair {
-		case "retombstone":
-			if ranges.Valid || !removedAt.Valid || versions.String != `["2.0.0"]` {
-				t.Fatalf("%s after down = ranges %v versions %v removed %v, want the later tombstone kept (not reactivated)", id, ranges, versions, removedAt)
-			}
-			continue
-		case "reimport":
-			if ranges.Valid || removedAt.Valid || versions.String != `["1.0.1"]` {
-				t.Fatalf("%s after down = ranges %v versions %v removed %v, want the re-imported row kept", id, ranges, versions, removedAt)
-			}
-			continue
-		}
-		if !ranges.Valid || !jsonTextEqual(t, db, ranges.String, invalidRanges) {
-			t.Fatalf("%s version_ranges after down = %v, want restored %s", id, ranges, invalidRanges)
-		}
-		if removedAt.Valid != row.removed {
-			t.Fatalf("%s removed_at after down = %v, want tombstoned=%t as before 050", id, removedAt, row.removed)
-		}
+		versionRangeBoundaryAssertMaliciousAfterDownRow(t, ctx, db, row, invalidRanges)
 	}
+}
+
+func versionRangeBoundaryAssertMaliciousAfterDownRow(t *testing.T, ctx context.Context, db *sql.DB, row maliciousRepairRow, invalidRanges string) {
+	t.Helper()
+	id := row.id
+	if row.id == "MAL-repair-manual" {
+		id = "manual:repair-fixture"
+	}
+	var ranges, versions sql.NullString
+	var removedAt sql.NullTime
+	if err := db.QueryRowContext(ctx, `SELECT version_ranges::text, versions::text, removed_at FROM malicious_findings WHERE id = $1`, id).Scan(&ranges, &versions, &removedAt); err != nil {
+		t.Fatalf("read malicious repair row %s after down: %v", id, err)
+	}
+	switch row.changedAfterRepair {
+	case "retombstone":
+		if ranges.Valid || !removedAt.Valid || versions.String != `["2.0.0"]` {
+			t.Fatalf("%s after down = ranges %v versions %v removed %v, want the later tombstone kept (not reactivated)", id, ranges, versions, removedAt)
+		}
+		return
+	case "reimport":
+		if ranges.Valid || removedAt.Valid || versions.String != `["1.0.1"]` {
+			t.Fatalf("%s after down = ranges %v versions %v removed %v, want the re-imported row kept", id, ranges, versions, removedAt)
+		}
+		return
+	}
+	if !ranges.Valid || !jsonTextEqual(t, db, ranges.String, invalidRanges) {
+		t.Fatalf("%s version_ranges after down = %v, want restored %s", id, ranges, invalidRanges)
+	}
+	if removedAt.Valid != row.removed {
+		t.Fatalf("%s removed_at after down = %v, want tombstoned=%t as before 050", id, removedAt, row.removed)
+	}
+}
+
+func versionRangeBoundaryAssertRewriteAndCleanup(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
 	var rewrittenRanges, rewrittenVersions string
 	if err := db.QueryRowContext(ctx, `
 		SELECT version_ranges::text, versions_affected::text FROM affected_packages

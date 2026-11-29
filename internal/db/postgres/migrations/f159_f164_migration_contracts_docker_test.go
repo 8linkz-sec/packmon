@@ -57,368 +57,19 @@ func TestF159F164MigrationContractsAgainstPostgres(t *testing.T) {
 	}
 
 	t.Run("migration_026", func(t *testing.T) {
-		t.Run("populated_025_upgrade_catalog_defaults_and_constraints", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 25)
-			f159F164SeedLegacyScans(t, leaf)
-			before := f159F164ScanSurvivingSnapshot(t, leaf)
-
-			f159F164Apply(t, leaf, 26, MigrationDirectionUp)
-			f159F164Assert026Catalog(t, leaf)
-			f159F164AssertEqual(t, "legacy scan fields after 026 up", f159F164ScanSurvivingSnapshot(t, leaf), before)
-			var nullKeys, emptyDigests int
-			if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FILTER (WHERE idempotency_key IS NULL),COUNT(*) FILTER (WHERE request_digest='') FROM scan_log`).Scan(&nullKeys, &emptyDigests); err != nil {
-				t.Fatalf("inspect 026 backfill defaults: %v", err)
-			}
-			if nullKeys != 2 || emptyDigests != 2 {
-				t.Fatalf("026 backfill = null keys:%d empty digests:%d, want 2/2", nullKeys, emptyDigests)
-			}
-
-			_, err := leaf.conn.ExecContext(leaf.ctx, `INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms,idempotency_key,request_digest) VALUES ('null-digest',1,1,1,'null-digest-key',NULL)`)
-			f159F164ExpectSQLState(t, err, "23502")
-			f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms,idempotency_key,request_digest) VALUES ('unique-a',1,1,1,'same-key','digest-a')`)
-			_, err = leaf.conn.ExecContext(leaf.ctx, `INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms,idempotency_key,request_digest) VALUES ('unique-b',1,1,1,'same-key','digest-b')`)
-			f159F164ExpectSQLState(t, err, "23505")
-		})
-
-		t.Run("partial_object_replay_preserves_index_identity", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 25)
-			f159F164Exec(t, leaf, `ALTER TABLE scan_log ADD COLUMN idempotency_key TEXT,ADD COLUMN request_digest TEXT NOT NULL DEFAULT ''; CREATE UNIQUE INDEX idx_scan_log_idempotency_key ON scan_log(idempotency_key) WHERE idempotency_key IS NOT NULL`)
-			f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms,idempotency_key,request_digest) VALUES ('partial',2,1,5,'partial-key','partial-digest')`)
-			beforeIndex := f159F164IndexIdentity(t, leaf, "idx_scan_log_idempotency_key")
-			beforeRows := f159F164Scan026Snapshot(t, leaf)
-
-			f159F164Apply(t, leaf, 26, MigrationDirectionUp)
-			f159F164Assert026Catalog(t, leaf)
-			if got := f159F164IndexIdentity(t, leaf, "idx_scan_log_idempotency_key"); got != beforeIndex {
-				t.Fatalf("026 replay replaced index: got %q, want %q", got, beforeIndex)
-			}
-			f159F164AssertEqual(t, "scan rows after 026 partial replay", f159F164Scan026Snapshot(t, leaf), beforeRows)
-		})
-
-		t.Run("concurrent_same_key_writes_one_row_and_one_totals_contribution", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 43)
-			store, err := postgresstore.New(leaf.ctx, leaf.dsn, nil, &postgresstore.PoolConfig{MaxConns: 4, MinConns: 2})
-			if err != nil {
-				t.Fatalf("postgres.New() error = %v", err)
-			}
-			t.Cleanup(func() { _ = store.Close() })
-
-			candidates := []f159F164ScanCandidate{
-				{scanID: "f160-concurrent-a", requestDigest: "request-a", resultDigest: "result-a", packages: 7, findings: 2, idempotencyKey: "f160-shared-key"},
-				{scanID: "f160-concurrent-b", requestDigest: "request-b", resultDigest: "result-b", packages: 11, findings: 5, idempotencyKey: "f160-shared-key"},
-			}
-			writeCtx, cancel := context.WithTimeout(leaf.ctx, 10*time.Second)
-			defer cancel()
-			ready := make(chan struct{}, len(candidates))
-			start := make(chan struct{})
-			results := make(chan error, len(candidates))
-			for _, candidate := range candidates {
-				candidate := candidate
-				go func() {
-					ready <- struct{}{}
-					select {
-					case <-start:
-					case <-writeCtx.Done():
-						results <- writeCtx.Err()
-						return
-					}
-					results <- store.InsertScanLog(writeCtx, &packmondb.ScanLogEntry{
-						ScanID: candidate.scanID, ScannedAt: time.Now().UTC(), PackagesCount: candidate.packages,
-						FindingsCount: candidate.findings, DurationMs: 1, IdempotencyKey: candidate.idempotencyKey,
-						RequestDigest: candidate.requestDigest, ResultDigest: candidate.resultDigest,
-						BlockThreshold: "CRITICAL", FeedStatus: "healthy",
-					})
-				}()
-			}
-			for range candidates {
-				select {
-				case <-ready:
-				case <-writeCtx.Done():
-					t.Fatalf("workers did not reach ready barrier: %v", writeCtx.Err())
-				}
-			}
-			close(start)
-			for range candidates {
-				select {
-				case err := <-results:
-					if err != nil {
-						t.Fatalf("concurrent InsertScanLog() error = %v", err)
-					}
-				case <-writeCtx.Done():
-					t.Fatalf("concurrent InsertScanLog() join timed out: %v", writeCtx.Err())
-				}
-			}
-
-			var scanID, requestDigest, resultDigest string
-			var packages, findings, rows int
-			if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT MIN(scan_id),MIN(request_digest),MIN(result_digest),MIN(packages_count),MIN(findings_count),COUNT(*) FROM scan_log WHERE idempotency_key='f160-shared-key'`).Scan(&scanID, &requestDigest, &resultDigest, &packages, &findings, &rows); err != nil {
-				t.Fatalf("read concurrent winner: %v", err)
-			}
-			if rows != 1 {
-				t.Fatalf("durable same-key rows = %d, want 1", rows)
-			}
-			var winner *f159F164ScanCandidate
-			for i := range candidates {
-				if candidates[i].scanID == scanID {
-					winner = &candidates[i]
-				}
-			}
-			if winner == nil {
-				t.Fatalf("durable scan_id %q is not a submitted candidate", scanID)
-			}
-			if requestDigest != winner.requestDigest || resultDigest != winner.resultDigest || packages != winner.packages || findings != winner.findings {
-				t.Fatalf("durable winner = scan:%q request:%q result:%q packages:%d findings:%d, want %+v", scanID, requestDigest, resultDigest, packages, findings, *winner)
-			}
-			var totalPackages, totalFindings int64
-			if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT packages_scanned,findings FROM scan_log_totals`).Scan(&totalPackages, &totalFindings); err != nil {
-				t.Fatalf("read scan totals: %v", err)
-			}
-			if totalPackages != int64(winner.packages) || totalFindings != int64(winner.findings) {
-				t.Fatalf("scan totals = packages:%d findings:%d, want winner-derived %d/%d", totalPackages, totalFindings, winner.packages, winner.findings)
-			}
-		})
-
-		t.Run("down_partial_repeat_reapply_preserves_rows_and_totals", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 26)
-			f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,repo_name,packages_count,findings_count,duration_ms,idempotency_key,request_digest) VALUES ('roundtrip','org/repo',4,3,9,'roundtrip-key','roundtrip-digest'); UPDATE scan_log_totals SET packages_scanned=44,findings=33 WHERE id=TRUE`)
-			beforeRows := f159F164ScanSurvivingSnapshot(t, leaf)
-			beforeTotals := f159F164TotalsSnapshot(t, leaf)
-			f159F164Exec(t, leaf, `ALTER TABLE scan_log DROP COLUMN request_digest`)
-
-			f159F164ApplyDownAndDelete(t, leaf, 26)
-			f159F164Assert026Absent(t, leaf)
-			f159F164AssertEqual(t, "scan rows after partial 026 down", f159F164ScanSurvivingSnapshot(t, leaf), beforeRows)
-			f159F164AssertEqual(t, "totals after partial 026 down", f159F164TotalsSnapshot(t, leaf), beforeTotals)
-			f159F164ApplyDownAndDelete(t, leaf, 26)
-			f159F164Assert026Absent(t, leaf)
-
-			f159F164Apply(t, leaf, 26, MigrationDirectionUp)
-			f159F164Assert026Catalog(t, leaf)
-			var key sql.NullString
-			var digest string
-			if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT idempotency_key,request_digest FROM scan_log WHERE scan_id='roundtrip'`).Scan(&key, &digest); err != nil {
-				t.Fatalf("read reapplied legacy defaults: %v", err)
-			}
-			if key.Valid || digest != "" {
-				t.Fatalf("reapplied legacy defaults = key:%v digest:%q, want NULL/empty", key, digest)
-			}
-			f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms) VALUES ('roundtrip-new',1,0,1)`)
-			if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT idempotency_key,request_digest FROM scan_log WHERE scan_id='roundtrip-new'`).Scan(&key, &digest); err != nil {
-				t.Fatalf("read omitted 026 defaults: %v", err)
-			}
-			if key.Valid || digest != "" {
-				t.Fatalf("omitted 026 defaults = key:%v digest:%q, want NULL/empty", key, digest)
-			}
-			f159F164AssertEqual(t, "totals after 026 reapply", f159F164TotalsSnapshot(t, leaf), beforeTotals)
-		})
-
-		t.Run("up_and_down_failures_are_atomic_dirty_and_recoverable", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 25)
-			f159F164Exec(t, leaf, `ALTER TABLE scan_log ADD COLUMN idempotency_key TEXT; INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms,idempotency_key) VALUES ('dup-a',2,1,1,'duplicate'),('dup-b',3,1,1,'duplicate')`)
-			beforeUpRows := f159F164ScanSurvivingSnapshot(t, leaf)
-			beforeUpCatalog := f159F164ScanCatalogSnapshot(t, leaf)
-			up := f159F164Embedded(t, 26, MigrationDirectionUp)
-			err := applyMigration(leaf.ctx, leaf.conn, up)
-			f159F164ExpectSQLState(t, err, "23505")
-			f159F164AssertEqual(t, "rows after failed 026 up", f159F164ScanSurvivingSnapshot(t, leaf), beforeUpRows)
-			f159F164AssertEqual(t, "catalog after failed 026 up", f159F164ScanCatalogSnapshot(t, leaf), beforeUpCatalog)
-			f159F164AssertDirtyEventAndRefusal(t, leaf, up)
-			f159F164ClearDirty(t, leaf, 26)
-			f159F164Exec(t, leaf, `UPDATE scan_log SET idempotency_key='duplicate-b' WHERE scan_id='dup-b'`)
-			f159F164Apply(t, leaf, 26, MigrationDirectionUp)
-			f159F164Assert026Catalog(t, leaf)
-
-			f159F164Exec(t, leaf, `CREATE VIEW f160_request_digest_dependency AS SELECT request_digest FROM scan_log`)
-			beforeDownRows := f159F164Scan026Snapshot(t, leaf)
-			beforeDownCatalog := f159F164ScanCatalogSnapshot(t, leaf)
-			down := f159F164Embedded(t, 26, MigrationDirectionDown)
-			err = applyMigration(leaf.ctx, leaf.conn, down)
-			if err == nil || !strings.Contains(strings.ToLower(err.Error()), "depend") {
-				t.Fatalf("026 dependent-view down error = %v", err)
-			}
-			f159F164AssertEqual(t, "rows after failed 026 down", f159F164Scan026Snapshot(t, leaf), beforeDownRows)
-			f159F164AssertEqual(t, "catalog after failed 026 down", f159F164ScanCatalogSnapshot(t, leaf), beforeDownCatalog)
-			f159F164AssertDirtyEventAndRefusal(t, leaf, down)
-			f159F164ClearDirty(t, leaf, 26)
-			f159F164Exec(t, leaf, `DROP VIEW f160_request_digest_dependency`)
-			f159F164Apply(t, leaf, 26, MigrationDirectionDown)
-			f159F164Assert026Absent(t, leaf)
-		})
+		f159F164ContractsMigration026(t, newLeaf)
 	})
 
 	t.Run("migration_027", func(t *testing.T) {
-		t.Run("normalization_catalog_and_complete_acceptance_matrix", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 26)
-			f159F164DropSeverityChecks(t, leaf)
-			baseline := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
-			f159F164SeedSeverityRows(t, leaf, baseline)
-
-			f159F164Apply(t, leaf, 27, MigrationDirectionUp)
-			f159F164AssertSeverityNormalization(t, leaf, baseline)
-			f159F164AssertSeverityConstraints(t, leaf)
-			f159F164AssertSeverityAcceptanceMatrix(t, leaf)
-		})
-
-		t.Run("down_partial_repeat_reapply_preserves_rows_and_timestamps", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 27)
-			f159F164SeedCanonicalSeverityRows(t, leaf)
-			beforeRows := f159F164SeveritySnapshot(t, leaf)
-			f159F164Exec(t, leaf, `ALTER TABLE malicious_findings DROP CONSTRAINT malicious_findings_severity_check`)
-
-			f159F164ApplyDownAndDelete(t, leaf, 27)
-			f159F164AssertSeverityChecksAbsent(t, leaf)
-			f159F164AssertEqual(t, "severity rows after partial 027 down", f159F164SeveritySnapshot(t, leaf), beforeRows)
-			f159F164ApplyDownAndDelete(t, leaf, 27)
-			f159F164AssertSeverityChecksAbsent(t, leaf)
-			f159F164AssertEqual(t, "severity rows after repeated 027 down", f159F164SeveritySnapshot(t, leaf), beforeRows)
-
-			f159F164Apply(t, leaf, 27, MigrationDirectionUp)
-			f159F164AssertSeverityConstraints(t, leaf)
-			f159F164AssertEqual(t, "severity rows after 027 reapply", f159F164SeveritySnapshot(t, leaf), beforeRows)
-			f159F164AssertSeverityAcceptanceMatrix(t, leaf)
-		})
-
-		t.Run("up_and_down_failures_are_atomic_dirty_and_recoverable", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 26)
-			f159F164DropSeverityChecks(t, leaf)
-			baseline := time.Date(2023, 6, 7, 8, 9, 10, 0, time.UTC)
-			f159F164SeedSeverityRows(t, leaf, baseline)
-			beforeUpRows := f159F164SeveritySnapshot(t, leaf)
-			beforeUpConstraints := f159F164AllSeverityTableConstraints(t, leaf)
-
-			up := f159F164WithFailure(f159F164Embedded(t, 27, MigrationDirectionUp))
-			f159F164ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, up), "P0001")
-			f159F164AssertEqual(t, "full rows/timestamps after failed 027 up", f159F164SeveritySnapshot(t, leaf), beforeUpRows)
-			f159F164AssertEqual(t, "full constraints after failed 027 up", f159F164AllSeverityTableConstraints(t, leaf), beforeUpConstraints)
-			f159F164AssertDirtyEventAndRefusal(t, leaf, up)
-			f159F164ClearDirty(t, leaf, 27)
-			f159F164Apply(t, leaf, 27, MigrationDirectionUp)
-			f159F164AssertSeverityConstraints(t, leaf)
-
-			beforeDownRows := f159F164SeveritySnapshot(t, leaf)
-			beforeDownConstraints := f159F164AllSeverityTableConstraints(t, leaf)
-			down := f159F164WithFailure(f159F164Embedded(t, 27, MigrationDirectionDown))
-			f159F164ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, down), "P0001")
-			f159F164AssertEqual(t, "full rows/timestamps after failed 027 down", f159F164SeveritySnapshot(t, leaf), beforeDownRows)
-			f159F164AssertEqual(t, "full constraints after failed 027 down", f159F164AllSeverityTableConstraints(t, leaf), beforeDownConstraints)
-			f159F164AssertDirtyEventAndRefusal(t, leaf, down)
-			f159F164ClearDirty(t, leaf, 27)
-			f159F164Apply(t, leaf, 27, MigrationDirectionDown)
-			f159F164AssertSeverityChecksAbsent(t, leaf)
-			f159F164AssertEqual(t, "rows after recovered 027 down", f159F164SeveritySnapshot(t, leaf), beforeDownRows)
-		})
+		f159F164ContractsMigration027(t, newLeaf)
 	})
 
 	t.Run("migration_028", func(t *testing.T) {
-		t.Run("absent_index_populated_catalog_replay_and_prune_plan", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 27)
-			f159F164Exec(t, leaf, `DROP INDEX idx_package_check_status_socket_updated_at`)
-			f159F164SeedPackageCheckRows(t, leaf)
-			before := f159F164PackageCheckSnapshot(t, leaf)
-
-			f159F164Apply(t, leaf, 28, MigrationDirectionUp)
-			first := f159F164Assert028Index(t, leaf)
-			f159F164AssertEqual(t, "package-check rows after 028 up", f159F164PackageCheckSnapshot(t, leaf), before)
-			f159F164Apply(t, leaf, 28, MigrationDirectionUp)
-			second := f159F164Assert028Index(t, leaf)
-			if second != first {
-				t.Fatalf("028 replay replaced or changed index: first=%q second=%q", first, second)
-			}
-			f159F164AssertPackageCheckPrunePlan(t, leaf)
-
-			store, err := postgresstore.New(leaf.ctx, leaf.dsn, nil, &postgresstore.PoolConfig{MaxConns: 2, MinConns: 1})
-			if err != nil {
-				t.Fatalf("postgres.New() for prune error = %v", err)
-			}
-			t.Cleanup(func() { _ = store.Close() })
-			removed, err := store.PrunePackageCheckStatus(leaf.ctx, time.Hour)
-			if err != nil {
-				t.Fatalf("PrunePackageCheckStatus() error = %v", err)
-			}
-			if removed != 1 {
-				t.Fatalf("PrunePackageCheckStatus() = %d, want 1", removed)
-			}
-			var oldSocket, oldOther, recentSocket int
-			if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FILTER(WHERE name='old-socket'),COUNT(*) FILTER(WHERE name='old-other'),COUNT(*) FILTER(WHERE name='recent-socket') FROM package_check_status`).Scan(&oldSocket, &oldOther, &recentSocket); err != nil {
-				t.Fatalf("read package-check prune result: %v", err)
-			}
-			if oldSocket != 0 || oldOther != 1 || recentSocket != 1 {
-				t.Fatalf("package-check survivors = old socket:%d old other:%d recent socket:%d, want 0/1/1", oldSocket, oldOther, recentSocket)
-			}
-		})
-
-		t.Run("no_op_down_repeat_reapply_preserves_index_and_rows", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 28)
-			f159F164SeedPackageCheckRows(t, leaf)
-			beforeRows := f159F164PackageCheckSnapshot(t, leaf)
-			beforeIndex := f159F164Assert028Index(t, leaf)
-
-			f159F164ApplyDownAndDelete(t, leaf, 28)
-			if got := f159F164Assert028Index(t, leaf); got != beforeIndex {
-				t.Fatalf("028 no-op down changed index: got %q, want %q", got, beforeIndex)
-			}
-			f159F164AssertEqual(t, "package-check rows after 028 down", f159F164PackageCheckSnapshot(t, leaf), beforeRows)
-			f159F164ApplyDownAndDelete(t, leaf, 28)
-			if got := f159F164Assert028Index(t, leaf); got != beforeIndex {
-				t.Fatalf("repeated 028 no-op down changed index: got %q, want %q", got, beforeIndex)
-			}
-			f159F164AssertEqual(t, "package-check rows after repeated 028 down", f159F164PackageCheckSnapshot(t, leaf), beforeRows)
-
-			f159F164Apply(t, leaf, 28, MigrationDirectionUp)
-			if got := f159F164Assert028Index(t, leaf); got != beforeIndex {
-				t.Fatalf("028 reapply changed existing index: got %q, want %q", got, beforeIndex)
-			}
-			f159F164AssertEqual(t, "package-check rows after 028 reapply", f159F164PackageCheckSnapshot(t, leaf), beforeRows)
-		})
+		f159F164ContractsMigration028(t, newLeaf)
 	})
 
 	t.Run("descending_028_through_026_and_reapply", func(t *testing.T) {
-		leaf := newLeaf(t)
-		f159F164ApplyThrough(t, leaf, 25)
-		f159F164SeedLegacyScans(t, leaf)
-		f159F164ApplyRange(t, leaf, 26, 28)
-		f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,repo_name,packages_count,findings_count,duration_ms,idempotency_key,request_digest) VALUES ('post-026','org/post',6,2,8,'post-key','post-digest')`)
-		f159F164Exec(t, leaf, `UPDATE scan_log_totals SET packages_scanned=987,findings=654,updated_at='2026-03-04T05:06:07Z' WHERE id=TRUE`)
-		beforeSurviving := f159F164ScanSurvivingSnapshot(t, leaf)
-		beforeTotals := f159F164TotalsSnapshot(t, leaf)
-
-		f159F164DescendAndDelete(t, leaf, 28, 26)
-		f159F164Assert026Absent(t, leaf)
-		f159F164AssertEqual(t, "surviving scan fields after 028-to-026 descent", f159F164ScanSurvivingSnapshot(t, leaf), beforeSurviving)
-		f159F164AssertEqual(t, "scan totals after 028-to-026 descent", f159F164TotalsSnapshot(t, leaf), beforeTotals)
-
-		f159F164ApplyRange(t, leaf, 26, 28)
-		f159F164Assert026Catalog(t, leaf)
-		f159F164AssertSeverityConstraints(t, leaf)
-		f159F164Assert028Index(t, leaf)
-		f159F164AssertEqual(t, "surviving scan fields after reapply", f159F164ScanSurvivingSnapshot(t, leaf), beforeSurviving)
-		f159F164AssertEqual(t, "scan totals after descending reapply", f159F164TotalsSnapshot(t, leaf), beforeTotals)
-		var nonnullKeys, nonemptyDigests int
-		if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FILTER(WHERE idempotency_key IS NOT NULL),COUNT(*) FILTER(WHERE request_digest<>'') FROM scan_log`).Scan(&nonnullKeys, &nonemptyDigests); err != nil {
-			t.Fatalf("inspect defaults after descending reapply: %v", err)
-		}
-		if nonnullKeys != 0 || nonemptyDigests != 0 {
-			t.Fatalf("reapplied existing rows = nonnull keys:%d nonempty digests:%d, want 0/0 after intentional 026 field loss", nonnullKeys, nonemptyDigests)
-		}
-		f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms) VALUES ('after-reapply',1,0,1)`)
-		var key sql.NullString
-		var digest string
-		if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT idempotency_key,request_digest FROM scan_log WHERE scan_id='after-reapply'`).Scan(&key, &digest); err != nil {
-			t.Fatalf("read defaults for new row after reapply: %v", err)
-		}
-		if key.Valid || digest != "" {
-			t.Fatalf("new row defaults after reapply = key:%v digest:%q, want NULL/empty", key, digest)
-		}
+		f159F164ContractsDescendingRoundTrip(t, newLeaf)
 	})
 }
 
@@ -704,7 +355,7 @@ func f159F164AssertSeverityNormalization(t *testing.T, leaf f159F164Leaf, baseli
 	for _, tt := range tests {
 		var severity string
 		var updated time.Time
-		query := fmt.Sprintf(`SELECT severity,updated_at FROM %s WHERE %s=$1`, tt.table, tt.keyColumn)
+		query := fmt.Sprintf(`SELECT severity,updated_at FROM %s WHERE %s=$1`, tt.table, tt.keyColumn) // #nosec G201 -- table and key column come from the fixed test cases above.
 		if err := leaf.conn.QueryRowContext(leaf.ctx, query, tt.key).Scan(&severity, &updated); err != nil {
 			t.Fatalf("read normalized %s %s: %v", tt.table, tt.key, err)
 		}
@@ -855,28 +506,28 @@ func f159F164JSONContainsIndex(t *testing.T, raw []byte, name string) bool {
 	if err := json.Unmarshal(raw, &value); err != nil {
 		t.Fatalf("decode JSON plan: %v", err)
 	}
-	var walk func(any) bool
-	walk = func(current any) bool {
-		switch current := current.(type) {
-		case map[string]any:
-			if got, ok := current["Index Name"].(string); ok && got == name {
+	return f159F164JSONContainsField(value, "Index Name", name)
+}
+
+func f159F164JSONContainsField(value any, field, target string) bool {
+	switch value := value.(type) {
+	case map[string]any:
+		if value[field] == target {
+			return true
+		}
+		for _, child := range value {
+			if f159F164JSONContainsField(child, field, target) {
 				return true
 			}
-			for _, child := range current {
-				if walk(child) {
-					return true
-				}
-			}
-		case []any:
-			for _, child := range current {
-				if walk(child) {
-					return true
-				}
+		}
+	case []any:
+		for _, child := range value {
+			if f159F164JSONContainsField(child, field, target) {
+				return true
 			}
 		}
-		return false
 	}
-	return walk(value)
+	return false
 }
 
 func f159F164AssertDirtyEventAndRefusal(t *testing.T, leaf f159F164Leaf, migration migrationFile) {
@@ -945,4 +596,406 @@ func f159F164AssertEqual(t *testing.T, label, got, want string) {
 
 func f159F164SQLLiteral(value string) string {
 	return `'` + strings.ReplaceAll(value, `'`, `''`) + `'`
+}
+
+func f159F164ContractsMigration026(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Run("populated_025_upgrade_catalog_defaults_and_constraints", func(t *testing.T) {
+		f159F164V26UpgradeCatalog(t, newLeaf)
+	})
+
+	t.Run("partial_object_replay_preserves_index_identity", func(t *testing.T) {
+		f159F164V26PartialReplay(t, newLeaf)
+	})
+
+	t.Run("concurrent_same_key_writes_one_row_and_one_totals_contribution", func(t *testing.T) {
+		f159F164V26ConcurrentIdempotency(t, newLeaf)
+	})
+
+	t.Run("down_partial_repeat_reapply_preserves_rows_and_totals", func(t *testing.T) {
+		f159F164V26DownRoundTrip(t, newLeaf)
+	})
+
+	t.Run("up_and_down_failures_are_atomic_dirty_and_recoverable", func(t *testing.T) {
+		f159F164V26AtomicFailures(t, newLeaf)
+	})
+}
+
+func f159F164ContractsMigration027(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Run("normalization_catalog_and_complete_acceptance_matrix", func(t *testing.T) {
+		leaf := newLeaf(t)
+		f159F164ApplyThrough(t, leaf, 26)
+		f159F164DropSeverityChecks(t, leaf)
+		baseline := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+		f159F164SeedSeverityRows(t, leaf, baseline)
+
+		f159F164Apply(t, leaf, 27, MigrationDirectionUp)
+		f159F164AssertSeverityNormalization(t, leaf, baseline)
+		f159F164AssertSeverityConstraints(t, leaf)
+		f159F164AssertSeverityAcceptanceMatrix(t, leaf)
+	})
+
+	t.Run("down_partial_repeat_reapply_preserves_rows_and_timestamps", func(t *testing.T) {
+		leaf := newLeaf(t)
+		f159F164ApplyThrough(t, leaf, 27)
+		f159F164SeedCanonicalSeverityRows(t, leaf)
+		beforeRows := f159F164SeveritySnapshot(t, leaf)
+		f159F164Exec(t, leaf, `ALTER TABLE malicious_findings DROP CONSTRAINT malicious_findings_severity_check`)
+
+		f159F164ApplyDownAndDelete(t, leaf, 27)
+		f159F164AssertSeverityChecksAbsent(t, leaf)
+		f159F164AssertEqual(t, "severity rows after partial 027 down", f159F164SeveritySnapshot(t, leaf), beforeRows)
+		f159F164ApplyDownAndDelete(t, leaf, 27)
+		f159F164AssertSeverityChecksAbsent(t, leaf)
+		f159F164AssertEqual(t, "severity rows after repeated 027 down", f159F164SeveritySnapshot(t, leaf), beforeRows)
+
+		f159F164Apply(t, leaf, 27, MigrationDirectionUp)
+		f159F164AssertSeverityConstraints(t, leaf)
+		f159F164AssertEqual(t, "severity rows after 027 reapply", f159F164SeveritySnapshot(t, leaf), beforeRows)
+		f159F164AssertSeverityAcceptanceMatrix(t, leaf)
+	})
+
+	t.Run("up_and_down_failures_are_atomic_dirty_and_recoverable", func(t *testing.T) {
+		leaf := newLeaf(t)
+		f159F164ApplyThrough(t, leaf, 26)
+		f159F164DropSeverityChecks(t, leaf)
+		baseline := time.Date(2023, 6, 7, 8, 9, 10, 0, time.UTC)
+		f159F164SeedSeverityRows(t, leaf, baseline)
+		beforeUpRows := f159F164SeveritySnapshot(t, leaf)
+		beforeUpConstraints := f159F164AllSeverityTableConstraints(t, leaf)
+
+		up := f159F164WithFailure(f159F164Embedded(t, 27, MigrationDirectionUp))
+		f159F164ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, up), "P0001")
+		f159F164AssertEqual(t, "full rows/timestamps after failed 027 up", f159F164SeveritySnapshot(t, leaf), beforeUpRows)
+		f159F164AssertEqual(t, "full constraints after failed 027 up", f159F164AllSeverityTableConstraints(t, leaf), beforeUpConstraints)
+		f159F164AssertDirtyEventAndRefusal(t, leaf, up)
+		f159F164ClearDirty(t, leaf, 27)
+		f159F164Apply(t, leaf, 27, MigrationDirectionUp)
+		f159F164AssertSeverityConstraints(t, leaf)
+
+		beforeDownRows := f159F164SeveritySnapshot(t, leaf)
+		beforeDownConstraints := f159F164AllSeverityTableConstraints(t, leaf)
+		down := f159F164WithFailure(f159F164Embedded(t, 27, MigrationDirectionDown))
+		f159F164ExpectSQLState(t, applyMigration(leaf.ctx, leaf.conn, down), "P0001")
+		f159F164AssertEqual(t, "full rows/timestamps after failed 027 down", f159F164SeveritySnapshot(t, leaf), beforeDownRows)
+		f159F164AssertEqual(t, "full constraints after failed 027 down", f159F164AllSeverityTableConstraints(t, leaf), beforeDownConstraints)
+		f159F164AssertDirtyEventAndRefusal(t, leaf, down)
+		f159F164ClearDirty(t, leaf, 27)
+		f159F164Apply(t, leaf, 27, MigrationDirectionDown)
+		f159F164AssertSeverityChecksAbsent(t, leaf)
+		f159F164AssertEqual(t, "rows after recovered 027 down", f159F164SeveritySnapshot(t, leaf), beforeDownRows)
+	})
+}
+
+func f159F164ContractsMigration028(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Run("absent_index_populated_catalog_replay_and_prune_plan", func(t *testing.T) {
+		f159F164V28IndexReplayPlan(t, newLeaf)
+	})
+
+	t.Run("no_op_down_repeat_reapply_preserves_index_and_rows", func(t *testing.T) {
+		f159F164V28DownRoundTrip(t, newLeaf)
+	})
+}
+
+func f159F164ContractsDescendingRoundTrip(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 25)
+	f159F164SeedLegacyScans(t, leaf)
+	f159F164ApplyRange(t, leaf, 26, 28)
+	f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,repo_name,packages_count,findings_count,duration_ms,idempotency_key,request_digest) VALUES ('post-026','org/post',6,2,8,'post-key','post-digest')`)
+	f159F164Exec(t, leaf, `UPDATE scan_log_totals SET packages_scanned=987,findings=654,updated_at='2026-03-04T05:06:07Z' WHERE id=TRUE`)
+	beforeSurviving := f159F164ScanSurvivingSnapshot(t, leaf)
+	beforeTotals := f159F164TotalsSnapshot(t, leaf)
+
+	f159F164DescendAndDelete(t, leaf, 28, 26)
+	f159F164Assert026Absent(t, leaf)
+	f159F164AssertEqual(t, "surviving scan fields after 028-to-026 descent", f159F164ScanSurvivingSnapshot(t, leaf), beforeSurviving)
+	f159F164AssertEqual(t, "scan totals after 028-to-026 descent", f159F164TotalsSnapshot(t, leaf), beforeTotals)
+
+	f159F164ApplyRange(t, leaf, 26, 28)
+	f159F164Assert026Catalog(t, leaf)
+	f159F164AssertSeverityConstraints(t, leaf)
+	f159F164Assert028Index(t, leaf)
+	f159F164AssertEqual(t, "surviving scan fields after reapply", f159F164ScanSurvivingSnapshot(t, leaf), beforeSurviving)
+	f159F164AssertEqual(t, "scan totals after descending reapply", f159F164TotalsSnapshot(t, leaf), beforeTotals)
+	var nonnullKeys, nonemptyDigests int
+	if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FILTER(WHERE idempotency_key IS NOT NULL),COUNT(*) FILTER(WHERE request_digest<>'') FROM scan_log`).Scan(&nonnullKeys, &nonemptyDigests); err != nil {
+		t.Fatalf("inspect defaults after descending reapply: %v", err)
+	}
+	if nonnullKeys != 0 || nonemptyDigests != 0 {
+		t.Fatalf("reapplied existing rows = nonnull keys:%d nonempty digests:%d, want 0/0 after intentional 026 field loss", nonnullKeys, nonemptyDigests)
+	}
+	f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms) VALUES ('after-reapply',1,0,1)`)
+	var key sql.NullString
+	var digest string
+	if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT idempotency_key,request_digest FROM scan_log WHERE scan_id='after-reapply'`).Scan(&key, &digest); err != nil {
+		t.Fatalf("read defaults for new row after reapply: %v", err)
+	}
+	if key.Valid || digest != "" {
+		t.Fatalf("new row defaults after reapply = key:%v digest:%q, want NULL/empty", key, digest)
+	}
+}
+
+func f159F164V26UpgradeCatalog(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 25)
+	f159F164SeedLegacyScans(t, leaf)
+	before := f159F164ScanSurvivingSnapshot(t, leaf)
+
+	f159F164Apply(t, leaf, 26, MigrationDirectionUp)
+	f159F164Assert026Catalog(t, leaf)
+	f159F164AssertEqual(t, "legacy scan fields after 026 up", f159F164ScanSurvivingSnapshot(t, leaf), before)
+	var nullKeys, emptyDigests int
+	if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FILTER (WHERE idempotency_key IS NULL),COUNT(*) FILTER (WHERE request_digest='') FROM scan_log`).Scan(&nullKeys, &emptyDigests); err != nil {
+		t.Fatalf("inspect 026 backfill defaults: %v", err)
+	}
+	if nullKeys != 2 || emptyDigests != 2 {
+		t.Fatalf("026 backfill = null keys:%d empty digests:%d, want 2/2", nullKeys, emptyDigests)
+	}
+
+	_, err := leaf.conn.ExecContext(leaf.ctx, `INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms,idempotency_key,request_digest) VALUES ('null-digest',1,1,1,'null-digest-key',NULL)`)
+	f159F164ExpectSQLState(t, err, "23502")
+	f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms,idempotency_key,request_digest) VALUES ('unique-a',1,1,1,'same-key','digest-a')`)
+	_, err = leaf.conn.ExecContext(leaf.ctx, `INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms,idempotency_key,request_digest) VALUES ('unique-b',1,1,1,'same-key','digest-b')`)
+	f159F164ExpectSQLState(t, err, "23505")
+}
+
+func f159F164V26PartialReplay(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 25)
+	f159F164Exec(t, leaf, `ALTER TABLE scan_log ADD COLUMN idempotency_key TEXT,ADD COLUMN request_digest TEXT NOT NULL DEFAULT ''; CREATE UNIQUE INDEX idx_scan_log_idempotency_key ON scan_log(idempotency_key) WHERE idempotency_key IS NOT NULL`)
+	f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms,idempotency_key,request_digest) VALUES ('partial',2,1,5,'partial-key','partial-digest')`)
+	beforeIndex := f159F164IndexIdentity(t, leaf, "idx_scan_log_idempotency_key")
+	beforeRows := f159F164Scan026Snapshot(t, leaf)
+
+	f159F164Apply(t, leaf, 26, MigrationDirectionUp)
+	f159F164Assert026Catalog(t, leaf)
+	if got := f159F164IndexIdentity(t, leaf, "idx_scan_log_idempotency_key"); got != beforeIndex {
+		t.Fatalf("026 replay replaced index: got %q, want %q", got, beforeIndex)
+	}
+	f159F164AssertEqual(t, "scan rows after 026 partial replay", f159F164Scan026Snapshot(t, leaf), beforeRows)
+}
+
+func f159F164V26ConcurrentIdempotency(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 43)
+	candidates := []f159F164ScanCandidate{
+		{scanID: "f160-concurrent-a", requestDigest: "request-a", resultDigest: "result-a", packages: 7, findings: 2, idempotencyKey: "f160-shared-key"},
+		{scanID: "f160-concurrent-b", requestDigest: "request-b", resultDigest: "result-b", packages: 11, findings: 5, idempotencyKey: "f160-shared-key"},
+	}
+	f159F164ConcurrentScanWrites(t, leaf, candidates)
+	f159F164AssertConcurrentScanWinner(t, leaf, candidates)
+}
+
+func f159F164ConcurrentScanWrites(t *testing.T, leaf f159F164Leaf, candidates []f159F164ScanCandidate) {
+	t.Helper()
+	store, err := postgresstore.New(leaf.ctx, leaf.dsn, nil, &postgresstore.PoolConfig{MaxConns: 4, MinConns: 2})
+	if err != nil {
+		t.Fatalf("postgres.New() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	writeCtx, cancel := context.WithTimeout(leaf.ctx, 10*time.Second)
+	defer cancel()
+	ready := make(chan struct{}, len(candidates))
+	start := make(chan struct{})
+	results := make(chan error, len(candidates))
+	for _, candidate := range candidates {
+		candidate := candidate
+		go func() {
+			ready <- struct{}{}
+			select {
+			case <-start:
+			case <-writeCtx.Done():
+				results <- writeCtx.Err()
+				return
+			}
+			results <- store.InsertScanLog(writeCtx, &packmondb.ScanLogEntry{
+				ScanID: candidate.scanID, ScannedAt: time.Now().UTC(), PackagesCount: candidate.packages,
+				FindingsCount: candidate.findings, DurationMs: 1, IdempotencyKey: candidate.idempotencyKey,
+				RequestDigest: candidate.requestDigest, ResultDigest: candidate.resultDigest,
+				BlockThreshold: "CRITICAL", FeedStatus: "healthy",
+			})
+		}()
+	}
+	for range candidates {
+		select {
+		case <-ready:
+		case <-writeCtx.Done():
+			t.Fatalf("workers did not reach ready barrier: %v", writeCtx.Err())
+		}
+	}
+	close(start)
+	for range candidates {
+		select {
+		case err := <-results:
+			if err != nil {
+				t.Fatalf("concurrent InsertScanLog() error = %v", err)
+			}
+		case <-writeCtx.Done():
+			t.Fatalf("concurrent InsertScanLog() join timed out: %v", writeCtx.Err())
+		}
+	}
+}
+
+func f159F164AssertConcurrentScanWinner(t *testing.T, leaf f159F164Leaf, candidates []f159F164ScanCandidate) {
+	t.Helper()
+	var scanID, requestDigest, resultDigest string
+	var packages, findings, rows int
+	if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT MIN(scan_id),MIN(request_digest),MIN(result_digest),MIN(packages_count),MIN(findings_count),COUNT(*) FROM scan_log WHERE idempotency_key='f160-shared-key'`).Scan(&scanID, &requestDigest, &resultDigest, &packages, &findings, &rows); err != nil {
+		t.Fatalf("read concurrent winner: %v", err)
+	}
+	if rows != 1 {
+		t.Fatalf("durable same-key rows = %d, want 1", rows)
+	}
+	var winner *f159F164ScanCandidate
+	for i := range candidates {
+		if candidates[i].scanID == scanID {
+			winner = &candidates[i]
+		}
+	}
+	if winner == nil {
+		t.Fatalf("durable scan_id %q is not a submitted candidate", scanID)
+	}
+	if requestDigest != winner.requestDigest || resultDigest != winner.resultDigest || packages != winner.packages || findings != winner.findings {
+		t.Fatalf("durable winner = scan:%q request:%q result:%q packages:%d findings:%d, want %+v", scanID, requestDigest, resultDigest, packages, findings, *winner)
+	}
+	var totalPackages, totalFindings int64
+	if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT packages_scanned,findings FROM scan_log_totals`).Scan(&totalPackages, &totalFindings); err != nil {
+		t.Fatalf("read scan totals: %v", err)
+	}
+	if totalPackages != int64(winner.packages) || totalFindings != int64(winner.findings) {
+		t.Fatalf("scan totals = packages:%d findings:%d, want winner-derived %d/%d", totalPackages, totalFindings, winner.packages, winner.findings)
+	}
+}
+
+func f159F164V26DownRoundTrip(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 26)
+	f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,repo_name,packages_count,findings_count,duration_ms,idempotency_key,request_digest) VALUES ('roundtrip','org/repo',4,3,9,'roundtrip-key','roundtrip-digest'); UPDATE scan_log_totals SET packages_scanned=44,findings=33 WHERE id=TRUE`)
+	beforeRows := f159F164ScanSurvivingSnapshot(t, leaf)
+	beforeTotals := f159F164TotalsSnapshot(t, leaf)
+	f159F164Exec(t, leaf, `ALTER TABLE scan_log DROP COLUMN request_digest`)
+
+	f159F164ApplyDownAndDelete(t, leaf, 26)
+	f159F164Assert026Absent(t, leaf)
+	f159F164AssertEqual(t, "scan rows after partial 026 down", f159F164ScanSurvivingSnapshot(t, leaf), beforeRows)
+	f159F164AssertEqual(t, "totals after partial 026 down", f159F164TotalsSnapshot(t, leaf), beforeTotals)
+	f159F164ApplyDownAndDelete(t, leaf, 26)
+	f159F164Assert026Absent(t, leaf)
+
+	f159F164Apply(t, leaf, 26, MigrationDirectionUp)
+	f159F164Assert026Catalog(t, leaf)
+	var key sql.NullString
+	var digest string
+	if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT idempotency_key,request_digest FROM scan_log WHERE scan_id='roundtrip'`).Scan(&key, &digest); err != nil {
+		t.Fatalf("read reapplied legacy defaults: %v", err)
+	}
+	if key.Valid || digest != "" {
+		t.Fatalf("reapplied legacy defaults = key:%v digest:%q, want NULL/empty", key, digest)
+	}
+	f159F164Exec(t, leaf, `INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms) VALUES ('roundtrip-new',1,0,1)`)
+	if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT idempotency_key,request_digest FROM scan_log WHERE scan_id='roundtrip-new'`).Scan(&key, &digest); err != nil {
+		t.Fatalf("read omitted 026 defaults: %v", err)
+	}
+	if key.Valid || digest != "" {
+		t.Fatalf("omitted 026 defaults = key:%v digest:%q, want NULL/empty", key, digest)
+	}
+	f159F164AssertEqual(t, "totals after 026 reapply", f159F164TotalsSnapshot(t, leaf), beforeTotals)
+}
+
+func f159F164V26AtomicFailures(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 25)
+	f159F164Exec(t, leaf, `ALTER TABLE scan_log ADD COLUMN idempotency_key TEXT; INSERT INTO scan_log(scan_id,packages_count,findings_count,duration_ms,idempotency_key) VALUES ('dup-a',2,1,1,'duplicate'),('dup-b',3,1,1,'duplicate')`)
+	beforeUpRows := f159F164ScanSurvivingSnapshot(t, leaf)
+	beforeUpCatalog := f159F164ScanCatalogSnapshot(t, leaf)
+	up := f159F164Embedded(t, 26, MigrationDirectionUp)
+	err := applyMigration(leaf.ctx, leaf.conn, up)
+	f159F164ExpectSQLState(t, err, "23505")
+	f159F164AssertEqual(t, "rows after failed 026 up", f159F164ScanSurvivingSnapshot(t, leaf), beforeUpRows)
+	f159F164AssertEqual(t, "catalog after failed 026 up", f159F164ScanCatalogSnapshot(t, leaf), beforeUpCatalog)
+	f159F164AssertDirtyEventAndRefusal(t, leaf, up)
+	f159F164ClearDirty(t, leaf, 26)
+	f159F164Exec(t, leaf, `UPDATE scan_log SET idempotency_key='duplicate-b' WHERE scan_id='dup-b'`)
+	f159F164Apply(t, leaf, 26, MigrationDirectionUp)
+	f159F164Assert026Catalog(t, leaf)
+
+	f159F164Exec(t, leaf, `CREATE VIEW f160_request_digest_dependency AS SELECT request_digest FROM scan_log`)
+	beforeDownRows := f159F164Scan026Snapshot(t, leaf)
+	beforeDownCatalog := f159F164ScanCatalogSnapshot(t, leaf)
+	down := f159F164Embedded(t, 26, MigrationDirectionDown)
+	err = applyMigration(leaf.ctx, leaf.conn, down)
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "depend") {
+		t.Fatalf("026 dependent-view down error = %v", err)
+	}
+	f159F164AssertEqual(t, "rows after failed 026 down", f159F164Scan026Snapshot(t, leaf), beforeDownRows)
+	f159F164AssertEqual(t, "catalog after failed 026 down", f159F164ScanCatalogSnapshot(t, leaf), beforeDownCatalog)
+	f159F164AssertDirtyEventAndRefusal(t, leaf, down)
+	f159F164ClearDirty(t, leaf, 26)
+	f159F164Exec(t, leaf, `DROP VIEW f160_request_digest_dependency`)
+	f159F164Apply(t, leaf, 26, MigrationDirectionDown)
+	f159F164Assert026Absent(t, leaf)
+}
+
+func f159F164V28IndexReplayPlan(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 27)
+	f159F164Exec(t, leaf, `DROP INDEX idx_package_check_status_socket_updated_at`)
+	f159F164SeedPackageCheckRows(t, leaf)
+	before := f159F164PackageCheckSnapshot(t, leaf)
+
+	f159F164Apply(t, leaf, 28, MigrationDirectionUp)
+	first := f159F164Assert028Index(t, leaf)
+	f159F164AssertEqual(t, "package-check rows after 028 up", f159F164PackageCheckSnapshot(t, leaf), before)
+	f159F164Apply(t, leaf, 28, MigrationDirectionUp)
+	second := f159F164Assert028Index(t, leaf)
+	if second != first {
+		t.Fatalf("028 replay replaced or changed index: first=%q second=%q", first, second)
+	}
+	f159F164AssertPackageCheckPrunePlan(t, leaf)
+
+	store, err := postgresstore.New(leaf.ctx, leaf.dsn, nil, &postgresstore.PoolConfig{MaxConns: 2, MinConns: 1})
+	if err != nil {
+		t.Fatalf("postgres.New() for prune error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	removed, err := store.PrunePackageCheckStatus(leaf.ctx, time.Hour)
+	if err != nil {
+		t.Fatalf("PrunePackageCheckStatus() error = %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("PrunePackageCheckStatus() = %d, want 1", removed)
+	}
+	var oldSocket, oldOther, recentSocket int
+	if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FILTER(WHERE name='old-socket'),COUNT(*) FILTER(WHERE name='old-other'),COUNT(*) FILTER(WHERE name='recent-socket') FROM package_check_status`).Scan(&oldSocket, &oldOther, &recentSocket); err != nil {
+		t.Fatalf("read package-check prune result: %v", err)
+	}
+	if oldSocket != 0 || oldOther != 1 || recentSocket != 1 {
+		t.Fatalf("package-check survivors = old socket:%d old other:%d recent socket:%d, want 0/1/1", oldSocket, oldOther, recentSocket)
+	}
+}
+
+func f159F164V28DownRoundTrip(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 28)
+	f159F164SeedPackageCheckRows(t, leaf)
+	beforeRows := f159F164PackageCheckSnapshot(t, leaf)
+	beforeIndex := f159F164Assert028Index(t, leaf)
+
+	f159F164ApplyDownAndDelete(t, leaf, 28)
+	if got := f159F164Assert028Index(t, leaf); got != beforeIndex {
+		t.Fatalf("028 no-op down changed index: got %q, want %q", got, beforeIndex)
+	}
+	f159F164AssertEqual(t, "package-check rows after 028 down", f159F164PackageCheckSnapshot(t, leaf), beforeRows)
+	f159F164ApplyDownAndDelete(t, leaf, 28)
+	if got := f159F164Assert028Index(t, leaf); got != beforeIndex {
+		t.Fatalf("repeated 028 no-op down changed index: got %q, want %q", got, beforeIndex)
+	}
+	f159F164AssertEqual(t, "package-check rows after repeated 028 down", f159F164PackageCheckSnapshot(t, leaf), beforeRows)
+
+	f159F164Apply(t, leaf, 28, MigrationDirectionUp)
+	if got := f159F164Assert028Index(t, leaf); got != beforeIndex {
+		t.Fatalf("028 reapply changed existing index: got %q, want %q", got, beforeIndex)
+	}
+	f159F164AssertEqual(t, "package-check rows after 028 reapply", f159F164PackageCheckSnapshot(t, leaf), beforeRows)
 }

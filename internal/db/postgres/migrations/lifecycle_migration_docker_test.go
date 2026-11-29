@@ -64,154 +64,27 @@ func TestLifecycleMigration007ContractsAgainstPostgres(t *testing.T) {
 	var events []f119F122MigrationEventExpectation
 
 	t.Run("failed_up_rolls_back_and_records_dirty_event", func(t *testing.T) {
-		injected := f119F122InjectFinalFailure(up)
-		err := applyMigration(ctx, db, injected)
-		expectSQLState(t, "42P01", err)
-		events = append(events, f119F122EventExpectation(injected, false, true))
-		f119F122AssertFailedMigrationState(t, ctx, db, injected)
-		f119F122AssertLifecycleObjects(t, ctx, db, false)
-		f119F122AssertUnrelatedSentinels(t, ctx, db)
+		f119F122LifecycleFailedUp(t, ctx, db, up, down, &events)
 	})
 
 	t.Run("upgrade_catalog_defaults_and_flattened_identities", func(t *testing.T) {
-		if err := applyMigration(ctx, db, up); err != nil {
-			t.Fatalf("apply migration %s: %v", up.name, err)
-		}
-		events = append(events, f119F122EventExpectation(up, true, false))
-		assertCleanMigration(t, ctx, db, up)
-		f119F122AssertLifecycleObjects(t, ctx, db, true)
-		f119F122AssertLifecycleCatalog(t, ctx, db)
-		f119F122SeedLifecycleDefaults(t, ctx, db)
-		f119F122AssertLifecycleDefaults(t, ctx, db)
-		want := []string{
-			"map:npm|shared-package|alpha",
-			"map:npm|shared-package|beta",
-			"product:alpha",
-			"product:beta",
-			"release:alpha|1",
-			"release:beta|1",
-		}
-		if got := f119F122ReadLifecycleIdentities(t, ctx, db); !slices.Equal(got, want) {
-			t.Fatalf("flattened lifecycle identities = %v, want %v", got, want)
-		}
-		f119F122AssertUnrelatedSentinels(t, ctx, db)
+		f119F122LifecycleUpgradeCatalog(t, ctx, db, up, down, &events)
 	})
 
 	t.Run("uniqueness_foreign_keys_and_independent_cascades", func(t *testing.T) {
-		for _, statement := range []string{
-			`INSERT INTO lifecycle_products(product_slug, name) VALUES('alpha', 'duplicate')`,
-			`INSERT INTO lifecycle_releases(product_slug, cycle) VALUES('alpha', '1')`,
-			`INSERT INTO lifecycle_package_map(ecosystem, name, product_slug) VALUES('npm', 'shared-package', 'alpha')`,
-		} {
-			expectSQLState(t, "23505", execSQL(ctx, db, statement))
-		}
-		for _, statement := range []string{
-			`INSERT INTO lifecycle_releases(product_slug, cycle) VALUES('missing-product', '1')`,
-			`INSERT INTO lifecycle_package_map(ecosystem, name, product_slug) VALUES('npm', 'orphan', 'missing-product')`,
-		} {
-			expectSQLState(t, "23503", execSQL(ctx, db, statement))
-		}
-		for _, statement := range []string{
-			`INSERT INTO lifecycle_products(product_slug, name) VALUES(NULL, 'null slug')`,
-			`INSERT INTO lifecycle_releases(product_slug, cycle) VALUES('beta', NULL)`,
-			`INSERT INTO lifecycle_package_map(ecosystem, name, product_slug) VALUES(NULL, 'null ecosystem', 'beta')`,
-		} {
-			expectSQLState(t, "23502", execSQL(ctx, db, statement))
-		}
-
-		execOK(t, ctx, db, `INSERT INTO lifecycle_products(product_slug, name) VALUES('release-parent', 'Release parent'), ('map-parent', 'Map parent')`)
-		execOK(t, ctx, db, `INSERT INTO lifecycle_releases(product_slug, cycle) VALUES('release-parent', 'only-release')`)
-		execOK(t, ctx, db, `INSERT INTO lifecycle_package_map(ecosystem, name, product_slug) VALUES('pypi', 'only-map', 'map-parent')`)
-		execOK(t, ctx, db, `DELETE FROM lifecycle_products WHERE product_slug IN ('alpha', 'release-parent', 'map-parent')`)
-		f119F122AssertLifecycleCount(t, ctx, db, "lifecycle_releases", "product_slug IN ('alpha', 'release-parent')", 0)
-		f119F122AssertLifecycleCount(t, ctx, db, "lifecycle_package_map", "product_slug IN ('alpha', 'map-parent')", 0)
-		want := []string{
-			"map:npm|shared-package|beta",
-			"product:beta",
-			"release:beta|1",
-		}
-		if got := f119F122ReadLifecycleIdentities(t, ctx, db); !slices.Equal(got, want) {
-			t.Fatalf("sibling lifecycle identities after independent cascades = %v, want %v", got, want)
-		}
-		f119F122AssertUnrelatedSentinels(t, ctx, db)
+		f119F122LifecycleUniquenessAndCascades(t, ctx, db, up, down, &events)
 	})
 
 	t.Run("failed_down_rolls_back_and_records_dirty_event", func(t *testing.T) {
-		want := f119F122ReadLifecycleIdentities(t, ctx, db)
-		injected := f119F122InjectFinalFailure(down)
-		err := applyMigration(ctx, db, injected)
-		expectSQLState(t, "42P01", err)
-		events = append(events, f119F122EventExpectation(injected, false, true))
-		f119F122AssertFailedMigrationState(t, ctx, db, injected)
-		f119F122AssertLifecycleCatalog(t, ctx, db)
-		if got := f119F122ReadLifecycleIdentities(t, ctx, db); !slices.Equal(got, want) {
-			t.Fatalf("lifecycle identities after failed 007 down = %v, want %v", got, want)
-		}
-		f119F122AssertUnrelatedSentinels(t, ctx, db)
+		f119F122LifecycleFailedDown(t, ctx, db, up, down, &events)
 	})
 
 	t.Run("populated_downgrade_removes_only_lifecycle_objects", func(t *testing.T) {
-		if err := applyMigration(ctx, db, down); err != nil {
-			t.Fatalf("apply migration %s: %v", down.name, err)
-		}
-		events = append(events, f119F122EventExpectation(down, true, false))
-		assertCleanMigrationAndDelete(t, ctx, db, down)
-		assertCurrentMigration(t, ctx, db, 6)
-		f119F122AssertLifecycleObjects(t, ctx, db, false)
-		f119F122AssertUnrelatedSentinels(t, ctx, db)
+		f119F122LifecyclePopulatedDowngrade(t, ctx, db, up, down, &events)
 	})
 
 	t.Run("repeated_down_and_reapply_restore_empty_schema", func(t *testing.T) {
-		if err := applyMigration(ctx, db, down); err != nil {
-			t.Fatalf("repeat 007 down: %v", err)
-		}
-		events = append(events, f119F122EventExpectation(down, true, false))
-		assertCleanMigrationAndDelete(t, ctx, db, down)
-		assertCurrentMigration(t, ctx, db, 6)
-		f119F122AssertUnrelatedSentinels(t, ctx, db)
-
-		if err := applyMigration(ctx, db, up); err != nil {
-			t.Fatalf("reapply migration %s: %v", up.name, err)
-		}
-		events = append(events, f119F122EventExpectation(up, true, false))
-		assertCleanMigration(t, ctx, db, up)
-		assertCurrentMigration(t, ctx, db, 7)
-		f119F122AssertLifecycleCatalog(t, ctx, db)
-		if got := f119F122ReadLifecycleIdentities(t, ctx, db); len(got) != 0 {
-			t.Fatalf("lifecycle identities after reapply = %v, want empty", got)
-		}
-
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatalf("begin reapply usability transaction: %v", err)
-		}
-		for _, statement := range []string{
-			`INSERT INTO lifecycle_products(product_slug, name) VALUES('transactional', 'Transactional')`,
-			`INSERT INTO lifecycle_releases(product_slug, cycle) VALUES('transactional', '1')`,
-			`INSERT INTO lifecycle_package_map(ecosystem, name, product_slug) VALUES('npm', 'transactional', 'transactional')`,
-		} {
-			if _, err := tx.ExecContext(ctx, statement); err != nil {
-				_ = tx.Rollback()
-				t.Fatalf("execute reapply usability statement %q: %v", statement, err)
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatalf("commit reapply usability transaction: %v", err)
-		}
-		want := []string{
-			"map:npm|transactional|transactional",
-			"product:transactional",
-			"release:transactional|1",
-		}
-		if got := f119F122ReadLifecycleIdentities(t, ctx, db); !slices.Equal(got, want) {
-			t.Fatalf("transactional lifecycle identities = %v, want %v", got, want)
-		}
-		execOK(t, ctx, db, `DELETE FROM lifecycle_products WHERE product_slug = 'transactional'`)
-		if got := f119F122ReadLifecycleIdentities(t, ctx, db); len(got) != 0 {
-			t.Fatalf("lifecycle identities after transactional cleanup = %v, want empty", got)
-		}
-		f119F122AssertUnrelatedSentinels(t, ctx, db)
-		f119F122AssertMigrationEvents(t, ctx, db, 7, events, 6)
+		f119F122LifecycleRepeatedDownAndReapply(t, ctx, db, up, down, &events)
 	})
 }
 
@@ -499,4 +372,155 @@ func f119F122AssertUnrelatedSentinels(t *testing.T, ctx context.Context, db *sql
 	if id != 1 || blockThreshold != "MEDIUM" || rateLimitPerMinute != 137 || rateLimitBurst != 29 || !updatedAt.Equal(wantUpdated) {
 		t.Fatalf("system settings sentinel = id:%d threshold:%q per-minute:%d burst:%d updated:%s", id, blockThreshold, rateLimitPerMinute, rateLimitBurst, updatedAt)
 	}
+}
+
+func f119F122LifecycleFailedUp(t *testing.T, ctx context.Context, db *sql.DB, up, down migrationFile, events *[]f119F122MigrationEventExpectation) {
+	injected := f119F122InjectFinalFailure(up)
+	err := applyMigration(ctx, db, injected)
+	expectSQLState(t, "42P01", err)
+	*events = append(*events, f119F122EventExpectation(injected, false, true))
+	f119F122AssertFailedMigrationState(t, ctx, db, injected)
+	f119F122AssertLifecycleObjects(t, ctx, db, false)
+	f119F122AssertUnrelatedSentinels(t, ctx, db)
+}
+
+func f119F122LifecycleUpgradeCatalog(t *testing.T, ctx context.Context, db *sql.DB, up, down migrationFile, events *[]f119F122MigrationEventExpectation) {
+	if err := applyMigration(ctx, db, up); err != nil {
+		t.Fatalf("apply migration %s: %v", up.name, err)
+	}
+	*events = append(*events, f119F122EventExpectation(up, true, false))
+	assertCleanMigration(t, ctx, db, up)
+	f119F122AssertLifecycleObjects(t, ctx, db, true)
+	f119F122AssertLifecycleCatalog(t, ctx, db)
+	f119F122SeedLifecycleDefaults(t, ctx, db)
+	f119F122AssertLifecycleDefaults(t, ctx, db)
+	want := []string{
+		"map:npm|shared-package|alpha",
+		"map:npm|shared-package|beta",
+		"product:alpha",
+		"product:beta",
+		"release:alpha|1",
+		"release:beta|1",
+	}
+	if got := f119F122ReadLifecycleIdentities(t, ctx, db); !slices.Equal(got, want) {
+		t.Fatalf("flattened lifecycle identities = %v, want %v", got, want)
+	}
+	f119F122AssertUnrelatedSentinels(t, ctx, db)
+}
+
+func f119F122LifecycleUniquenessAndCascades(t *testing.T, ctx context.Context, db *sql.DB, up, down migrationFile, events *[]f119F122MigrationEventExpectation) {
+	for _, statement := range []string{
+		`INSERT INTO lifecycle_products(product_slug, name) VALUES('alpha', 'duplicate')`,
+		`INSERT INTO lifecycle_releases(product_slug, cycle) VALUES('alpha', '1')`,
+		`INSERT INTO lifecycle_package_map(ecosystem, name, product_slug) VALUES('npm', 'shared-package', 'alpha')`,
+	} {
+		expectSQLState(t, "23505", execSQL(ctx, db, statement))
+	}
+	for _, statement := range []string{
+		`INSERT INTO lifecycle_releases(product_slug, cycle) VALUES('missing-product', '1')`,
+		`INSERT INTO lifecycle_package_map(ecosystem, name, product_slug) VALUES('npm', 'orphan', 'missing-product')`,
+	} {
+		expectSQLState(t, "23503", execSQL(ctx, db, statement))
+	}
+	for _, statement := range []string{
+		`INSERT INTO lifecycle_products(product_slug, name) VALUES(NULL, 'null slug')`,
+		`INSERT INTO lifecycle_releases(product_slug, cycle) VALUES('beta', NULL)`,
+		`INSERT INTO lifecycle_package_map(ecosystem, name, product_slug) VALUES(NULL, 'null ecosystem', 'beta')`,
+	} {
+		expectSQLState(t, "23502", execSQL(ctx, db, statement))
+	}
+
+	execOK(t, ctx, db, `INSERT INTO lifecycle_products(product_slug, name) VALUES('release-parent', 'Release parent'), ('map-parent', 'Map parent')`)
+	execOK(t, ctx, db, `INSERT INTO lifecycle_releases(product_slug, cycle) VALUES('release-parent', 'only-release')`)
+	execOK(t, ctx, db, `INSERT INTO lifecycle_package_map(ecosystem, name, product_slug) VALUES('pypi', 'only-map', 'map-parent')`)
+	execOK(t, ctx, db, `DELETE FROM lifecycle_products WHERE product_slug IN ('alpha', 'release-parent', 'map-parent')`)
+	f119F122AssertLifecycleCount(t, ctx, db, "lifecycle_releases", "product_slug IN ('alpha', 'release-parent')", 0)
+	f119F122AssertLifecycleCount(t, ctx, db, "lifecycle_package_map", "product_slug IN ('alpha', 'map-parent')", 0)
+	want := []string{
+		"map:npm|shared-package|beta",
+		"product:beta",
+		"release:beta|1",
+	}
+	if got := f119F122ReadLifecycleIdentities(t, ctx, db); !slices.Equal(got, want) {
+		t.Fatalf("sibling lifecycle identities after independent cascades = %v, want %v", got, want)
+	}
+	f119F122AssertUnrelatedSentinels(t, ctx, db)
+}
+
+func f119F122LifecycleFailedDown(t *testing.T, ctx context.Context, db *sql.DB, up, down migrationFile, events *[]f119F122MigrationEventExpectation) {
+	want := f119F122ReadLifecycleIdentities(t, ctx, db)
+	injected := f119F122InjectFinalFailure(down)
+	err := applyMigration(ctx, db, injected)
+	expectSQLState(t, "42P01", err)
+	*events = append(*events, f119F122EventExpectation(injected, false, true))
+	f119F122AssertFailedMigrationState(t, ctx, db, injected)
+	f119F122AssertLifecycleCatalog(t, ctx, db)
+	if got := f119F122ReadLifecycleIdentities(t, ctx, db); !slices.Equal(got, want) {
+		t.Fatalf("lifecycle identities after failed 007 down = %v, want %v", got, want)
+	}
+	f119F122AssertUnrelatedSentinels(t, ctx, db)
+}
+
+func f119F122LifecyclePopulatedDowngrade(t *testing.T, ctx context.Context, db *sql.DB, up, down migrationFile, events *[]f119F122MigrationEventExpectation) {
+	if err := applyMigration(ctx, db, down); err != nil {
+		t.Fatalf("apply migration %s: %v", down.name, err)
+	}
+	*events = append(*events, f119F122EventExpectation(down, true, false))
+	assertCleanMigrationAndDelete(t, ctx, db, down)
+	assertCurrentMigration(t, ctx, db, 6)
+	f119F122AssertLifecycleObjects(t, ctx, db, false)
+	f119F122AssertUnrelatedSentinels(t, ctx, db)
+}
+
+func f119F122LifecycleRepeatedDownAndReapply(t *testing.T, ctx context.Context, db *sql.DB, up, down migrationFile, events *[]f119F122MigrationEventExpectation) {
+	if err := applyMigration(ctx, db, down); err != nil {
+		t.Fatalf("repeat 007 down: %v", err)
+	}
+	*events = append(*events, f119F122EventExpectation(down, true, false))
+	assertCleanMigrationAndDelete(t, ctx, db, down)
+	assertCurrentMigration(t, ctx, db, 6)
+	f119F122AssertUnrelatedSentinels(t, ctx, db)
+
+	if err := applyMigration(ctx, db, up); err != nil {
+		t.Fatalf("reapply migration %s: %v", up.name, err)
+	}
+	*events = append(*events, f119F122EventExpectation(up, true, false))
+	assertCleanMigration(t, ctx, db, up)
+	assertCurrentMigration(t, ctx, db, 7)
+	f119F122AssertLifecycleCatalog(t, ctx, db)
+	if got := f119F122ReadLifecycleIdentities(t, ctx, db); len(got) != 0 {
+		t.Fatalf("lifecycle identities after reapply = %v, want empty", got)
+	}
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin reapply usability transaction: %v", err)
+	}
+	for _, statement := range []string{
+		`INSERT INTO lifecycle_products(product_slug, name) VALUES('transactional', 'Transactional')`,
+		`INSERT INTO lifecycle_releases(product_slug, cycle) VALUES('transactional', '1')`,
+		`INSERT INTO lifecycle_package_map(ecosystem, name, product_slug) VALUES('npm', 'transactional', 'transactional')`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("execute reapply usability statement %q: %v", statement, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit reapply usability transaction: %v", err)
+	}
+	want := []string{
+		"map:npm|transactional|transactional",
+		"product:transactional",
+		"release:transactional|1",
+	}
+	if got := f119F122ReadLifecycleIdentities(t, ctx, db); !slices.Equal(got, want) {
+		t.Fatalf("transactional lifecycle identities = %v, want %v", got, want)
+	}
+	execOK(t, ctx, db, `DELETE FROM lifecycle_products WHERE product_slug = 'transactional'`)
+	if got := f119F122ReadLifecycleIdentities(t, ctx, db); len(got) != 0 {
+		t.Fatalf("lifecycle identities after transactional cleanup = %v, want empty", got)
+	}
+	f119F122AssertUnrelatedSentinels(t, ctx, db)
+	f119F122AssertMigrationEvents(t, ctx, db, 7, *events, 6)
 }

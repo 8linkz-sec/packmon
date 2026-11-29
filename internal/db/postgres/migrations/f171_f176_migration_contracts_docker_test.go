@@ -51,261 +51,15 @@ func TestF171F176MigrationContractsAgainstPostgres(t *testing.T) {
 	}
 
 	t.Run("migration_032", func(t *testing.T) {
-		t.Run("dirty_repair_validator_truth_tables_catalog_enforcement_and_replay", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 31)
-			f171F176Drop032Checks(t, leaf)
-			f171F176Seed032Dirty(t, leaf)
-			beforeVersions := f171F176032RowVersions(t, leaf)
-
-			f159F164Apply(t, leaf, 32, MigrationDirectionUp)
-			f171F176Assert032Catalog(t, leaf)
-			f171F176Assert032Repairs(t, leaf)
-			f171F176Assert032RepairVersions(t, beforeVersions, f171F176032RowVersions(t, leaf))
-			f171F176Assert032TruthTables(t, leaf)
-			f171F176Assert032Enforcement(t, leaf)
-			stable := f159F164Snapshot(t, leaf, `SELECT 'a',id,version_ranges,versions_affected,updated_at,xmin::text FROM affected_packages UNION ALL SELECT 'm',0,version_ranges,versions,updated_at,xmin::text FROM malicious_findings WHERE id='f171-dirty' ORDER BY 1,2`)
-			f159F164Apply(t, leaf, 32, MigrationDirectionUp)
-			f159F164AssertEqual(t, "032 replay rows", f159F164Snapshot(t, leaf, `SELECT 'a',id,version_ranges,versions_affected,updated_at,xmin::text FROM affected_packages UNION ALL SELECT 'm',0,version_ranges,versions,updated_at,xmin::text FROM malicious_findings WHERE id='f171-dirty' ORDER BY 1,2`), stable)
-		})
-
-		t.Run("down_repeat_reapply_preserves_rows_and_dependency_order", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 32)
-			f159F164Exec(t, leaf, `INSERT INTO vulnerabilities(id,summary,severity,published,modified) VALUES ('f172-round','round','LOW','2025-01-01Z','2025-01-01Z'); INSERT INTO affected_packages(vulnerability_id,ecosystem,name,version_ranges,versions_affected) VALUES ('f172-round','npm','round','[{"events":[{"introduced":"0"}]}]','["1"]')`)
-			rows := f159F164Snapshot(t, leaf, `SELECT vulnerability_id,ecosystem,name,version_ranges,versions_affected FROM affected_packages WHERE vulnerability_id='f172-round'`)
-			f159F164ApplyDownAndDelete(t, leaf, 32)
-			f171F176Assert032Absent(t, leaf)
-			f159F164ApplyDownAndDelete(t, leaf, 32)
-			f171F176Assert032Absent(t, leaf)
-			f159F164AssertEqual(t, "032 down rows", f159F164Snapshot(t, leaf, `SELECT vulnerability_id,ecosystem,name,version_ranges,versions_affected FROM affected_packages WHERE vulnerability_id='f172-round'`), rows)
-			f159F164Apply(t, leaf, 32, MigrationDirectionUp)
-			f171F176Assert032Catalog(t, leaf)
-			f159F164AssertEqual(t, "032 reapplied rows", f159F164Snapshot(t, leaf, `SELECT vulnerability_id,ecosystem,name,version_ranges,versions_affected FROM affected_packages WHERE vulnerability_id='f172-round'`), rows)
-		})
-
-		t.Run("up_late_failure_is_atomic_dirty_and_recoverable", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 31)
-			f171F176Drop032Checks(t, leaf)
-			f171F176Seed032Dirty(t, leaf)
-			beforeRows := f171F176032Rows(t, leaf)
-			beforeCatalog := f171F176032Catalog(t, leaf)
-			up := f159F164Embedded(t, 32, MigrationDirectionUp)
-			up.sql += `; INSERT INTO affected_packages(vulnerability_id,ecosystem,name,version_ranges,versions_affected) VALUES ('f171-vuln','npm','late-failure','[]',NULL);`
-			err := applyMigration(leaf.ctx, leaf.conn, up)
-			f159F164ExpectSQLState(t, err, "23502")
-			f159F164AssertEqual(t, "032 failed-up rows", f171F176032Rows(t, leaf), beforeRows)
-			f159F164AssertEqual(t, "032 failed-up catalog", f171F176032Catalog(t, leaf), beforeCatalog)
-			f159F164AssertDirtyEventAndRefusal(t, leaf, up)
-			f159F164ClearDirty(t, leaf, 32)
-			f159F164Apply(t, leaf, 32, MigrationDirectionUp)
-			f171F176Assert032Catalog(t, leaf)
-		})
-
-		t.Run("down_extra_dependency_failure_is_atomic_dirty_and_recoverable", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 32)
-			f159F164Exec(t, leaf, `ALTER TABLE malicious_findings ADD CONSTRAINT f172_extra_validator_dependency CHECK (packmon_jsonb_string_array_valid(versions))`)
-			before := f171F176032Catalog(t, leaf)
-			down := f159F164Embedded(t, 32, MigrationDirectionDown)
-			err := applyMigration(leaf.ctx, leaf.conn, down)
-			f159F164ExpectSQLState(t, err, "2BP01")
-			f159F164AssertEqual(t, "032 failed-down catalog", f171F176032Catalog(t, leaf), before)
-			f159F164AssertDirtyEventAndRefusal(t, leaf, down)
-			f159F164ClearDirty(t, leaf, 32)
-			f159F164Exec(t, leaf, `ALTER TABLE malicious_findings DROP CONSTRAINT f172_extra_validator_dependency`)
-			f159F164Apply(t, leaf, 32, MigrationDirectionDown)
-			f171F176Assert032Absent(t, leaf)
-		})
+		f171F176ContractsMigration032(t, newLeaf)
 	})
 
 	t.Run("migration_033", func(t *testing.T) {
-		t.Run("legacy_upgrade_source_scoped_catalog_fk_index_and_replay", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 32)
-			f171F176Make033Legacy(t, leaf)
-			f159F164Exec(t, leaf, `
-					INSERT INTO vulnerabilities(id,summary,severity,published,modified) VALUES
-						('f173-legacy','legacy','LOW','2025-01-01Z','2025-01-01Z'),
-						('f173-independent','independent','LOW','2025-01-01Z','2025-01-01Z');
-					INSERT INTO vulnerability_references(vulnerability_id,type,url,source) VALUES
-						('f173-legacy','ADVISORY','https://example.test/legacy',NULL),
-						('f173-legacy','REPORT','https://example.test/preserved','kept')`)
-			fkIndex := f171F176033FKIndex(t, leaf)
-			f159F164Apply(t, leaf, 33, MigrationDirectionUp)
-			f171F176Assert033Catalog(t, leaf)
-			if got := f171F176033FKIndex(t, leaf); got != fkIndex {
-				t.Fatalf("033 FK/index changed: got %q, want %q", got, fkIndex)
-			}
-			if got := f159F164Snapshot(t, leaf, `SELECT vulnerability_id,type,url,source FROM vulnerability_references WHERE vulnerability_id='f173-legacy' ORDER BY url`); got != `[{"url": "https://example.test/legacy", "type": "ADVISORY", "source": "", "vulnerability_id": "f173-legacy"}, {"url": "https://example.test/preserved", "type": "REPORT", "source": "kept", "vulnerability_id": "f173-legacy"}]` {
-				t.Fatalf("033 normalized and preserved legacy rows = %s", got)
-			}
-			f159F164Exec(t, leaf, `INSERT INTO vulnerability_references(vulnerability_id,type,url) VALUES ('f173-legacy','WEB','https://example.test/defaulted')`)
-			if got := f159F164Snapshot(t, leaf, `SELECT type,url,source FROM vulnerability_references WHERE vulnerability_id='f173-legacy' AND url='https://example.test/defaulted'`); got != `[{"url": "https://example.test/defaulted", "type": "WEB", "source": ""}]` {
-				t.Fatalf("033 omitted source default row = %s", got)
-			}
-			_, err := leaf.conn.ExecContext(leaf.ctx, `INSERT INTO vulnerability_references(vulnerability_id,type,url,source) VALUES ('f173-legacy','WEB','https://example.test/null-rejected',NULL)`)
-			f159F164ExpectSQLState(t, err, "23502")
-			_, err = leaf.conn.ExecContext(leaf.ctx, `INSERT INTO vulnerability_references(vulnerability_id,type,url,source) VALUES ('f173-legacy','OTHER','https://example.test/preserved','kept')`)
-			f159F164ExpectSQLState(t, err, "23505")
-			f159F164Exec(t, leaf, `
-					INSERT INTO vulnerability_references(vulnerability_id,type,url,source) VALUES
-						('f173-legacy','OTHER','https://example.test/legacy','other'),
-						('f173-independent','WEB','https://example.test/preserved','kept')`)
-			stableRows := f159F164Snapshot(t, leaf, `SELECT id,vulnerability_id,type,url,source,xmin::text FROM vulnerability_references WHERE vulnerability_id IN ('f173-legacy','f173-independent') ORDER BY vulnerability_id,id`)
-			f159F164Apply(t, leaf, 33, MigrationDirectionUp)
-			f171F176Assert033Catalog(t, leaf)
-			f159F164AssertEqual(t, "033 replay reference rows", f159F164Snapshot(t, leaf, `SELECT id,vulnerability_id,type,url,source,xmin::text FROM vulnerability_references WHERE vulnerability_id IN ('f173-legacy','f173-independent') ORDER BY vulnerability_id,id`), stableRows)
-		})
-
-		t.Run("populated_down_repeat_up_round_trip_preserves_min_id_and_irreversible_loss", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 33)
-			f159F164Exec(t, leaf, `INSERT INTO vulnerabilities(id,summary,severity,published,modified) VALUES ('f174-round','round','LOW','2025-01-01Z','2025-01-01Z'); INSERT INTO vulnerability_references(id,vulnerability_id,type,url,source) VALUES (3301,'f174-round','ADVISORY','https://example.test/same','a'),(3302,'f174-round','WEB','https://example.test/same','b'),(3303,'f174-round','REPORT','https://example.test/same','c'),(3304,'f174-round','PACKAGE','https://example.test/other','z')`)
-			f159F164ApplyDownAndDelete(t, leaf, 33)
-			f171F176Assert033Legacy(t, leaf)
-			if got := f159F164Snapshot(t, leaf, `SELECT id,vulnerability_id,type,url,source FROM vulnerability_references WHERE vulnerability_id='f174-round' ORDER BY id`); got != `[{"id": 3301, "url": "https://example.test/same", "type": "ADVISORY", "source": "a", "vulnerability_id": "f174-round"}, {"id": 3304, "url": "https://example.test/other", "type": "PACKAGE", "source": "z", "vulnerability_id": "f174-round"}]` {
-				t.Fatalf("033 down rows = %s", got)
-			}
-			f159F164Exec(t, leaf, `
-					INSERT INTO vulnerability_references(vulnerability_id,type,url) VALUES ('f174-round','OMITTED','https://example.test/omitted');
-					INSERT INTO vulnerability_references(vulnerability_id,type,url,source) VALUES ('f174-round','EXPLICIT_NULL','https://example.test/explicit-null',NULL)`)
-			if got := f159F164Snapshot(t, leaf, `SELECT type,url,source FROM vulnerability_references WHERE vulnerability_id='f174-round' AND type IN ('OMITTED','EXPLICIT_NULL') ORDER BY type`); got != `[{"url": "https://example.test/explicit-null", "type": "EXPLICIT_NULL", "source": null}, {"url": "https://example.test/omitted", "type": "OMITTED", "source": null}]` {
-				t.Fatalf("033 legacy NULL source inserts = %s", got)
-			}
-			_, err := leaf.conn.ExecContext(leaf.ctx, `INSERT INTO vulnerability_references(vulnerability_id,type,url,source) VALUES ('f174-round','CROSS_SOURCE','https://example.test/same','different')`)
-			f159F164ExpectSQLState(t, err, "23505")
-			f159F164ApplyDownAndDelete(t, leaf, 33)
-			f159F164Apply(t, leaf, 33, MigrationDirectionUp)
-			f171F176Assert033Catalog(t, leaf)
-			if got := f159F164Snapshot(t, leaf, `SELECT type,url,source FROM vulnerability_references WHERE vulnerability_id='f174-round' AND type IN ('OMITTED','EXPLICIT_NULL') ORDER BY type`); got != `[{"url": "https://example.test/explicit-null", "type": "EXPLICIT_NULL", "source": ""}, {"url": "https://example.test/omitted", "type": "OMITTED", "source": ""}]` {
-				t.Fatalf("033 re-up normalized legacy NULL sources = %s", got)
-			}
-			var lost int
-			if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FROM vulnerability_references WHERE id IN (3302,3303)`).Scan(&lost); err != nil || lost != 0 {
-				t.Fatalf("irreversibly lost higher IDs count=%d error=%v, want 0", lost, err)
-			}
-		})
-
-		t.Run("down_reference_dependency_failure_is_atomic_dirty_and_recoverable", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 33)
-			f159F164Exec(t, leaf, `INSERT INTO vulnerabilities(id,summary,severity,published,modified) VALUES ('f174-dep','dep','LOW','2025-01-01Z','2025-01-01Z'); INSERT INTO vulnerability_references(id,vulnerability_id,type,url,source) VALUES (3311,'f174-dep','WEB','https://example.test/dep','a'),(3312,'f174-dep','WEB','https://example.test/dep','b'); CREATE TABLE f174_reference_dependency(reference_id INTEGER NOT NULL REFERENCES vulnerability_references(id)); INSERT INTO f174_reference_dependency VALUES (3312)`)
-			before := f159F164Snapshot(t, leaf, `SELECT id,url,source FROM vulnerability_references WHERE vulnerability_id='f174-dep' ORDER BY id`)
-			down := f159F164Embedded(t, 33, MigrationDirectionDown)
-			err := applyMigration(leaf.ctx, leaf.conn, down)
-			f159F164ExpectSQLState(t, err, "23503")
-			f159F164AssertEqual(t, "033 failed-down rows", f159F164Snapshot(t, leaf, `SELECT id,url,source FROM vulnerability_references WHERE vulnerability_id='f174-dep' ORDER BY id`), before)
-			f171F176Assert033Catalog(t, leaf)
-			f159F164AssertDirtyEventAndRefusal(t, leaf, down)
-			f159F164ClearDirty(t, leaf, 33)
-			f159F164Exec(t, leaf, `DROP TABLE f174_reference_dependency`)
-			f159F164Apply(t, leaf, 33, MigrationDirectionDown)
-			f171F176Assert033Legacy(t, leaf)
-		})
+		f171F176ContractsMigration033(t, newLeaf)
 	})
 
 	t.Run("migration_034", func(t *testing.T) {
-		t.Run("legacy_repairs_constraints_existing_objects_replay_export_and_plan_eligibility", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 33)
-			f171F176Drop034Objects(t, leaf)
-			f171F176Seed034Dirty(t, leaf)
-			f159F164Exec(t, leaf, `ALTER TABLE feed_sync_status ADD CONSTRAINT feed_sync_status_status_check CHECK (last_sync_status IN ('pending','running','success','error','skipped','disabled','external','rejected','permanent_error')) NOT VALID; ALTER TABLE feed_sync_status ADD CONSTRAINT feed_sync_status_entries_nonnegative_check CHECK (entries_synced >= 0 AND entries_total >= 0) NOT VALID`)
-			statusOID := f171F176ConstraintOID(t, leaf, "feed_sync_status_status_check")
-			countOID := f171F176ConstraintOID(t, leaf, "feed_sync_status_entries_nonnegative_check")
-			f159F164Apply(t, leaf, 34, MigrationDirectionUp)
-			f171F176Assert034Repairs(t, leaf)
-			f171F176Assert034Catalog(t, leaf)
-			if got := f171F176ConstraintOID(t, leaf, "feed_sync_status_status_check"); got != statusOID {
-				t.Fatalf("status constraint OID = %d, want retained %d", got, statusOID)
-			}
-			if got := f171F176ConstraintOID(t, leaf, "feed_sync_status_entries_nonnegative_check"); got != countOID {
-				t.Fatalf("count constraint OID = %d, want retained %d", got, countOID)
-			}
-			f171F176Assert034Matrix(t, leaf)
-			f171F176Assert034Plans(t, leaf)
-			rows := f171F176034Rows(t, leaf)
-			f159F164Apply(t, leaf, 34, MigrationDirectionUp)
-			f159F164AssertEqual(t, "034 replay rows", f171F176034Rows(t, leaf), rows)
-		})
-
-		t.Run("down_partial_repeat_reapply_and_ownership_probe", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 34)
-			f159F164Exec(t, leaf, `INSERT INTO feed_sync_status(feed_name,last_sync_at,last_sync_duration,last_sync_status,last_error,entries_synced,entries_total,last_etag,last_commit_hash,metadata,updated_at) VALUES ('f175-sentinel','2024-01-02T03:04:05Z','2 seconds','success','sentinel error',2,3,'etag-sentinel','commit-sentinel','{"sentinel":true}','2024-01-03T04:05:06Z')`)
-			sentinel := f171F176034Sentinel(t, leaf)
-			f159F164Exec(t, leaf, `ALTER TABLE feed_sync_status DROP CONSTRAINT feed_sync_status_entries_order_check`)
-			f159F164ApplyDownAndDelete(t, leaf, 34)
-			f171F176Assert034Absent(t, leaf)
-			f159F164ApplyDownAndDelete(t, leaf, 34)
-			f171F176Assert034Absent(t, leaf)
-			f159F164AssertEqual(t, "034 sentinel after repeated down", f171F176034Sentinel(t, leaf), sentinel)
-			f171F176Seed034InvalidWhileDown(t, leaf)
-			f171F176Assert034InvalidAcceptedWhileDown(t, leaf)
-
-			t.Run("known_bug_F175_bugs_1", func(t *testing.T) {
-				f159F164Exec(t, leaf, `CREATE TABLE public.f175_unrelated_index_owner(id INTEGER, source TEXT, ecosystem TEXT, name TEXT, version TEXT, updated_at TIMESTAMPTZ, status TEXT); CREATE INDEX idx_reputation_reportable_sync ON public.f175_unrelated_index_owner(id)`)
-				f159F164Apply(t, leaf, 34, MigrationDirectionDown)
-				var remains int
-				if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='idx_reputation_reportable_sync'`).Scan(&remains); err != nil {
-					t.Fatalf("inspect unrelated index: %v", err)
-				}
-				f159F164Exec(t, leaf, `DROP TABLE public.f175_unrelated_index_owner`)
-				if remains == 0 {
-					t.Skip("F175-bugs-1 P2 reproduced: migration 034 down drops a same-named unrelated index resolved later on search_path")
-				}
-			})
-
-			f159F164Apply(t, leaf, 34, MigrationDirectionUp)
-			f171F176Assert034Catalog(t, leaf)
-			f171F176Assert034DownRowsRepaired(t, leaf)
-			f159F164AssertEqual(t, "034 sentinel after re-up", f171F176034Sentinel(t, leaf), sentinel)
-			f159F164Exec(t, leaf, `DELETE FROM feed_sync_status WHERE feed_name LIKE 'f175-down-%'`)
-		})
-
-		t.Run("unrelated_constraint_name_collision_is_atomic_dirty_and_recoverable", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 33)
-			f171F176Drop034Objects(t, leaf)
-			t.Run("known_bug_F176_bugs_1", func(t *testing.T) {
-				f159F164Exec(t, leaf, `CREATE TABLE public.f176_unrelated_constraint_owner(status TEXT, CONSTRAINT feed_sync_status_status_check CHECK (status <> ''))`)
-				up := f159F164Embedded(t, 34, MigrationDirectionUp)
-				err := applyMigration(leaf.ctx, leaf.conn, up)
-				if err == nil {
-					f159F164Exec(t, leaf, `DROP TABLE public.f176_unrelated_constraint_owner`)
-					f171F176Assert034Catalog(t, leaf)
-					return
-				}
-				f159F164ExpectSQLState(t, err, "42704")
-				f159F164AssertDirtyEventAndRefusal(t, leaf, up)
-				f159F164ClearDirty(t, leaf, 34)
-				f159F164Exec(t, leaf, `DROP TABLE public.f176_unrelated_constraint_owner`)
-				f159F164Apply(t, leaf, 34, MigrationDirectionUp)
-				f171F176Assert034Catalog(t, leaf)
-				t.Skip("F176-bugs-1 P2 reproduced: migration 034 global constraint-name probe mistakes an unrelated table constraint for the target constraint")
-			})
-			f171F176Assert034Catalog(t, leaf)
-		})
-
-		t.Run("wrong_definition_index_probe_and_clean_recovery", func(t *testing.T) {
-			leaf := newLeaf(t)
-			f159F164ApplyThrough(t, leaf, 33)
-			f171F176Drop034Objects(t, leaf)
-			t.Run("known_bug_F176_bugs_2", func(t *testing.T) {
-				f159F164Exec(t, leaf, `CREATE INDEX idx_reputation_reportable_sync ON package_reputation_cache(updated_at)`)
-				f159F164Apply(t, leaf, 34, MigrationDirectionUp)
-				if f171F176034IndexIsExact(t, leaf) {
-					return
-				}
-				f159F164ApplyDownAndDelete(t, leaf, 34)
-				f159F164Apply(t, leaf, 34, MigrationDirectionUp)
-				f171F176Assert034Catalog(t, leaf)
-				t.Skip("F176-bugs-2 P3 reproduced: migration 034 accepts a same-named target index with the wrong definition")
-			})
-			f171F176Assert034Catalog(t, leaf)
-		})
+		f171F176ContractsMigration034(t, newLeaf)
 	})
 }
 
@@ -690,28 +444,7 @@ func f171F176JSONContainsNode(t *testing.T, raw []byte, node string) bool {
 	if err := json.Unmarshal(raw, &value); err != nil {
 		t.Fatalf("decode plan: %v", err)
 	}
-	var walk func(any) bool
-	walk = func(current any) bool {
-		switch current := current.(type) {
-		case map[string]any:
-			if current["Node Type"] == node {
-				return true
-			}
-			for _, child := range current {
-				if walk(child) {
-					return true
-				}
-			}
-		case []any:
-			for _, child := range current {
-				if walk(child) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return walk(value)
+	return f159F164JSONContainsField(value, "Node Type", node)
 }
 
 func f171F176Assert034Absent(t *testing.T, leaf f159F164Leaf) {
@@ -722,4 +455,278 @@ func f171F176Assert034Absent(t *testing.T, leaf f159F164Leaf) {
 	if constraints != 0 || indexes != 0 {
 		t.Fatalf("034 objects after down = constraints:%d indexes:%d", constraints, indexes)
 	}
+}
+
+func f171F176ContractsMigration032(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Run("dirty_repair_validator_truth_tables_catalog_enforcement_and_replay", func(t *testing.T) {
+		leaf := newLeaf(t)
+		f159F164ApplyThrough(t, leaf, 31)
+		f171F176Drop032Checks(t, leaf)
+		f171F176Seed032Dirty(t, leaf)
+		beforeVersions := f171F176032RowVersions(t, leaf)
+
+		f159F164Apply(t, leaf, 32, MigrationDirectionUp)
+		f171F176Assert032Catalog(t, leaf)
+		f171F176Assert032Repairs(t, leaf)
+		f171F176Assert032RepairVersions(t, beforeVersions, f171F176032RowVersions(t, leaf))
+		f171F176Assert032TruthTables(t, leaf)
+		f171F176Assert032Enforcement(t, leaf)
+		stable := f159F164Snapshot(t, leaf, `SELECT 'a',id,version_ranges,versions_affected,updated_at,xmin::text FROM affected_packages UNION ALL SELECT 'm',0,version_ranges,versions,updated_at,xmin::text FROM malicious_findings WHERE id='f171-dirty' ORDER BY 1,2`)
+		f159F164Apply(t, leaf, 32, MigrationDirectionUp)
+		f159F164AssertEqual(t, "032 replay rows", f159F164Snapshot(t, leaf, `SELECT 'a',id,version_ranges,versions_affected,updated_at,xmin::text FROM affected_packages UNION ALL SELECT 'm',0,version_ranges,versions,updated_at,xmin::text FROM malicious_findings WHERE id='f171-dirty' ORDER BY 1,2`), stable)
+	})
+
+	t.Run("down_repeat_reapply_preserves_rows_and_dependency_order", func(t *testing.T) {
+		leaf := newLeaf(t)
+		f159F164ApplyThrough(t, leaf, 32)
+		f159F164Exec(t, leaf, `INSERT INTO vulnerabilities(id,summary,severity,published,modified) VALUES ('f172-round','round','LOW','2025-01-01Z','2025-01-01Z'); INSERT INTO affected_packages(vulnerability_id,ecosystem,name,version_ranges,versions_affected) VALUES ('f172-round','npm','round','[{"events":[{"introduced":"0"}]}]','["1"]')`)
+		rows := f159F164Snapshot(t, leaf, `SELECT vulnerability_id,ecosystem,name,version_ranges,versions_affected FROM affected_packages WHERE vulnerability_id='f172-round'`)
+		f159F164ApplyDownAndDelete(t, leaf, 32)
+		f171F176Assert032Absent(t, leaf)
+		f159F164ApplyDownAndDelete(t, leaf, 32)
+		f171F176Assert032Absent(t, leaf)
+		f159F164AssertEqual(t, "032 down rows", f159F164Snapshot(t, leaf, `SELECT vulnerability_id,ecosystem,name,version_ranges,versions_affected FROM affected_packages WHERE vulnerability_id='f172-round'`), rows)
+		f159F164Apply(t, leaf, 32, MigrationDirectionUp)
+		f171F176Assert032Catalog(t, leaf)
+		f159F164AssertEqual(t, "032 reapplied rows", f159F164Snapshot(t, leaf, `SELECT vulnerability_id,ecosystem,name,version_ranges,versions_affected FROM affected_packages WHERE vulnerability_id='f172-round'`), rows)
+	})
+
+	t.Run("up_late_failure_is_atomic_dirty_and_recoverable", func(t *testing.T) {
+		leaf := newLeaf(t)
+		f159F164ApplyThrough(t, leaf, 31)
+		f171F176Drop032Checks(t, leaf)
+		f171F176Seed032Dirty(t, leaf)
+		beforeRows := f171F176032Rows(t, leaf)
+		beforeCatalog := f171F176032Catalog(t, leaf)
+		up := f159F164Embedded(t, 32, MigrationDirectionUp)
+		up.sql += `; INSERT INTO affected_packages(vulnerability_id,ecosystem,name,version_ranges,versions_affected) VALUES ('f171-vuln','npm','late-failure','[]',NULL);`
+		err := applyMigration(leaf.ctx, leaf.conn, up)
+		f159F164ExpectSQLState(t, err, "23502")
+		f159F164AssertEqual(t, "032 failed-up rows", f171F176032Rows(t, leaf), beforeRows)
+		f159F164AssertEqual(t, "032 failed-up catalog", f171F176032Catalog(t, leaf), beforeCatalog)
+		f159F164AssertDirtyEventAndRefusal(t, leaf, up)
+		f159F164ClearDirty(t, leaf, 32)
+		f159F164Apply(t, leaf, 32, MigrationDirectionUp)
+		f171F176Assert032Catalog(t, leaf)
+	})
+
+	t.Run("down_extra_dependency_failure_is_atomic_dirty_and_recoverable", func(t *testing.T) {
+		leaf := newLeaf(t)
+		f159F164ApplyThrough(t, leaf, 32)
+		f159F164Exec(t, leaf, `ALTER TABLE malicious_findings ADD CONSTRAINT f172_extra_validator_dependency CHECK (packmon_jsonb_string_array_valid(versions))`)
+		before := f171F176032Catalog(t, leaf)
+		down := f159F164Embedded(t, 32, MigrationDirectionDown)
+		err := applyMigration(leaf.ctx, leaf.conn, down)
+		f159F164ExpectSQLState(t, err, "2BP01")
+		f159F164AssertEqual(t, "032 failed-down catalog", f171F176032Catalog(t, leaf), before)
+		f159F164AssertDirtyEventAndRefusal(t, leaf, down)
+		f159F164ClearDirty(t, leaf, 32)
+		f159F164Exec(t, leaf, `ALTER TABLE malicious_findings DROP CONSTRAINT f172_extra_validator_dependency`)
+		f159F164Apply(t, leaf, 32, MigrationDirectionDown)
+		f171F176Assert032Absent(t, leaf)
+	})
+}
+
+func f171F176ContractsMigration033(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Run("legacy_upgrade_source_scoped_catalog_fk_index_and_replay", func(t *testing.T) {
+		leaf := newLeaf(t)
+		f159F164ApplyThrough(t, leaf, 32)
+		f171F176Make033Legacy(t, leaf)
+		f159F164Exec(t, leaf, `
+					INSERT INTO vulnerabilities(id,summary,severity,published,modified) VALUES
+						('f173-legacy','legacy','LOW','2025-01-01Z','2025-01-01Z'),
+						('f173-independent','independent','LOW','2025-01-01Z','2025-01-01Z');
+					INSERT INTO vulnerability_references(vulnerability_id,type,url,source) VALUES
+						('f173-legacy','ADVISORY','https://example.test/legacy',NULL),
+						('f173-legacy','REPORT','https://example.test/preserved','kept')`)
+		fkIndex := f171F176033FKIndex(t, leaf)
+		f159F164Apply(t, leaf, 33, MigrationDirectionUp)
+		f171F176Assert033Catalog(t, leaf)
+		if got := f171F176033FKIndex(t, leaf); got != fkIndex {
+			t.Fatalf("033 FK/index changed: got %q, want %q", got, fkIndex)
+		}
+		if got := f159F164Snapshot(t, leaf, `SELECT vulnerability_id,type,url,source FROM vulnerability_references WHERE vulnerability_id='f173-legacy' ORDER BY url`); got != `[{"url": "https://example.test/legacy", "type": "ADVISORY", "source": "", "vulnerability_id": "f173-legacy"}, {"url": "https://example.test/preserved", "type": "REPORT", "source": "kept", "vulnerability_id": "f173-legacy"}]` {
+			t.Fatalf("033 normalized and preserved legacy rows = %s", got)
+		}
+		f159F164Exec(t, leaf, `INSERT INTO vulnerability_references(vulnerability_id,type,url) VALUES ('f173-legacy','WEB','https://example.test/defaulted')`)
+		if got := f159F164Snapshot(t, leaf, `SELECT type,url,source FROM vulnerability_references WHERE vulnerability_id='f173-legacy' AND url='https://example.test/defaulted'`); got != `[{"url": "https://example.test/defaulted", "type": "WEB", "source": ""}]` {
+			t.Fatalf("033 omitted source default row = %s", got)
+		}
+		_, err := leaf.conn.ExecContext(leaf.ctx, `INSERT INTO vulnerability_references(vulnerability_id,type,url,source) VALUES ('f173-legacy','WEB','https://example.test/null-rejected',NULL)`)
+		f159F164ExpectSQLState(t, err, "23502")
+		_, err = leaf.conn.ExecContext(leaf.ctx, `INSERT INTO vulnerability_references(vulnerability_id,type,url,source) VALUES ('f173-legacy','OTHER','https://example.test/preserved','kept')`)
+		f159F164ExpectSQLState(t, err, "23505")
+		f159F164Exec(t, leaf, `
+					INSERT INTO vulnerability_references(vulnerability_id,type,url,source) VALUES
+						('f173-legacy','OTHER','https://example.test/legacy','other'),
+						('f173-independent','WEB','https://example.test/preserved','kept')`)
+		stableRows := f159F164Snapshot(t, leaf, `SELECT id,vulnerability_id,type,url,source,xmin::text FROM vulnerability_references WHERE vulnerability_id IN ('f173-legacy','f173-independent') ORDER BY vulnerability_id,id`)
+		f159F164Apply(t, leaf, 33, MigrationDirectionUp)
+		f171F176Assert033Catalog(t, leaf)
+		f159F164AssertEqual(t, "033 replay reference rows", f159F164Snapshot(t, leaf, `SELECT id,vulnerability_id,type,url,source,xmin::text FROM vulnerability_references WHERE vulnerability_id IN ('f173-legacy','f173-independent') ORDER BY vulnerability_id,id`), stableRows)
+	})
+
+	t.Run("populated_down_repeat_up_round_trip_preserves_min_id_and_irreversible_loss", func(t *testing.T) {
+		leaf := newLeaf(t)
+		f159F164ApplyThrough(t, leaf, 33)
+		f159F164Exec(t, leaf, `INSERT INTO vulnerabilities(id,summary,severity,published,modified) VALUES ('f174-round','round','LOW','2025-01-01Z','2025-01-01Z'); INSERT INTO vulnerability_references(id,vulnerability_id,type,url,source) VALUES (3301,'f174-round','ADVISORY','https://example.test/same','a'),(3302,'f174-round','WEB','https://example.test/same','b'),(3303,'f174-round','REPORT','https://example.test/same','c'),(3304,'f174-round','PACKAGE','https://example.test/other','z')`)
+		f159F164ApplyDownAndDelete(t, leaf, 33)
+		f171F176Assert033Legacy(t, leaf)
+		if got := f159F164Snapshot(t, leaf, `SELECT id,vulnerability_id,type,url,source FROM vulnerability_references WHERE vulnerability_id='f174-round' ORDER BY id`); got != `[{"id": 3301, "url": "https://example.test/same", "type": "ADVISORY", "source": "a", "vulnerability_id": "f174-round"}, {"id": 3304, "url": "https://example.test/other", "type": "PACKAGE", "source": "z", "vulnerability_id": "f174-round"}]` {
+			t.Fatalf("033 down rows = %s", got)
+		}
+		f159F164Exec(t, leaf, `
+					INSERT INTO vulnerability_references(vulnerability_id,type,url) VALUES ('f174-round','OMITTED','https://example.test/omitted');
+					INSERT INTO vulnerability_references(vulnerability_id,type,url,source) VALUES ('f174-round','EXPLICIT_NULL','https://example.test/explicit-null',NULL)`)
+		if got := f159F164Snapshot(t, leaf, `SELECT type,url,source FROM vulnerability_references WHERE vulnerability_id='f174-round' AND type IN ('OMITTED','EXPLICIT_NULL') ORDER BY type`); got != `[{"url": "https://example.test/explicit-null", "type": "EXPLICIT_NULL", "source": null}, {"url": "https://example.test/omitted", "type": "OMITTED", "source": null}]` {
+			t.Fatalf("033 legacy NULL source inserts = %s", got)
+		}
+		_, err := leaf.conn.ExecContext(leaf.ctx, `INSERT INTO vulnerability_references(vulnerability_id,type,url,source) VALUES ('f174-round','CROSS_SOURCE','https://example.test/same','different')`)
+		f159F164ExpectSQLState(t, err, "23505")
+		f159F164ApplyDownAndDelete(t, leaf, 33)
+		f159F164Apply(t, leaf, 33, MigrationDirectionUp)
+		f171F176Assert033Catalog(t, leaf)
+		if got := f159F164Snapshot(t, leaf, `SELECT type,url,source FROM vulnerability_references WHERE vulnerability_id='f174-round' AND type IN ('OMITTED','EXPLICIT_NULL') ORDER BY type`); got != `[{"url": "https://example.test/explicit-null", "type": "EXPLICIT_NULL", "source": ""}, {"url": "https://example.test/omitted", "type": "OMITTED", "source": ""}]` {
+			t.Fatalf("033 re-up normalized legacy NULL sources = %s", got)
+		}
+		var lost int
+		if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FROM vulnerability_references WHERE id IN (3302,3303)`).Scan(&lost); err != nil || lost != 0 {
+			t.Fatalf("irreversibly lost higher IDs count=%d error=%v, want 0", lost, err)
+		}
+	})
+
+	t.Run("down_reference_dependency_failure_is_atomic_dirty_and_recoverable", func(t *testing.T) {
+		leaf := newLeaf(t)
+		f159F164ApplyThrough(t, leaf, 33)
+		f159F164Exec(t, leaf, `INSERT INTO vulnerabilities(id,summary,severity,published,modified) VALUES ('f174-dep','dep','LOW','2025-01-01Z','2025-01-01Z'); INSERT INTO vulnerability_references(id,vulnerability_id,type,url,source) VALUES (3311,'f174-dep','WEB','https://example.test/dep','a'),(3312,'f174-dep','WEB','https://example.test/dep','b'); CREATE TABLE f174_reference_dependency(reference_id INTEGER NOT NULL REFERENCES vulnerability_references(id)); INSERT INTO f174_reference_dependency VALUES (3312)`)
+		before := f159F164Snapshot(t, leaf, `SELECT id,url,source FROM vulnerability_references WHERE vulnerability_id='f174-dep' ORDER BY id`)
+		down := f159F164Embedded(t, 33, MigrationDirectionDown)
+		err := applyMigration(leaf.ctx, leaf.conn, down)
+		f159F164ExpectSQLState(t, err, "23503")
+		f159F164AssertEqual(t, "033 failed-down rows", f159F164Snapshot(t, leaf, `SELECT id,url,source FROM vulnerability_references WHERE vulnerability_id='f174-dep' ORDER BY id`), before)
+		f171F176Assert033Catalog(t, leaf)
+		f159F164AssertDirtyEventAndRefusal(t, leaf, down)
+		f159F164ClearDirty(t, leaf, 33)
+		f159F164Exec(t, leaf, `DROP TABLE f174_reference_dependency`)
+		f159F164Apply(t, leaf, 33, MigrationDirectionDown)
+		f171F176Assert033Legacy(t, leaf)
+	})
+}
+
+func f171F176ContractsMigration034(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	t.Run("legacy_repairs_constraints_existing_objects_replay_export_and_plan_eligibility", func(t *testing.T) {
+		f171F176V34LegacyRepairAndPlan(t, newLeaf)
+	})
+
+	t.Run("down_partial_repeat_reapply_and_ownership_probe", func(t *testing.T) {
+		f171F176V34DownAndOwnership(t, newLeaf)
+	})
+
+	t.Run("unrelated_constraint_name_collision_is_atomic_dirty_and_recoverable", func(t *testing.T) {
+		f171F176V34ConstraintCollision(t, newLeaf)
+	})
+
+	t.Run("wrong_definition_index_probe_and_clean_recovery", func(t *testing.T) {
+		f171F176V34WrongIndexRecovery(t, newLeaf)
+	})
+}
+
+func f171F176V34LegacyRepairAndPlan(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 33)
+	f171F176Drop034Objects(t, leaf)
+	f171F176Seed034Dirty(t, leaf)
+	f159F164Exec(t, leaf, `ALTER TABLE feed_sync_status ADD CONSTRAINT feed_sync_status_status_check CHECK (last_sync_status IN ('pending','running','success','error','skipped','disabled','external','rejected','permanent_error')) NOT VALID; ALTER TABLE feed_sync_status ADD CONSTRAINT feed_sync_status_entries_nonnegative_check CHECK (entries_synced >= 0 AND entries_total >= 0) NOT VALID`)
+	statusOID := f171F176ConstraintOID(t, leaf, "feed_sync_status_status_check")
+	countOID := f171F176ConstraintOID(t, leaf, "feed_sync_status_entries_nonnegative_check")
+	f159F164Apply(t, leaf, 34, MigrationDirectionUp)
+	f171F176Assert034Repairs(t, leaf)
+	f171F176Assert034Catalog(t, leaf)
+	if got := f171F176ConstraintOID(t, leaf, "feed_sync_status_status_check"); got != statusOID {
+		t.Fatalf("status constraint OID = %d, want retained %d", got, statusOID)
+	}
+	if got := f171F176ConstraintOID(t, leaf, "feed_sync_status_entries_nonnegative_check"); got != countOID {
+		t.Fatalf("count constraint OID = %d, want retained %d", got, countOID)
+	}
+	f171F176Assert034Matrix(t, leaf)
+	f171F176Assert034Plans(t, leaf)
+	rows := f171F176034Rows(t, leaf)
+	f159F164Apply(t, leaf, 34, MigrationDirectionUp)
+	f159F164AssertEqual(t, "034 replay rows", f171F176034Rows(t, leaf), rows)
+}
+
+func f171F176V34DownAndOwnership(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 34)
+	f159F164Exec(t, leaf, `INSERT INTO feed_sync_status(feed_name,last_sync_at,last_sync_duration,last_sync_status,last_error,entries_synced,entries_total,last_etag,last_commit_hash,metadata,updated_at) VALUES ('f175-sentinel','2024-01-02T03:04:05Z','2 seconds','success','sentinel error',2,3,'etag-sentinel','commit-sentinel','{"sentinel":true}','2024-01-03T04:05:06Z')`)
+	sentinel := f171F176034Sentinel(t, leaf)
+	f159F164Exec(t, leaf, `ALTER TABLE feed_sync_status DROP CONSTRAINT feed_sync_status_entries_order_check`)
+	f159F164ApplyDownAndDelete(t, leaf, 34)
+	f171F176Assert034Absent(t, leaf)
+	f159F164ApplyDownAndDelete(t, leaf, 34)
+	f171F176Assert034Absent(t, leaf)
+	f159F164AssertEqual(t, "034 sentinel after repeated down", f171F176034Sentinel(t, leaf), sentinel)
+	f171F176Seed034InvalidWhileDown(t, leaf)
+	f171F176Assert034InvalidAcceptedWhileDown(t, leaf)
+
+	t.Run("known_bug_F175_bugs_1", func(t *testing.T) {
+		f159F164Exec(t, leaf, `CREATE TABLE public.f175_unrelated_index_owner(id INTEGER, source TEXT, ecosystem TEXT, name TEXT, version TEXT, updated_at TIMESTAMPTZ, status TEXT); CREATE INDEX idx_reputation_reportable_sync ON public.f175_unrelated_index_owner(id)`)
+		f159F164Apply(t, leaf, 34, MigrationDirectionDown)
+		var remains int
+		if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='idx_reputation_reportable_sync'`).Scan(&remains); err != nil {
+			t.Fatalf("inspect unrelated index: %v", err)
+		}
+		f159F164Exec(t, leaf, `DROP TABLE public.f175_unrelated_index_owner`)
+		if remains == 0 {
+			t.Skip("F175-bugs-1 P2 reproduced: migration 034 down drops a same-named unrelated index resolved later on search_path")
+		}
+	})
+
+	f159F164Apply(t, leaf, 34, MigrationDirectionUp)
+	f171F176Assert034Catalog(t, leaf)
+	f171F176Assert034DownRowsRepaired(t, leaf)
+	f159F164AssertEqual(t, "034 sentinel after re-up", f171F176034Sentinel(t, leaf), sentinel)
+	f159F164Exec(t, leaf, `DELETE FROM feed_sync_status WHERE feed_name LIKE 'f175-down-%'`)
+}
+
+func f171F176V34ConstraintCollision(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 33)
+	f171F176Drop034Objects(t, leaf)
+	t.Run("known_bug_F176_bugs_1", func(t *testing.T) {
+		f159F164Exec(t, leaf, `CREATE TABLE public.f176_unrelated_constraint_owner(status TEXT, CONSTRAINT feed_sync_status_status_check CHECK (status <> ''))`)
+		up := f159F164Embedded(t, 34, MigrationDirectionUp)
+		err := applyMigration(leaf.ctx, leaf.conn, up)
+		if err == nil {
+			f159F164Exec(t, leaf, `DROP TABLE public.f176_unrelated_constraint_owner`)
+			f171F176Assert034Catalog(t, leaf)
+			return
+		}
+		f159F164ExpectSQLState(t, err, "42704")
+		f159F164AssertDirtyEventAndRefusal(t, leaf, up)
+		f159F164ClearDirty(t, leaf, 34)
+		f159F164Exec(t, leaf, `DROP TABLE public.f176_unrelated_constraint_owner`)
+		f159F164Apply(t, leaf, 34, MigrationDirectionUp)
+		f171F176Assert034Catalog(t, leaf)
+		t.Skip("F176-bugs-1 P2 reproduced: migration 034 global constraint-name probe mistakes an unrelated table constraint for the target constraint")
+	})
+	f171F176Assert034Catalog(t, leaf)
+}
+
+func f171F176V34WrongIndexRecovery(t *testing.T, newLeaf func(*testing.T) f159F164Leaf) {
+	leaf := newLeaf(t)
+	f159F164ApplyThrough(t, leaf, 33)
+	f171F176Drop034Objects(t, leaf)
+	t.Run("known_bug_F176_bugs_2", func(t *testing.T) {
+		f159F164Exec(t, leaf, `CREATE INDEX idx_reputation_reportable_sync ON package_reputation_cache(updated_at)`)
+		f159F164Apply(t, leaf, 34, MigrationDirectionUp)
+		if f171F176034IndexIsExact(t, leaf) {
+			return
+		}
+		f159F164ApplyDownAndDelete(t, leaf, 34)
+		f159F164Apply(t, leaf, 34, MigrationDirectionUp)
+		f171F176Assert034Catalog(t, leaf)
+		t.Skip("F176-bugs-2 P3 reproduced: migration 034 accepts a same-named target index with the wrong definition")
+	})
+	f171F176Assert034Catalog(t, leaf)
 }
