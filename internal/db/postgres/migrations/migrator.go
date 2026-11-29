@@ -448,35 +448,41 @@ func validateAppliedMigrationMetadata(ctx context.Context, db migrationConn, mig
 		if migration.version > current {
 			break
 		}
+		if err := validateAppliedMigrationRow(ctx, db, migration); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
-		var name sql.NullString
-		var checksum sql.NullString
-		var dirty bool
-		err := db.QueryRowContext(ctx, `
+func validateAppliedMigrationRow(ctx context.Context, db migrationConn, migration migrationFile) error {
+	var name sql.NullString
+	var checksum sql.NullString
+	var dirty bool
+	err := db.QueryRowContext(ctx, `
 			SELECT name, checksum, dirty
 			FROM schema_migrations
 			WHERE version = $1`, migration.version).Scan(&name, &checksum, &dirty)
-		if err == sql.ErrNoRows {
-			return fmt.Errorf("migrations: missing metadata for applied migration %s", migration.name)
-		}
-		if err != nil {
-			return fmt.Errorf("migrations: read metadata for %s: %w", migration.name, err)
-		}
-		if dirty {
-			return fmt.Errorf("migrations: database is dirty at version %d", migration.version)
-		}
-		if !name.Valid || strings.TrimSpace(name.String) == "" {
-			return fmt.Errorf("migrations: missing name for applied migration version %03d", migration.version)
-		}
-		if name.String != migration.name {
-			return fmt.Errorf("migrations: migration version %03d name mismatch: database has %q, binary has %q", migration.version, name.String, migration.name)
-		}
-		if !checksum.Valid || strings.TrimSpace(checksum.String) == "" {
-			return fmt.Errorf("migrations: missing checksum for applied migration %s", migration.name)
-		}
-		if !migrationChecksumMatches(migration, checksum.String) {
-			return fmt.Errorf("migrations: migration %s checksum mismatch", migration.name)
-		}
+	if err == sql.ErrNoRows {
+		return fmt.Errorf("migrations: missing metadata for applied migration %s", migration.name)
+	}
+	if err != nil {
+		return fmt.Errorf("migrations: read metadata for %s: %w", migration.name, err)
+	}
+	if dirty {
+		return fmt.Errorf("migrations: database is dirty at version %d", migration.version)
+	}
+	if !name.Valid || strings.TrimSpace(name.String) == "" {
+		return fmt.Errorf("migrations: missing name for applied migration version %03d", migration.version)
+	}
+	if name.String != migration.name {
+		return fmt.Errorf("migrations: migration version %03d name mismatch: database has %q, binary has %q", migration.version, name.String, migration.name)
+	}
+	if !checksum.Valid || strings.TrimSpace(checksum.String) == "" {
+		return fmt.Errorf("migrations: missing checksum for applied migration %s", migration.name)
+	}
+	if !migrationChecksumMatches(migration, checksum.String) {
+		return fmt.Errorf("migrations: migration %s checksum mismatch", migration.name)
 	}
 	return nil
 }
@@ -704,112 +710,140 @@ func applyMigrationWithoutTransaction(ctx context.Context, db noTransactionConn,
 	return nil
 }
 
+const (
+	stateNormal = iota
+	stateSingleQuote
+	stateDoubleQuote
+	stateLineComment
+	stateBlockComment
+	stateDollarQuote
+)
+
+type sqlStatementSplitter struct {
+	input      string
+	pos        int
+	state      int
+	dollarTag  string
+	statement  strings.Builder
+	statements []string
+}
+
 func splitSQLStatements(migrationSQL string) ([]string, error) {
-	const (
-		stateNormal = iota
-		stateSingleQuote
-		stateDoubleQuote
-		stateLineComment
-		stateBlockComment
-		stateDollarQuote
-	)
-
-	var statements []string
-	var statement strings.Builder
-	state := stateNormal
-	dollarTag := ""
-
-	for i := 0; i < len(migrationSQL); i++ {
-		ch := migrationSQL[i]
-
-		switch state {
-		case stateNormal:
-			switch {
-			case ch == '\'':
-				state = stateSingleQuote
-				statement.WriteByte(ch)
-			case ch == '"':
-				state = stateDoubleQuote
-				statement.WriteByte(ch)
-			case ch == '-' && i+1 < len(migrationSQL) && migrationSQL[i+1] == '-':
-				state = stateLineComment
-				statement.WriteString("--")
-				i++
-			case ch == '/' && i+1 < len(migrationSQL) && migrationSQL[i+1] == '*':
-				state = stateBlockComment
-				statement.WriteString("/*")
-				i++
-			case ch == '$':
-				tag, ok := readDollarQuoteTag(migrationSQL[i:])
-				if ok {
-					state = stateDollarQuote
-					dollarTag = tag
-					statement.WriteString(tag)
-					i += len(tag) - 1
-				} else {
-					statement.WriteByte(ch)
-				}
-			case ch == ';':
-				trimmed := strings.TrimSpace(statement.String())
-				if trimmed != "" {
-					statements = append(statements, trimmed)
-				}
-				statement.Reset()
-			default:
-				statement.WriteByte(ch)
-			}
-		case stateSingleQuote:
-			statement.WriteByte(ch)
-			if ch == '\'' {
-				if i+1 < len(migrationSQL) && migrationSQL[i+1] == '\'' {
-					statement.WriteByte(migrationSQL[i+1])
-					i++
-					continue
-				}
-				state = stateNormal
-			}
-		case stateDoubleQuote:
-			statement.WriteByte(ch)
-			if ch == '"' {
-				if i+1 < len(migrationSQL) && migrationSQL[i+1] == '"' {
-					statement.WriteByte(migrationSQL[i+1])
-					i++
-					continue
-				}
-				state = stateNormal
-			}
-		case stateLineComment:
-			statement.WriteByte(ch)
-			if ch == '\n' {
-				state = stateNormal
-			}
-		case stateBlockComment:
-			statement.WriteByte(ch)
-			if ch == '*' && i+1 < len(migrationSQL) && migrationSQL[i+1] == '/' {
-				statement.WriteByte('/')
-				i++
-				state = stateNormal
-			}
-		case stateDollarQuote:
-			if strings.HasPrefix(migrationSQL[i:], dollarTag) {
-				statement.WriteString(dollarTag)
-				i += len(dollarTag) - 1
-				state = stateNormal
-				dollarTag = ""
-				continue
-			}
-			statement.WriteByte(ch)
-		}
+	splitter := sqlStatementSplitter{input: migrationSQL}
+	for splitter.pos < len(splitter.input) {
+		splitter.consumeNext()
+		splitter.pos++
 	}
-
-	if state == stateSingleQuote || state == stateDoubleQuote || state == stateBlockComment || state == stateDollarQuote {
+	if splitter.state == stateSingleQuote || splitter.state == stateDoubleQuote || splitter.state == stateBlockComment || splitter.state == stateDollarQuote {
 		return nil, fmt.Errorf("unterminated SQL statement")
 	}
-	trimmed := strings.TrimSpace(statement.String())
-	if trimmed != "" {
-		statements = append(statements, trimmed)
+	splitter.finishStatement()
+	return splitter.statements, nil
+}
+
+func (s *sqlStatementSplitter) consumeNext() {
+	switch s.state {
+	case stateNormal:
+		s.consumeNormal()
+	case stateSingleQuote:
+		s.consumeQuoted('\'')
+	case stateDoubleQuote:
+		s.consumeQuoted('"')
+	case stateLineComment:
+		s.statement.WriteByte(s.input[s.pos])
+		if s.input[s.pos] == '\n' {
+			s.state = stateNormal
+		}
+	case stateBlockComment:
+		s.consumeBlockComment()
+	case stateDollarQuote:
+		s.consumeDollarQuote()
 	}
-	return statements, nil
+}
+
+func (s *sqlStatementSplitter) consumeNormal() {
+	ch := s.input[s.pos]
+	switch {
+	case ch == '\'':
+		s.state = stateSingleQuote
+		s.statement.WriteByte(ch)
+	case ch == '"':
+		s.state = stateDoubleQuote
+		s.statement.WriteByte(ch)
+	case ch == '-' && s.nextIs('-'):
+		s.state = stateLineComment
+		s.statement.WriteString("--")
+		s.pos++
+	case ch == '/' && s.nextIs('*'):
+		s.state = stateBlockComment
+		s.statement.WriteString("/*")
+		s.pos++
+	case ch == '$':
+		s.consumeDollarTag()
+	case ch == ';':
+		s.finishStatement()
+	default:
+		s.statement.WriteByte(ch)
+	}
+}
+
+func (s *sqlStatementSplitter) nextIs(ch byte) bool {
+	return s.pos+1 < len(s.input) && s.input[s.pos+1] == ch
+}
+
+func (s *sqlStatementSplitter) consumeDollarTag() {
+	tag, ok := readDollarQuoteTag(s.input[s.pos:])
+	if !ok {
+		s.statement.WriteByte('$')
+		return
+	}
+	s.state = stateDollarQuote
+	s.dollarTag = tag
+	s.statement.WriteString(tag)
+	s.pos += len(tag) - 1
+}
+
+func (s *sqlStatementSplitter) consumeQuoted(quote byte) {
+	ch := s.input[s.pos]
+	s.statement.WriteByte(ch)
+	if ch != quote {
+		return
+	}
+	if s.nextIs(quote) {
+		s.statement.WriteByte(quote)
+		s.pos++
+		return
+	}
+	s.state = stateNormal
+}
+
+func (s *sqlStatementSplitter) consumeBlockComment() {
+	ch := s.input[s.pos]
+	s.statement.WriteByte(ch)
+	if ch == '*' && s.nextIs('/') {
+		s.statement.WriteByte('/')
+		s.pos++
+		s.state = stateNormal
+	}
+}
+
+func (s *sqlStatementSplitter) consumeDollarQuote() {
+	if strings.HasPrefix(s.input[s.pos:], s.dollarTag) {
+		s.statement.WriteString(s.dollarTag)
+		s.pos += len(s.dollarTag) - 1
+		s.state = stateNormal
+		s.dollarTag = ""
+		return
+	}
+	s.statement.WriteByte(s.input[s.pos])
+}
+
+func (s *sqlStatementSplitter) finishStatement() {
+	trimmed := strings.TrimSpace(s.statement.String())
+	if trimmed != "" {
+		s.statements = append(s.statements, trimmed)
+	}
+	s.statement.Reset()
 }
 
 func readDollarQuoteTag(input string) (string, bool) {

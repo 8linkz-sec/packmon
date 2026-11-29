@@ -156,60 +156,33 @@ func (s *Store) FindVulnerabilities(ctx context.Context, ecosystem, name, versio
 
 	findings := make([]domain.Finding, 0)
 	for rows.Next() {
-		var (
-			advisoryID       string
-			summary          string
-			severity         string
-			refsJSON         string
-			source           string
-			versionRangesRaw string
-			versionsRaw      string
-		)
-
-		if err := rows.Scan(&advisoryID, &summary, &severity, &refsJSON, &source, &versionRangesRaw, &versionsRaw); err != nil {
+		row, err := scanSingleVulnerabilityRow(rows, ecosystem, name)
+		if err != nil {
 			return nil, fmt.Errorf("postgres: scan vulnerability row: %w", err)
 		}
-
-		fixedVersion := extractFixedVersion(version, versionRangesRaw, ecosystem)
-		if version != "" {
-			affected, err := versionAffectedWithEcosystem(version, versionRangesRaw, versionsRaw, ecosystem)
-			if err == nil && !affected {
-				continue
-			}
-		}
-
-		title := summary
-		if title == "" {
-			title = advisoryID
-		}
-		if source == "" {
-			source = "unknown"
-		}
-		resources := buildFindingResources(advisoryID, refsJSON)
-		primaryURL := ""
-		if len(resources) > 0 {
-			primaryURL = resources[0].URL
-		}
-
-		findings = append(findings, domain.Finding{
-			Name:         name,
-			Version:      version,
-			Ecosystem:    domain.Ecosystem(ecosystem),
-			Type:         domain.FindingTypeVulnerability,
-			Severity:     domain.Severity(normalizeSeverity(severity)),
-			AdvisoryID:   advisoryID,
-			Title:        title,
-			URL:          primaryURL,
-			Resources:    resources,
-			FixedVersion: fixedVersion,
-			Source:       source,
-		})
+		findings = append(findings, findingsFromVulnerabilityRow(row, []string{version})...)
 	}
 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("postgres: iterate vulnerabilities: %w", err)
 	}
 	return findings, nil
+}
+
+func scanSingleVulnerabilityRow(scanner vulnerabilityRowScanner, ecosystem, name string) (vulnerabilityRow, error) {
+	row := vulnerabilityRow{ecosystem: ecosystem, name: name}
+	if err := scanner.Scan(
+		&row.advisoryID,
+		&row.summary,
+		&row.severity,
+		&row.refsJSON,
+		&row.source,
+		&row.versionRangesRaw,
+		&row.versionsRaw,
+	); err != nil {
+		return vulnerabilityRow{}, err
+	}
+	return row, nil
 }
 
 type packageLookupKey struct {
@@ -405,15 +378,8 @@ func upsertVulnerabilityTx(ctx context.Context, tx pgx.Tx, vuln *db.Vulnerabilit
 	if err != nil {
 		return err
 	}
-	for _, source := range vuln.Sources {
-		if strings.EqualFold(strings.TrimSpace(source.Source), "manual") {
-			if _, err := normalizeManualAdvisoryID(vuln.ID); err != nil {
-				return err
-			}
-			if _, err := normalizeManualAdvisoryID(source.SourceID); err != nil {
-				return err
-			}
-		}
+	if err := validateManualVulnerabilitySources(vuln); err != nil {
+		return err
 	}
 
 	const upsertVulnerability = `
@@ -497,6 +463,40 @@ func upsertVulnerabilityTx(ctx context.Context, tx pgx.Tx, vuln *db.Vulnerabilit
 		return fmt.Errorf("upsert vulnerability core: %w", err)
 	}
 
+	if err := upsertVulnerabilitySourcesTx(ctx, tx, vuln); err != nil {
+		return err
+	}
+
+	if err := insertVulnerabilityAliasesTx(ctx, tx, vuln); err != nil {
+		return err
+	}
+
+	if err := replaceVulnerabilityReferencesTx(ctx, tx, vuln); err != nil {
+		return err
+	}
+
+	if err := upsertAffectedPackagesTx(ctx, tx, vuln); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func validateManualVulnerabilitySources(vuln *db.Vulnerability) error {
+	for _, source := range vuln.Sources {
+		if strings.EqualFold(strings.TrimSpace(source.Source), "manual") {
+			if _, err := normalizeManualAdvisoryID(vuln.ID); err != nil {
+				return err
+			}
+			if _, err := normalizeManualAdvisoryID(source.SourceID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func upsertVulnerabilitySourcesTx(ctx context.Context, tx pgx.Tx, vuln *db.Vulnerability) error {
 	for _, source := range vuln.Sources {
 		const upsertSource = `
 				INSERT INTO vulnerability_sources (vulnerability_id, source, source_id, url, raw_json)
@@ -509,7 +509,6 @@ func upsertVulnerabilityTx(ctx context.Context, tx pgx.Tx, vuln *db.Vulnerabilit
 				WHERE vulnerability_sources.source_id IS DISTINCT FROM EXCLUDED.source_id
 				   OR vulnerability_sources.url IS DISTINCT FROM EXCLUDED.url
 				   OR vulnerability_sources.raw_json IS DISTINCT FROM EXCLUDED.raw_json`
-
 		if _, err := tx.Exec(ctx, upsertSource,
 			vuln.ID,
 			source.Source,
@@ -520,14 +519,16 @@ func upsertVulnerabilityTx(ctx context.Context, tx pgx.Tx, vuln *db.Vulnerabilit
 			return fmt.Errorf("upsert vulnerability source %s: %w", source.Source, err)
 		}
 	}
+	return nil
+}
 
+func insertVulnerabilityAliasesTx(ctx context.Context, tx pgx.Tx, vuln *db.Vulnerability) error {
 	for _, alias := range vuln.Aliases {
 		if alias.AliasID == "" {
 			continue
 		}
-		// Use composite unique constraint (vulnerability_id, alias_id)
-		// so the same alias can be linked to multiple vulnerabilities
-		// without silently moving it (ARCH-H3 fix).
+		// Use the composite unique constraint so the same alias can be linked
+		// to multiple vulnerabilities without silently moving it.
 		const insertAlias = `
 				INSERT INTO vulnerability_aliases (vulnerability_id, alias_id)
 				VALUES ($1, $2)
@@ -536,7 +537,10 @@ func upsertVulnerabilityTx(ctx context.Context, tx pgx.Tx, vuln *db.Vulnerabilit
 			return fmt.Errorf("insert alias %s: %w", alias.AliasID, err)
 		}
 	}
+	return nil
+}
 
+func replaceVulnerabilityReferencesTx(ctx context.Context, tx pgx.Tx, vuln *db.Vulnerability) error {
 	referenceSources := vulnerabilityReferenceSources(vuln)
 	if len(referenceSources) > 0 {
 		if _, err := tx.Exec(ctx, `DELETE FROM vulnerability_references WHERE vulnerability_id = $1 AND source = ANY($2)`, vuln.ID, referenceSources); err != nil {
@@ -562,7 +566,10 @@ func upsertVulnerabilityTx(ctx context.Context, tx pgx.Tx, vuln *db.Vulnerabilit
 			return fmt.Errorf("insert reference %s: %w", ref.URL, err)
 		}
 	}
+	return nil
+}
 
+func upsertAffectedPackagesTx(ctx context.Context, tx pgx.Tx, vuln *db.Vulnerability) error {
 	for _, pkg := range vuln.AffectedPackages {
 		ecosystem, err := normalizeStoredEcosystem(pkg.Ecosystem)
 		if err != nil {
@@ -587,7 +594,6 @@ func upsertVulnerabilityTx(ctx context.Context, tx pgx.Tx, vuln *db.Vulnerabilit
 					updated_at = NOW()
 				WHERE affected_packages.version_ranges IS DISTINCT FROM EXCLUDED.version_ranges
 				   OR affected_packages.versions_affected IS DISTINCT FROM EXCLUDED.versions_affected`
-
 		if _, err := tx.Exec(ctx, insertPackage,
 			vuln.ID,
 			ecosystem,
@@ -598,7 +604,6 @@ func upsertVulnerabilityTx(ctx context.Context, tx pgx.Tx, vuln *db.Vulnerabilit
 			return fmt.Errorf("insert affected package %s/%s: %w", ecosystem, name, err)
 		}
 	}
-
 	return nil
 }
 

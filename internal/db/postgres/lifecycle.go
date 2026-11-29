@@ -327,33 +327,8 @@ func (s *Store) FindLifecycleFindingsBatch(ctx context.Context, packages []db.Pa
 		now = time.Now().UTC()
 	}
 
-	type ecoName struct{ ecosystem, name string }
-	seen := make(map[ecoName]struct{}, len(packages))
-	versionMap := make(map[ecoName][]db.PackageQuery, len(packages))
-	args := make([]any, 0)
-	placeholders := make([]string, 0)
-	paramIdx := 1
-	for _, pkg := range packages {
-		ecosystem := strings.TrimSpace(pkg.Ecosystem)
-		name := normalizePackageName(ecosystem, strings.TrimSpace(pkg.Name))
-		if ecosystem == "" || name == "" {
-			continue
-		}
-		key := ecoName{ecosystem: ecosystem, name: name}
-		versionMap[key] = append(versionMap[key], db.PackageQuery{
-			Ecosystem: ecosystem,
-			Name:      name,
-			Version:   strings.TrimSpace(pkg.Version),
-		})
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		placeholders = append(placeholders, fmt.Sprintf("($%d, $%d)", paramIdx, paramIdx+1))
-		args = append(args, ecosystem, name)
-		paramIdx += 2
-	}
-	if len(placeholders) == 0 {
+	placeholders, args, versionMap := lifecycleLookupValues(packages)
+	if placeholders == "" {
 		return nil, nil
 	}
 
@@ -380,7 +355,7 @@ func (s *Store) FindLifecycleFindingsBatch(ctx context.Context, packages []db.Pa
 		FROM lifecycle_package_map m
 		INNER JOIN lifecycle_products p ON p.product_slug = m.product_slug
 		INNER JOIN lifecycle_releases r ON r.product_slug = p.product_slug
-		WHERE (m.ecosystem, m.name) IN (VALUES ` + strings.Join(placeholders, ", ") + `)
+		WHERE (m.ecosystem, m.name) IN (VALUES ` + placeholders + `)
 		ORDER BY m.ecosystem ASC, m.name ASC, p.product_slug ASC, length(r.cycle) DESC, r.cycle DESC`
 
 	rows, err := s.pool.Query(ctx, query, args...)
@@ -389,7 +364,7 @@ func (s *Store) FindLifecycleFindingsBatch(ctx context.Context, packages []db.Pa
 	}
 	defer ioutils.CloseSilently(rows)
 
-	rowsByPackage := make(map[ecoName][]lifecyclepolicy.ReleaseRow)
+	rowsByPackage := make(map[packageLookupKey][]lifecyclepolicy.ReleaseRow)
 	for rows.Next() {
 		var row lifecyclepolicy.ReleaseRow
 		if err := rows.Scan(
@@ -414,13 +389,17 @@ func (s *Store) FindLifecycleFindingsBatch(ctx context.Context, packages []db.Pa
 		); err != nil {
 			return nil, fmt.Errorf("postgres: scan lifecycle row: %w", err)
 		}
-		key := ecoName{ecosystem: row.Ecosystem, name: row.PackageName}
+		key := packageLookupKey{ecosystem: row.Ecosystem, name: row.PackageName}
 		rowsByPackage[key] = append(rowsByPackage[key], row)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("postgres: iterate lifecycle rows: %w", err)
 	}
 
+	return lifecycleFindingsForPackages(versionMap, rowsByPackage, now), nil
+}
+
+func lifecycleFindingsForPackages(versionMap map[packageLookupKey][]db.PackageQuery, rowsByPackage map[packageLookupKey][]lifecyclepolicy.ReleaseRow, now time.Time) []domain.Finding {
 	findings := make([]domain.Finding, 0)
 	for key, packageVersions := range versionMap {
 		rows := rowsByPackage[key]
@@ -434,7 +413,36 @@ func (s *Store) FindLifecycleFindingsBatch(ctx context.Context, packages []db.Pa
 			}
 		}
 	}
-	return findings, nil
+	return findings
+}
+
+func lifecycleLookupValues(packages []db.PackageQuery) (string, []any, map[packageLookupKey][]db.PackageQuery) {
+	seen := make(map[packageLookupKey]struct{}, len(packages))
+	versionMap := make(map[packageLookupKey][]db.PackageQuery, len(packages))
+	args := make([]any, 0)
+	placeholders := make([]string, 0)
+	paramIdx := 1
+	for _, pkg := range packages {
+		ecosystem := strings.TrimSpace(pkg.Ecosystem)
+		name := normalizePackageName(ecosystem, strings.TrimSpace(pkg.Name))
+		if ecosystem == "" || name == "" {
+			continue
+		}
+		key := packageLookupKey{ecosystem: ecosystem, name: name}
+		versionMap[key] = append(versionMap[key], db.PackageQuery{
+			Ecosystem: ecosystem,
+			Name:      name,
+			Version:   strings.TrimSpace(pkg.Version),
+		})
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		placeholders = append(placeholders, fmt.Sprintf("($%d, $%d)", paramIdx, paramIdx+1))
+		args = append(args, ecosystem, name)
+		paramIdx += 2
+	}
+	return strings.Join(placeholders, ", "), args, versionMap
 }
 
 func lifecyclePackageQuery(pkg db.PackageQuery) lifecyclepolicy.PackageQuery {
