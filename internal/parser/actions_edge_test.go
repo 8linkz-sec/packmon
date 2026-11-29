@@ -176,26 +176,31 @@ func TestActionsParserDeclaredVersionCommentPlacement(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pkgs, err := NewActionsParser().Parse(strings.NewReader(tt.input))
-			if err != nil {
-				t.Fatalf("Parse() error = %v", err)
-			}
-			got := map[string]string{}
-			for _, pkg := range pkgs {
-				got[pkg.Name] = pkg.DeclaredVersion
-			}
-			if len(got) != len(tt.want) {
-				t.Fatalf("packages = %+v, want names %v", pkgs, tt.want)
-			}
-			for name, declared := range tt.want {
-				actual, ok := got[name]
-				if !ok {
-					t.Fatalf("missing package %q in %+v", name, pkgs)
-				}
-				if actual != declared {
-					t.Errorf("package %q declared version = %q, want %q", name, actual, declared)
-				}
-			}
+			assertActionsDeclaredVersionCase(t, tt.input, tt.want)
 		})
+	}
+}
+
+func assertActionsDeclaredVersionCase(t *testing.T, input string, want map[string]string) {
+	t.Helper()
+	pkgs, err := NewActionsParser().Parse(strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	got := map[string]string{}
+	for _, pkg := range pkgs {
+		got[pkg.Name] = pkg.DeclaredVersion
+	}
+	if len(got) != len(want) {
+		t.Fatalf("packages = %+v, want names %v", pkgs, want)
+	}
+	for name, declared := range want {
+		actual, ok := got[name]
+		if !ok {
+			t.Fatalf("missing package %q in %+v", name, pkgs)
+		}
+		if actual != declared {
+			t.Errorf("package %q declared version = %q, want %q", name, actual, declared)
+		}
 	}
 }

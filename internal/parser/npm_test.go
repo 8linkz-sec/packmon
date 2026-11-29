@@ -149,44 +149,51 @@ func TestNPMParser_Parse(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			p := NewNPMParser()
-			pkgs, err := p.Parse(strings.NewReader(tt.input))
-
-			if tt.wantErr {
-				if err == nil {
-					t.Fatal("expected error, got nil")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if len(pkgs) != tt.wantCount {
-				t.Fatalf("got %d packages, want %d", len(pkgs), tt.wantCount)
-			}
-
-			seen := make(map[string]string, len(pkgs))
-			for _, pkg := range pkgs {
-				if pkg.Ecosystem != domain.EcosystemNPM {
-					t.Errorf("package %q has ecosystem %q, want %q", pkg.Name, pkg.Ecosystem, domain.EcosystemNPM)
-				}
-				seen[pkg.Name] = pkg.Version
-				if wantVer, ok := tt.wantPkgs[pkg.Name]; ok {
-					if pkg.Version != wantVer {
-						t.Errorf("package %q version = %q, want %q", pkg.Name, pkg.Version, wantVer)
-					}
-				} else if tt.wantPkgs != nil {
-					t.Errorf("unexpected package parsed from pnpm lock: %s@%s", pkg.Name, pkg.Version)
-				}
-			}
-			for wantName, wantVersion := range tt.wantPkgs {
-				if gotVersion, ok := seen[wantName]; !ok {
-					t.Errorf("missing package %s@%s", wantName, wantVersion)
-				} else if gotVersion != wantVersion {
-					t.Errorf("package %q version = %q, want %q", wantName, gotVersion, wantVersion)
-				}
-			}
+			assertNPMParseCase(t, tt.input, tt.wantCount, tt.wantPkgs, tt.wantErr)
 		})
+	}
+}
+
+func assertNPMParseCase(t *testing.T, input string, wantCount int, wantPkgs map[string]string, wantErr bool) {
+	t.Helper()
+	pkgs, err := NewNPMParser().Parse(strings.NewReader(input))
+	if wantErr {
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(pkgs) != wantCount {
+		t.Fatalf("got %d packages, want %d", len(pkgs), wantCount)
+	}
+	assertNPMParsedPackages(t, pkgs, wantPkgs)
+}
+
+func assertNPMParsedPackages(t *testing.T, pkgs []domain.Package, wantPkgs map[string]string) {
+	t.Helper()
+	seen := make(map[string]string, len(pkgs))
+	for _, pkg := range pkgs {
+		if pkg.Ecosystem != domain.EcosystemNPM {
+			t.Errorf("package %q has ecosystem %q, want %q", pkg.Name, pkg.Ecosystem, domain.EcosystemNPM)
+		}
+		seen[pkg.Name] = pkg.Version
+		if wantVer, ok := wantPkgs[pkg.Name]; ok {
+			if pkg.Version != wantVer {
+				t.Errorf("package %q version = %q, want %q", pkg.Name, pkg.Version, wantVer)
+			}
+		} else if wantPkgs != nil {
+			t.Errorf("unexpected package parsed from pnpm lock: %s@%s", pkg.Name, pkg.Version)
+		}
+	}
+	for wantName, wantVersion := range wantPkgs {
+		if gotVersion, ok := seen[wantName]; !ok {
+			t.Errorf("missing package %s@%s", wantName, wantVersion)
+		} else if gotVersion != wantVersion {
+			t.Errorf("package %q version = %q, want %q", wantName, gotVersion, wantVersion)
+		}
 	}
 }
 
@@ -749,33 +756,35 @@ express@^4.18.0:
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			p := NewYarnParser()
-			pkgs, err := p.Parse(strings.NewReader(tt.input))
-
-			if tt.wantErr {
-				if err == nil {
-					t.Fatal("expected error, got nil")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if len(pkgs) != tt.wantCount {
-				t.Fatalf("got %d packages, want %d", len(pkgs), tt.wantCount)
-			}
-
-			for _, pkg := range pkgs {
-				if pkg.Ecosystem != domain.EcosystemNPM {
-					t.Errorf("package %q has ecosystem %q, want %q", pkg.Name, pkg.Ecosystem, domain.EcosystemNPM)
-				}
-				if wantVer, ok := tt.wantPkgs[pkg.Name]; ok {
-					if pkg.Version != wantVer {
-						t.Errorf("package %q version = %q, want %q", pkg.Name, pkg.Version, wantVer)
-					}
-				}
-			}
+			assertYarnParseCase(t, tt.input, tt.wantCount, tt.wantPkgs, tt.wantErr)
 		})
+	}
+}
+
+func assertYarnParseCase(t *testing.T, input string, wantCount int, wantPkgs map[string]string, wantErr bool) {
+	t.Helper()
+	pkgs, err := NewYarnParser().Parse(strings.NewReader(input))
+	if wantErr {
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(pkgs) != wantCount {
+		t.Fatalf("got %d packages, want %d", len(pkgs), wantCount)
+	}
+	for _, pkg := range pkgs {
+		if pkg.Ecosystem != domain.EcosystemNPM {
+			t.Errorf("package %q has ecosystem %q, want %q", pkg.Name, pkg.Ecosystem, domain.EcosystemNPM)
+		}
+		if wantVer, ok := wantPkgs[pkg.Name]; ok {
+			if pkg.Version != wantVer {
+				t.Errorf("package %q version = %q, want %q", pkg.Name, pkg.Version, wantVer)
+			}
+		}
 	}
 }
 
@@ -909,33 +918,35 @@ packages:
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			p := NewPnpmParser()
-			pkgs, err := p.Parse(strings.NewReader(tt.input))
-
-			if tt.wantErr {
-				if err == nil {
-					t.Fatal("expected error, got nil")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if len(pkgs) != tt.wantCount {
-				t.Fatalf("got %d packages, want %d", len(pkgs), tt.wantCount)
-			}
-
-			for _, pkg := range pkgs {
-				if pkg.Ecosystem != domain.EcosystemNPM {
-					t.Errorf("package %q has ecosystem %q, want %q", pkg.Name, pkg.Ecosystem, domain.EcosystemNPM)
-				}
-				if wantVer, ok := tt.wantPkgs[pkg.Name]; ok {
-					if pkg.Version != wantVer {
-						t.Errorf("package %q version = %q, want %q", pkg.Name, pkg.Version, wantVer)
-					}
-				}
-			}
+			assertPnpmParseCase(t, tt.input, tt.wantCount, tt.wantPkgs, tt.wantErr)
 		})
+	}
+}
+
+func assertPnpmParseCase(t *testing.T, input string, wantCount int, wantPkgs map[string]string, wantErr bool) {
+	t.Helper()
+	pkgs, err := NewPnpmParser().Parse(strings.NewReader(input))
+	if wantErr {
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(pkgs) != wantCount {
+		t.Fatalf("got %d packages, want %d", len(pkgs), wantCount)
+	}
+	for _, pkg := range pkgs {
+		if pkg.Ecosystem != domain.EcosystemNPM {
+			t.Errorf("package %q has ecosystem %q, want %q", pkg.Name, pkg.Ecosystem, domain.EcosystemNPM)
+		}
+		if wantVer, ok := wantPkgs[pkg.Name]; ok {
+			if pkg.Version != wantVer {
+				t.Errorf("package %q version = %q, want %q", pkg.Name, pkg.Version, wantVer)
+			}
+		}
 	}
 }
 

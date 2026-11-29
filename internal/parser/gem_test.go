@@ -229,7 +229,11 @@ func assertParsedPackages(t *testing.T, pkgs []domain.Package, wantPkgs map[stri
 	if wantPkgs == nil {
 		return
 	}
+	assertParsedPackageVersions(t, gotPkgs, wantPkgs)
+}
 
+func assertParsedPackageVersions(t *testing.T, gotPkgs, wantPkgs map[string]string) {
+	t.Helper()
 	for name, version := range gotPkgs {
 		if _, ok := wantPkgs[name]; !ok {
 			t.Errorf("unexpected package %q version %q", name, version)
