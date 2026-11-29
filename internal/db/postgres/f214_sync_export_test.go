@@ -62,18 +62,7 @@ func TestF214ExportSyncDatasetsReturnsNoPartialPageAndStableErrorPriority(t *tes
 				t.Fatalf("exportSyncDatasets() on error = %#v, want no partial datasets", got)
 			}
 			close(calls)
-			var called []int
-			for call := range calls {
-				called = append(called, call.dataset)
-				wantOffset := []int{11, 22, 33, 44}[call.dataset]
-				if call.offset != wantOffset || call.limit != 10 || !call.snapshot.Equal(snapshot) || call.xid != 4242 {
-					t.Errorf("dataset %d inputs = offset:%d limit:%d snapshot:%v xid:%d, want %d/10/%v/4242", call.dataset, call.offset, call.limit, call.snapshot, call.xid, wantOffset, snapshot)
-				}
-			}
-			slices.Sort(called)
-			if !slices.Equal(called, []int{0, 1, 2, 3}) {
-				t.Fatalf("dataset calls = %v, want all four exporters to finish", called)
-			}
+			assertF214DatasetCalls(t, calls, snapshot)
 		})
 	}
 
@@ -94,6 +83,22 @@ func TestF214ExportSyncDatasetsReturnsNoPartialPageAndStableErrorPriority(t *tes
 			t.Fatalf("exportSyncDatasets() error = %v, want first dataset error %v", err, errs[0])
 		}
 	})
+}
+
+func assertF214DatasetCalls(t *testing.T, calls <-chan f214DatasetCall, snapshot time.Time) {
+	t.Helper()
+	var called []int
+	for call := range calls {
+		called = append(called, call.dataset)
+		wantOffset := []int{11, 22, 33, 44}[call.dataset]
+		if call.offset != wantOffset || call.limit != 10 || !call.snapshot.Equal(snapshot) || call.xid != 4242 {
+			t.Errorf("dataset %d inputs = offset:%d limit:%d snapshot:%v xid:%d, want %d/10/%v/4242", call.dataset, call.offset, call.limit, call.snapshot, call.xid, wantOffset, snapshot)
+		}
+	}
+	slices.Sort(called)
+	if !slices.Equal(called, []int{0, 1, 2, 3}) {
+		t.Fatalf("dataset calls = %v, want all four exporters to finish", called)
+	}
 }
 
 func TestF214ExportSyncDatasetsSkipsCompletedDatasets(t *testing.T) {
