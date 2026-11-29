@@ -424,38 +424,12 @@ func printOutdatedReport(report outdatedReport) {
 		rows = append(rows, sanitizeOutdatedTerminalRow(r))
 	}
 
-	// Compute column widths.
-	maxName, maxInst, maxLat, maxEco, maxScope, maxRel, maxVia, maxFlags := 7, 9, 6, 9, 5, 8, 3, 5
-	for _, r := range rows {
-		if len(r.Name) > maxName {
-			maxName = len(r.Name)
-		}
-		if len(r.Installed) > maxInst {
-			maxInst = len(r.Installed)
-		}
-		if len(r.Latest) > maxLat {
-			maxLat = len(r.Latest)
-		}
-		if len(r.Ecosystem) > maxEco {
-			maxEco = len(r.Ecosystem)
-		}
-		if len(r.Scope) > maxScope {
-			maxScope = len(r.Scope)
-		}
-		if len(r.Relation) > maxRel {
-			maxRel = len(r.Relation)
-		}
-		if len(r.Via) > maxVia {
-			maxVia = len(r.Via)
-		}
-		if len(r.Flags) > maxFlags {
-			maxFlags = len(r.Flags)
-		}
-	}
+	widths := outdatedReportWidths(rows)
 
 	gap := "  "
 	fmtStr := fmt.Sprintf("%%-%ds%s%%-%ds%s%%-%ds%s%%-%ds%s%%-%ds%s%%-%ds%s%%-%ds%s%%-%ds%s%%s\n",
-		maxName, gap, maxInst, gap, maxLat, gap, maxEco, gap, maxScope, gap, maxRel, gap, maxVia, gap, maxFlags, gap)
+		widths.name, gap, widths.installed, gap, widths.latest, gap, widths.ecosystem, gap,
+		widths.scope, gap, widths.relation, gap, widths.via, gap, widths.flags, gap)
 
 	fmt.Println()
 	fmt.Printf(fmtStr, "PACKAGE", "INSTALLED", "LATEST", "ECOSYSTEM", "SCOPE", "RELATION", "VIA", "FLAGS", "LOCKFILE")
@@ -468,6 +442,25 @@ func printOutdatedReport(report outdatedReport) {
 		fmt.Printf(", %d unknown", report.Unknown)
 	}
 	fmt.Printf(" (%d total)\n", report.Total)
+}
+
+type outdatedWidths struct {
+	name, installed, latest, ecosystem, scope, relation, via, flags int
+}
+
+func outdatedReportWidths(rows []outdatedRow) outdatedWidths {
+	widths := outdatedWidths{name: 7, installed: 9, latest: 6, ecosystem: 9, scope: 5, relation: 8, via: 3, flags: 5}
+	for _, row := range rows {
+		widths.name = max(widths.name, len(row.Name))
+		widths.installed = max(widths.installed, len(row.Installed))
+		widths.latest = max(widths.latest, len(row.Latest))
+		widths.ecosystem = max(widths.ecosystem, len(row.Ecosystem))
+		widths.scope = max(widths.scope, len(row.Scope))
+		widths.relation = max(widths.relation, len(row.Relation))
+		widths.via = max(widths.via, len(row.Via))
+		widths.flags = max(widths.flags, len(row.Flags))
+	}
+	return widths
 }
 
 func sanitizeOutdatedTerminalRow(r outdatedRow) outdatedRow {

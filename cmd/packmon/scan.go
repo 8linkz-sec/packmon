@@ -113,68 +113,11 @@ packages, supply-chain risk findings, and lifecycle risks.`,
 				KeepSBOM:     flagKeepSBOM,
 				SBOMOnly:     flagSBOMOnly,
 			}
-			if err := rejectHookWithReportModes(flagHook, map[string]bool{
-				reportModeListPackages: flagListPackages,
-				reportModeOutdated:     flagOutdated,
-				reportModeListAll:      flagListAll,
-				"--auto-sbom":          flagAutoSBOM,
-			}); err != nil {
-				return withExitCode(ExitOperational, err)
-			}
-			if err := validateAutoSBOMFlags(auto, scanFlags, args); err != nil {
-				return withExitCode(ExitOperational, err)
-			}
-			if flagAutoSBOM {
-				if flagListPackages || flagOutdated {
-					return withExitCode(ExitOperational, fmt.Errorf("--auto-sbom cannot be combined with --list-packages or --outdated"))
-				}
-				return runAutoSBOMCommand(cmd, args, scanFlags, auto)
-			}
-			if err := validateScanReportModeFlags(flagListPackages, flagOutdated, flagListAll); err != nil {
-				return withExitCode(ExitOperational, err)
-			}
-			if flagListAllOffline && !flagListAll {
-				return withExitCode(ExitOperational, fmt.Errorf("--list-all-offline can only be used with --list-all"))
-			}
-			if flagListPackages {
-				settings, err := resolveSingleTargetScanSettings(cmd, args, scanFlags, reportModeListPackages)
-				if err != nil {
-					return err
-				}
-				return withDefaultExitCode(ExitOperational, runListPackagesWithSettings(settings))
-			}
-			if flagOutdated {
-				settings, err := resolveSingleTargetScanSettings(cmd, args, scanFlags, reportModeOutdated)
-				if err != nil {
-					return err
-				}
-				return withDefaultExitCode(ExitOperational, runOutdatedWithOptions([]string{settings.Path}, outdatedOptions{
-					Context:        cmd.Context(),
-					Ecosystems:     strings.Join(settings.Ecosystems, ","),
-					MaxDepth:       settings.MaxDepth,
-					IncludeDev:     true,
-					OutputHTML:     settings.OutputHTML,
-					Quiet:          settings.Quiet,
-					SBOMFiles:      settings.SBOMFiles,
-					Timeout:        settings.Timeout,
-					LatestRegistry: settings.LatestRegistry,
-				}))
-			}
-			if flagListAll {
-				settings, err := resolveSingleTargetScanSettings(cmd, args, scanFlags, reportModeListAll)
-				if err != nil {
-					return err
-				}
-				exitCode, err := runListAll(cmd.Context(), settings)
-				if err != nil {
-					return withDefaultExitCode(ExitOperational, err)
-				}
-				if exitCode != ExitOK {
-					os.Exit(exitCode)
-				}
-				return nil
-			}
-			return runScanCommand(cmd, args, scanFlags)
+			return runScanCommandModes(cmd, args, scanFlags, auto, scanCommandModes{
+				listPackages: flagListPackages,
+				outdated:     flagOutdated,
+				listAll:      flagListAll,
+			})
 		},
 	}
 
@@ -211,6 +154,85 @@ packages, supply-chain risk findings, and lifecycle risks.`,
 	f.BoolVar(&flagHook, "hook", false, "run as the packmon-managed Git hook: refuse report files and a local database inside the repository")
 
 	return cmd
+}
+
+type scanCommandModes struct {
+	listPackages bool
+	outdated     bool
+	listAll      bool
+}
+
+func runScanCommandModes(cmd *cobra.Command, args []string, scanFlags scanFlagValues, auto autoSBOMFlags, modes scanCommandModes) error {
+	if err := rejectHookWithReportModes(scanFlags.Hook, map[string]bool{
+		reportModeListPackages: modes.listPackages,
+		reportModeOutdated:     modes.outdated,
+		reportModeListAll:      modes.listAll,
+		"--auto-sbom":          auto.Enabled,
+	}); err != nil {
+		return withExitCode(ExitOperational, err)
+	}
+	if err := validateAutoSBOMFlags(auto, scanFlags, args); err != nil {
+		return withExitCode(ExitOperational, err)
+	}
+	if auto.Enabled {
+		if modes.listPackages || modes.outdated {
+			return withExitCode(ExitOperational, fmt.Errorf("--auto-sbom cannot be combined with --list-packages or --outdated"))
+		}
+		return runAutoSBOMCommand(cmd, args, scanFlags, auto)
+	}
+	if err := validateScanReportModeFlags(modes.listPackages, modes.outdated, modes.listAll); err != nil {
+		return withExitCode(ExitOperational, err)
+	}
+	if scanFlags.ListAllOffline && !modes.listAll {
+		return withExitCode(ExitOperational, fmt.Errorf("--list-all-offline can only be used with --list-all"))
+	}
+	if modes.listPackages {
+		settings, err := resolveSingleTargetScanSettings(cmd, args, scanFlags, reportModeListPackages)
+		if err != nil {
+			return err
+		}
+		return withDefaultExitCode(ExitOperational, runListPackagesWithSettings(settings))
+	}
+	if modes.outdated {
+		return runOutdatedReportMode(cmd, args, scanFlags)
+	}
+	if modes.listAll {
+		return runListAllReportMode(cmd, args, scanFlags)
+	}
+	return runScanCommand(cmd, args, scanFlags)
+}
+
+func runOutdatedReportMode(cmd *cobra.Command, args []string, scanFlags scanFlagValues) error {
+	settings, err := resolveSingleTargetScanSettings(cmd, args, scanFlags, reportModeOutdated)
+	if err != nil {
+		return err
+	}
+	return withDefaultExitCode(ExitOperational, runOutdatedWithOptions([]string{settings.Path}, outdatedOptions{
+		Context:        cmd.Context(),
+		Ecosystems:     strings.Join(settings.Ecosystems, ","),
+		MaxDepth:       settings.MaxDepth,
+		IncludeDev:     true,
+		OutputHTML:     settings.OutputHTML,
+		Quiet:          settings.Quiet,
+		SBOMFiles:      settings.SBOMFiles,
+		Timeout:        settings.Timeout,
+		LatestRegistry: settings.LatestRegistry,
+	}))
+}
+
+func runListAllReportMode(cmd *cobra.Command, args []string, scanFlags scanFlagValues) error {
+	settings, err := resolveSingleTargetScanSettings(cmd, args, scanFlags, reportModeListAll)
+	if err != nil {
+		return err
+	}
+	exitCode, err := runListAll(cmd.Context(), settings)
+	if err != nil {
+		return withDefaultExitCode(ExitOperational, err)
+	}
+	if exitCode != ExitOK {
+		os.Exit(exitCode)
+	}
+	return nil
 }
 
 func validateScanReportModeFlags(listPackages, outdated, listAll bool) error {
@@ -495,29 +517,27 @@ func runScanCommand(cmd *cobra.Command, args []string, flags scanFlagValues) err
 		return withExitCode(ExitOperational, errMultiTargetScanOutput())
 	}
 
-	// Resolve (and, for a hook scan, guard) every target before the first one
-	// is scanned, so a refused destination stops the run up front.
-	targetSettings := make([]scanSettings, 0, len(targets))
-	for _, target := range targets {
-		settings, err := resolveScanSettings(cmd, cfg, target, flags)
-		if err != nil {
-			return withExitCode(ExitOperational, err)
-		}
-		settings, err = applyHookScanWriteGuard(cmd, settings, flags, os.Stderr)
-		if err != nil {
-			return withExitCode(ExitOperational, err)
-		}
-		if flags.Hook && len(targets) > 1 && hasScanOutputArtifactSettings(settings) {
-			return withExitCode(ExitOperational, errMultiTargetScanOutput())
-		}
-		targetSettings = append(targetSettings, settings)
+	targetSettings, err := resolveScanTargetSettings(cmd, cfg, flags, targets)
+	if err != nil {
+		return withExitCode(ExitOperational, err)
 	}
 
+	finalExitCode, err := runScanTargets(cmd.Context(), targets, targetSettings, flags.Quiet)
+	if err != nil {
+		return err
+	}
+	if finalExitCode != ExitOK {
+		os.Exit(finalExitCode)
+	}
+	return nil
+}
+
+func runScanTargets(ctx context.Context, targets []scanTarget, targetSettings []scanSettings, quiet bool) (int, error) {
 	finalExitCode := ExitOK
 	for i, target := range targets {
 		settings := targetSettings[i]
 
-		if len(targets) > 1 && !flags.Quiet {
+		if len(targets) > 1 && !quiet {
 			if i > 0 {
 				fmt.Println()
 			}
@@ -525,17 +545,34 @@ func runScanCommand(cmd *cobra.Command, args []string, flags scanFlagValues) err
 			fmt.Printf("Path: %s\n\n", target.Path)
 		}
 
-		exitCode, err := runSingleScan(cmd.Context(), settings)
+		exitCode, err := runSingleScan(ctx, settings)
 		if err != nil {
-			return withExitCode(exitCode, err)
+			return ExitOK, withExitCode(exitCode, err)
 		}
 		finalExitCode = worstExitCode(finalExitCode, exitCode)
 	}
+	return finalExitCode, nil
+}
 
-	if finalExitCode != ExitOK {
-		os.Exit(finalExitCode)
+func resolveScanTargetSettings(cmd *cobra.Command, cfg *cliConfig, flags scanFlagValues, targets []scanTarget) ([]scanSettings, error) {
+	// Guard every target before scanning the first one, so a refused output
+	// destination stops the entire run up front.
+	targetSettings := make([]scanSettings, 0, len(targets))
+	for _, target := range targets {
+		settings, err := resolveScanSettings(cmd, cfg, target, flags)
+		if err != nil {
+			return nil, err
+		}
+		settings, err = applyHookScanWriteGuard(cmd, settings, flags, os.Stderr)
+		if err != nil {
+			return nil, err
+		}
+		if flags.Hook && len(targets) > 1 && hasScanOutputArtifactSettings(settings) {
+			return nil, errMultiTargetScanOutput()
+		}
+		targetSettings = append(targetSettings, settings)
 	}
-	return nil
+	return targetSettings, nil
 }
 
 func errMultiTargetScanOutput() error {
@@ -591,14 +628,8 @@ func exitCodeSeverity(code int) int {
 }
 
 func buildScanTargets(cfg *cliConfig, args []string, flags scanFlagValues) ([]scanTarget, error) {
-	if flags.All && strings.TrimSpace(flags.Repo) != "" {
-		return nil, fmt.Errorf("--all and --repo cannot be used together")
-	}
-	if flags.All && len(args) > 0 {
-		return nil, fmt.Errorf("positional PATH cannot be used with --all")
-	}
-	if strings.TrimSpace(flags.Repo) != "" && len(args) > 0 {
-		return nil, fmt.Errorf("positional PATH cannot be used with --repo")
+	if err := validateScanTargetSelection(flags, args); err != nil {
+		return nil, err
 	}
 
 	if flags.All {
@@ -637,6 +668,19 @@ func buildScanTargets(cfg *cliConfig, args []string, flags scanFlagValues) ([]sc
 		path = args[0]
 	}
 	return []scanTarget{{Name: scanTargetDisplayName(path), Path: path}}, nil
+}
+
+func validateScanTargetSelection(flags scanFlagValues, args []string) error {
+	if flags.All && strings.TrimSpace(flags.Repo) != "" {
+		return fmt.Errorf("--all and --repo cannot be used together")
+	}
+	if flags.All && len(args) > 0 {
+		return fmt.Errorf("positional PATH cannot be used with --all")
+	}
+	if strings.TrimSpace(flags.Repo) != "" && len(args) > 0 {
+		return fmt.Errorf("positional PATH cannot be used with --repo")
+	}
+	return nil
 }
 
 // scanTargetDisplayName names a scan target after the directory it points at.

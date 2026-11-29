@@ -748,32 +748,37 @@ func npmParentDependencyRangesWithLookup(ctx context.Context, childName string, 
 	seen := make(map[string]struct{})
 	out := make([]string, 0, len(parents))
 	for _, parent := range parents {
-		if parent.Ecosystem != "" && parent.Ecosystem != domain.EcosystemNPM {
+		constraint := npmParentDependencyRange(ctx, childName, parent, lookup)
+		if constraint == "" {
 			continue
 		}
-		parentName := strings.TrimSpace(parent.Name)
-		parentVersion := strings.TrimSpace(parent.Version)
-		if parentName == "" || parentVersion == "" {
-			continue
-		}
-		meta, ok := lookup.fetchNPMMetadata(ctx, parentName)
-		if !ok {
-			continue
-		}
-		manifest, ok := meta.Versions[parentVersion]
-		if !ok {
-			continue
-		}
-		if constraint := npmDependencyConstraint(manifest, childName); constraint != "" {
-			if _, duplicate := seen[constraint]; duplicate {
-				continue
-			}
+		if _, duplicate := seen[constraint]; !duplicate {
 			seen[constraint] = struct{}{}
 			out = append(out, constraint)
 		}
 	}
 	sort.Strings(out)
 	return out
+}
+
+func npmParentDependencyRange(ctx context.Context, childName string, parent domain.PackageParent, lookup packageUpdateLookup) string {
+	if parent.Ecosystem != "" && parent.Ecosystem != domain.EcosystemNPM {
+		return ""
+	}
+	parentName := strings.TrimSpace(parent.Name)
+	parentVersion := strings.TrimSpace(parent.Version)
+	if parentName == "" || parentVersion == "" {
+		return ""
+	}
+	meta, ok := lookup.fetchNPMMetadata(ctx, parentName)
+	if !ok {
+		return ""
+	}
+	manifest, ok := meta.Versions[parentVersion]
+	if !ok {
+		return ""
+	}
+	return npmDependencyConstraint(manifest, childName)
 }
 
 func npmDependencyConstraint(manifest npmVersionManifest, childName string) string {
@@ -850,19 +855,7 @@ func resolveLatestWithWorkerPool[T any](ctx context.Context, items []T, resolve 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for idx := range jobs {
-				if ctx.Err() != nil {
-					continue
-				}
-				func() {
-					defer func() {
-						if recover() != nil {
-							results[idx] = failedLatestStatus()
-						}
-					}()
-					results[idx] = resolve(ctx, items[idx])
-				}()
-			}
+			runLatestLookupWorker(ctx, jobs, items, resolve, results)
 		}()
 	}
 
@@ -877,6 +870,24 @@ sendJobs:
 	close(jobs)
 	wg.Wait()
 	return results
+}
+
+func runLatestLookupWorker[T any](ctx context.Context, jobs <-chan int, items []T, resolve func(context.Context, T) packageLatestStatus, results []packageLatestStatus) {
+	for idx := range jobs {
+		if ctx.Err() != nil {
+			continue
+		}
+		results[idx] = resolveLatestLookupItem(ctx, items[idx], resolve)
+	}
+}
+
+func resolveLatestLookupItem[T any](ctx context.Context, item T, resolve func(context.Context, T) packageLatestStatus) (result packageLatestStatus) {
+	defer func() {
+		if recover() != nil {
+			result = failedLatestStatus()
+		}
+	}()
+	return resolve(ctx, item)
 }
 
 func latestLookupWorkerCount(itemCount int) int {

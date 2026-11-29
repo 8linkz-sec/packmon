@@ -432,36 +432,7 @@ func buildListAllPackageReportWithOptions(parent context.Context, packages []lis
 	// with per-request timeouts; the phase has no deadline.
 	ctx, phase := withRegistryLookupPhase(parent, timeoutSeconds)
 
-	latest := make([]packageLatestStatus, len(packages))
-	if options.Offline {
-		for i := range latest {
-			latest[i] = packageLatestStatus{Latest: "unknown", Update: "-", Unknown: true}
-		}
-	} else {
-		ecosystems := make([]domain.Ecosystem, 0, len(packages))
-		for _, p := range packages {
-			ecosystems = append(ecosystems, p.Ecosystem)
-		}
-		announceLookupPhaseWithCounts(os.Stderr, len(packages), countSlowLookups(ecosystems), options.Quiet)
-		lookup := newCachedPackageUpdateLookupWithResolver(options.resolver)
-		// Scoped to this call only: a hung docker daemon must not block the
-		// whole lookup phase, which otherwise carries no deadline.
-		localDockerDigests := func() map[string]string {
-			ctx, cancel := perRequestLookupContext(ctx)
-			defer cancel()
-			return inspectLocalDockerDigestsFn(ctx, packages)
-		}()
-		var dockerDigestLookup dockerDigestResolver
-		if listAllContainsDockerPackage(packages) {
-			dockerDigestLookup = newCachedDockerDigestLookup(newDockerRegistryClientWithMirrors(options.resolver.latestRegistry))
-		}
-		progress := startLookupProgress(os.Stderr, len(packages), options.Quiet, lookupProgressInterval)
-		latest = resolveLatestWithWorkerPool(ctx, packages, func(ctx context.Context, p listAllPackage) packageLatestStatus {
-			defer progress.increment()
-			return resolveListAllLatestWithCachedDockerLookup(ctx, p, lookup, localDockerDigests, dockerDigestLookup)
-		})
-		progress.stop()
-	}
+	latest := listAllLatestStatuses(ctx, packages, options)
 
 	// Index vulnerability findings by ecosystem+name+version for the VULN column.
 	vulnSet := make(map[string]struct{})
@@ -483,50 +454,7 @@ func buildListAllPackageReportWithOptions(parent context.Context, packages []lis
 		Offline:           options.Offline,
 	}
 	for i, p := range packages {
-		lat := latest[i]
-		latestCol := lat.Latest
-		update := lat.Update
-		if latestCol == "" {
-			latestCol = "unknown"
-		}
-		if update == "" {
-			update = "-"
-		}
-		if lat.Unknown {
-			report.Unknown++
-		}
-		if update == "yes" {
-			report.WithUpdates++
-		}
-
-		vuln := "-"
-		if _, ok := vulnSet[string(p.Ecosystem)+"/"+p.Name+"@"+p.Version]; ok {
-			vuln = "yes"
-			report.Vulnerable++
-		}
-
-		status := packageStatusFromListAllPackage(p)
-		scope := packageStatusScope(status)
-		report.ScopeCounts[scope]++
-		installed := p.Version
-		if strings.TrimSpace(installed) == "" {
-			installed = "-"
-		}
-		report.Rows = append(report.Rows, listAllRow{
-			Name:       p.Name,
-			Installed:  installed,
-			Latest:     latestCol,
-			LatestCopy: lat.LatestCopy,
-			Update:     update,
-			Ecosystem:  string(p.Ecosystem),
-			Source:     listAllPackageSource(p),
-			Scope:      scope,
-			Relation:   packageStatusRelation(status),
-			Via:        strings.Join(p.Via, ", "),
-			Flags:      packageStatusFlags(status),
-			Vuln:       vuln,
-			LockFile:   p.LockFile,
-		})
+		appendListAllReportRow(&report, p, latest[i], vulnSet)
 	}
 
 	// Sort: ecosystem, then name, then version.
@@ -543,6 +471,86 @@ func buildListAllPackageReportWithOptions(parent context.Context, packages []lis
 	appendLookupPhaseWarnings(&report, phase, ctx.Err() != nil)
 
 	return report
+}
+
+func appendListAllReportRow(report *listAllPackageReport, p listAllPackage, lat packageLatestStatus, vulnSet map[string]struct{}) {
+	latestCol := lat.Latest
+	update := lat.Update
+	if latestCol == "" {
+		latestCol = "unknown"
+	}
+	if update == "" {
+		update = "-"
+	}
+	if lat.Unknown {
+		report.Unknown++
+	}
+	if update == "yes" {
+		report.WithUpdates++
+	}
+
+	vuln := "-"
+	if _, ok := vulnSet[string(p.Ecosystem)+"/"+p.Name+"@"+p.Version]; ok {
+		vuln = "yes"
+		report.Vulnerable++
+	}
+
+	status := packageStatusFromListAllPackage(p)
+	scope := packageStatusScope(status)
+	report.ScopeCounts[scope]++
+	installed := p.Version
+	if strings.TrimSpace(installed) == "" {
+		installed = "-"
+	}
+	report.Rows = append(report.Rows, listAllRow{
+		Name:       p.Name,
+		Installed:  installed,
+		Latest:     latestCol,
+		LatestCopy: lat.LatestCopy,
+		Update:     update,
+		Ecosystem:  string(p.Ecosystem),
+		Source:     listAllPackageSource(p),
+		Scope:      scope,
+		Relation:   packageStatusRelation(status),
+		Via:        strings.Join(p.Via, ", "),
+		Flags:      packageStatusFlags(status),
+		Vuln:       vuln,
+		LockFile:   p.LockFile,
+	})
+}
+
+func listAllLatestStatuses(ctx context.Context, packages []listAllPackage, options listAllPackageReportOptions) []packageLatestStatus {
+	latest := make([]packageLatestStatus, len(packages))
+	if options.Offline {
+		for i := range latest {
+			latest[i] = packageLatestStatus{Latest: "unknown", Update: "-", Unknown: true}
+		}
+		return latest
+	}
+	ecosystems := make([]domain.Ecosystem, 0, len(packages))
+	for _, p := range packages {
+		ecosystems = append(ecosystems, p.Ecosystem)
+	}
+	announceLookupPhaseWithCounts(os.Stderr, len(packages), countSlowLookups(ecosystems), options.Quiet)
+	lookup := newCachedPackageUpdateLookupWithResolver(options.resolver)
+	// Scoped to this call only: a hung docker daemon must not block the
+	// whole lookup phase, which otherwise carries no deadline.
+	localDockerDigests := func() map[string]string {
+		ctx, cancel := perRequestLookupContext(ctx)
+		defer cancel()
+		return inspectLocalDockerDigestsFn(ctx, packages)
+	}()
+	var dockerDigestLookup dockerDigestResolver
+	if listAllContainsDockerPackage(packages) {
+		dockerDigestLookup = newCachedDockerDigestLookup(newDockerRegistryClientWithMirrors(options.resolver.latestRegistry))
+	}
+	progress := startLookupProgress(os.Stderr, len(packages), options.Quiet, lookupProgressInterval)
+	latest = resolveLatestWithWorkerPool(ctx, packages, func(ctx context.Context, p listAllPackage) packageLatestStatus {
+		defer progress.increment()
+		return resolveListAllLatestWithCachedDockerLookup(ctx, p, lookup, localDockerDigests, dockerDigestLookup)
+	})
+	progress.stop()
+	return latest
 }
 
 // appendLookupPhaseWarnings records the phase counters on the report and emits
@@ -788,35 +796,11 @@ func resolveDockerImageStatusWithDigestResolver(ctx context.Context, p listAllPa
 		registryClient = newDockerRegistryClientFunc(nil)
 	}
 	if ref.Digest {
-		tagRef, ok := dockerTagRefFromPinnedRef(ref)
-		if !ok {
-			return packageLatestStatus{Latest: "-", Update: "pinned"}
-		}
-		currentDigest, err := registryClient.ResolveDigest(ctx, tagRef)
-		if err != nil {
-			// An attempted resolution that errored, not a deliberate skip --
-			// counts toward the honest-warning accounting unless it is a
-			// client-side policy rejection (never reached the network) or the
-			// phase context was itself canceled (the user's decision, not a
-			// failure).
-			if !errors.Is(err, dockerimage.ErrRegistryUnsupported) && ctx.Err() == nil {
-				registryLookupPhaseFrom(ctx).recordRefusal()
-			}
-			return packageLatestStatus{Latest: "-", Update: "pinned"}
-		}
-		if currentDigest == "" {
-			return packageLatestStatus{Latest: "-", Update: "pinned"}
-		}
-		if !strings.EqualFold(currentDigest, ref.Reference) {
-			return packageLatestStatus{Latest: shortDigest(currentDigest), LatestCopy: currentDigest, Update: "yes"}
-		}
-		return packageLatestStatus{Latest: shortDigest(currentDigest), LatestCopy: currentDigest, Update: "pinned"}
+		return resolvePinnedDockerImageStatus(ctx, ref, registryClient)
 	}
 	remoteDigest, err := registryClient.ResolveDigest(ctx, ref)
 	if err != nil {
-		if !errors.Is(err, dockerimage.ErrRegistryUnsupported) && ctx.Err() == nil {
-			registryLookupPhaseFrom(ctx).recordRefusal()
-		}
+		recordDockerDigestRefusal(ctx, err)
 		return packageLatestStatus{Latest: "unknown", Update: "unknown", Unknown: true}
 	}
 	if remoteDigest == "" {
@@ -841,6 +825,32 @@ func resolveDockerImageStatusWithDigestResolver(ctx context.Context, p listAllPa
 		return packageLatestStatus{Latest: shortDigest(remoteDigest), LatestCopy: remoteDigest, Update: "yes"}
 	}
 	return packageLatestStatus{Latest: shortDigest(remoteDigest), LatestCopy: remoteDigest, Update: "-"}
+}
+
+func resolvePinnedDockerImageStatus(ctx context.Context, ref dockerimage.Ref, registryClient dockerDigestResolver) packageLatestStatus {
+	tagRef, ok := dockerTagRefFromPinnedRef(ref)
+	if !ok {
+		return packageLatestStatus{Latest: "-", Update: "pinned"}
+	}
+	currentDigest, err := registryClient.ResolveDigest(ctx, tagRef)
+	if err != nil {
+		// Only a failed network attempt counts toward incomplete lookup warnings.
+		recordDockerDigestRefusal(ctx, err)
+		return packageLatestStatus{Latest: "-", Update: "pinned"}
+	}
+	if currentDigest == "" {
+		return packageLatestStatus{Latest: "-", Update: "pinned"}
+	}
+	if !strings.EqualFold(currentDigest, ref.Reference) {
+		return packageLatestStatus{Latest: shortDigest(currentDigest), LatestCopy: currentDigest, Update: "yes"}
+	}
+	return packageLatestStatus{Latest: shortDigest(currentDigest), LatestCopy: currentDigest, Update: "pinned"}
+}
+
+func recordDockerDigestRefusal(ctx context.Context, err error) {
+	if !errors.Is(err, dockerimage.ErrRegistryUnsupported) && ctx.Err() == nil {
+		registryLookupPhaseFrom(ctx).recordRefusal()
+	}
 }
 
 func dockerRefFromListAllPackage(p listAllPackage) (dockerimage.Ref, bool) {
@@ -1330,15 +1340,7 @@ func listAllRowFindingKey(row listAllRow) string {
 }
 
 func listAllScopeSummaries(report listAllPackageReport) []listAllScopeSummary {
-	counts := report.ScopeCounts
-	if len(counts) == 0 && len(report.Rows) > 0 {
-		counts = make(map[string]int)
-		for _, row := range report.Rows {
-			if strings.TrimSpace(row.Scope) != "" {
-				counts[row.Scope]++
-			}
-		}
-	}
+	counts := listAllScopeCounts(report)
 	if len(counts) == 0 {
 		return nil
 	}
@@ -1365,6 +1367,19 @@ func listAllScopeSummaries(report listAllPackageReport) []listAllScopeSummary {
 		out = append(out, listAllScopeSummary{Scope: scope, Count: counts[scope]})
 	}
 	return out
+}
+
+func listAllScopeCounts(report listAllPackageReport) map[string]int {
+	counts := report.ScopeCounts
+	if len(counts) == 0 && len(report.Rows) > 0 {
+		counts = make(map[string]int)
+		for _, row := range report.Rows {
+			if strings.TrimSpace(row.Scope) != "" {
+				counts[row.Scope]++
+			}
+		}
+	}
+	return counts
 }
 
 func listAllOperationalStatus(status string) string {
