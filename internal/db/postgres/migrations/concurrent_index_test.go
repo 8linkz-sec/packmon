@@ -134,27 +134,7 @@ func TestEmbeddedConcurrentIndexBuildsAreRecognized(t *testing.T) {
 	concurrentCreate := regexp.MustCompile(`(?is)^CREATE\b.*\bCONCURRENTLY\b`)
 	seen := map[string]bool{}
 	for _, migration := range migrations {
-		statements, err := splitSQLStatements(migration.sql)
-		if err != nil {
-			t.Fatalf("split %s: %v", migration.name, err)
-		}
-		for _, statement := range statements {
-			body, ok := stripLeadingSQLComments(statement)
-			if !ok || !concurrentCreate.MatchString(body) {
-				continue
-			}
-			if migrationRunsInTransaction(migration) {
-				t.Fatalf("%s builds an index concurrently inside a transaction: %q", migration.name, body)
-			}
-			build, ok := parseConcurrentIndexBuild(statement)
-			if !ok {
-				t.Fatalf("%s: concurrent index build is not recognized by the invalid-index guard: %q", migration.name, body)
-			}
-			if seen[build.name] {
-				t.Fatalf("%s: concurrent index %s is built by more than one migration", migration.name, build.name)
-			}
-			seen[build.name] = true
-		}
+		assertConcurrentIndexBuildsRecognized(t, migration, concurrentCreate, seen)
 	}
 	for _, name := range []string{
 		"idx_affected_packages_updated_at",
@@ -165,6 +145,31 @@ func TestEmbeddedConcurrentIndexBuildsAreRecognized(t *testing.T) {
 		if !seen[name] {
 			t.Fatalf("concurrent index %s not found among embedded migrations; seen %v", name, seen)
 		}
+	}
+}
+
+func assertConcurrentIndexBuildsRecognized(t *testing.T, migration migrationFile, concurrentCreate *regexp.Regexp, seen map[string]bool) {
+	t.Helper()
+	statements, err := splitSQLStatements(migration.sql)
+	if err != nil {
+		t.Fatalf("split %s: %v", migration.name, err)
+	}
+	for _, statement := range statements {
+		body, ok := stripLeadingSQLComments(statement)
+		if !ok || !concurrentCreate.MatchString(body) {
+			continue
+		}
+		if migrationRunsInTransaction(migration) {
+			t.Fatalf("%s builds an index concurrently inside a transaction: %q", migration.name, body)
+		}
+		build, ok := parseConcurrentIndexBuild(statement)
+		if !ok {
+			t.Fatalf("%s: concurrent index build is not recognized by the invalid-index guard: %q", migration.name, body)
+		}
+		if seen[build.name] {
+			t.Fatalf("%s: concurrent index %s is built by more than one migration", migration.name, build.name)
+		}
+		seen[build.name] = true
 	}
 }
 

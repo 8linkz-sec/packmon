@@ -268,23 +268,28 @@ func TestF101APIKeyHelperFailureBranches(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			isExecFailure := strings.HasSuffix(tt.name, "exec")
-			execer := f099ScriptedExecer{exec: func(string, ...any) (pgconn.CommandTag, error) {
-				if isExecFailure {
-					return pgconn.CommandTag{}, want
-				}
-				return pgconn.NewCommandTag("UPDATE 0"), nil
-			}}
-			err := tt.call(execer)
-			if err == nil {
-				t.Fatalf("%s returned nil error", tt.name)
-			}
-			if isExecFailure && !errors.Is(err, want) {
-				t.Fatalf("%s error = %v, want wrapped %v", tt.name, err, want)
-			}
-			if !isExecFailure && !strings.Contains(err.Error(), fmt.Sprintf("API key %d", 7)) {
-				t.Fatalf("%s error = %v, want key id", tt.name, err)
-			}
+			assertAPIKeyHelperFailure(t, tt.name, tt.call, want)
 		})
+	}
+}
+
+func assertAPIKeyHelperFailure(t *testing.T, name string, call func(postgresExecer) error, want error) {
+	t.Helper()
+	isExecFailure := strings.HasSuffix(name, "exec")
+	execer := f099ScriptedExecer{exec: func(string, ...any) (pgconn.CommandTag, error) {
+		if isExecFailure {
+			return pgconn.CommandTag{}, want
+		}
+		return pgconn.NewCommandTag("UPDATE 0"), nil
+	}}
+	err := call(execer)
+	if err == nil {
+		t.Fatalf("%s returned nil error", name)
+	}
+	if isExecFailure && !errors.Is(err, want) {
+		t.Fatalf("%s error = %v, want wrapped %v", name, err, want)
+	}
+	if !isExecFailure && !strings.Contains(err.Error(), fmt.Sprintf("API key %d", 7)) {
+		t.Fatalf("%s error = %v, want key id", name, err)
 	}
 }

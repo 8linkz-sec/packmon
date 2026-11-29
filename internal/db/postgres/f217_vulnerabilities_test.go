@@ -16,7 +16,12 @@ import (
 
 func TestF217StoredVulnerabilityJSONValidationBoundaries(t *testing.T) {
 	t.Parallel()
+	testStoredStringArrayJSONBoundaries(t)
+	testStoredVersionRangesJSONBoundaries(t)
+}
 
+func testStoredStringArrayJSONBoundaries(t *testing.T) {
+	t.Helper()
 	stringArrays := []struct {
 		name      string
 		raw       string
@@ -48,7 +53,10 @@ func TestF217StoredVulnerabilityJSONValidationBoundaries(t *testing.T) {
 			}
 		})
 	}
+}
 
+func testStoredVersionRangesJSONBoundaries(t *testing.T) {
+	t.Helper()
 	ranges := []struct {
 		name      string
 		raw       string
