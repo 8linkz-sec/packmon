@@ -40,14 +40,7 @@ func TestPackageNameRepairHelpersReportCountsAndScanFailures(t *testing.T) {
 	t.Parallel()
 
 	sentinel := errors.New("repair row scan failed")
-	tests := []struct {
-		name      string
-		query     string
-		row       pgx.Row
-		run       func(context.Context, postgresQueryRower) (int, error)
-		wantCount int
-		wantError string
-	}{
+	tests := []packageNameRepairCase{
 		{
 			name:      "affected count",
 			query:     repairAffectedPackageNamesSQL,
@@ -81,32 +74,43 @@ func TestPackageNameRepairHelpersReportCountsAndScanFailures(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-
-			ctx := context.WithValue(context.Background(), packageNameRepairTestContextKey{}, tc.name)
-			querier := &packageNameRepairQuerier{row: tc.row}
-			got, err := tc.run(ctx, querier)
-			if got != tc.wantCount {
-				t.Fatalf("repair count = %d, want %d", got, tc.wantCount)
-			}
-			if tc.wantError == "" {
-				if err != nil {
-					t.Fatalf("repair error = %v, want nil", err)
-				}
-			} else {
-				if !errors.Is(err, sentinel) || !strings.Contains(err.Error(), tc.wantError) {
-					t.Fatalf("repair error = %v, want wrapped sentinel with %q", err, tc.wantError)
-				}
-			}
-			if querier.ctx != ctx {
-				t.Fatal("repair helper replaced the caller context")
-			}
-			if querier.sql != tc.query {
-				t.Fatal("repair helper executed an unexpected query")
-			}
-			if len(querier.args) != 0 {
-				t.Fatalf("repair helper query args = %#v, want none", querier.args)
-			}
+			assertPackageNameRepairCase(t, tc, sentinel)
 		})
+	}
+}
+
+type packageNameRepairCase struct {
+	name      string
+	query     string
+	row       pgx.Row
+	run       func(context.Context, postgresQueryRower) (int, error)
+	wantCount int
+	wantError string
+}
+
+func assertPackageNameRepairCase(t *testing.T, tc packageNameRepairCase, sentinel error) {
+	t.Helper()
+	ctx := context.WithValue(context.Background(), packageNameRepairTestContextKey{}, tc.name)
+	querier := &packageNameRepairQuerier{row: tc.row}
+	got, err := tc.run(ctx, querier)
+	if got != tc.wantCount {
+		t.Fatalf("repair count = %d, want %d", got, tc.wantCount)
+	}
+	if tc.wantError == "" {
+		if err != nil {
+			t.Fatalf("repair error = %v, want nil", err)
+		}
+	} else if !errors.Is(err, sentinel) || !strings.Contains(err.Error(), tc.wantError) {
+		t.Fatalf("repair error = %v, want wrapped sentinel with %q", err, tc.wantError)
+	}
+	if querier.ctx != ctx {
+		t.Fatal("repair helper replaced the caller context")
+	}
+	if querier.sql != tc.query {
+		t.Fatal("repair helper executed an unexpected query")
+	}
+	if len(querier.args) != 0 {
+		t.Fatalf("repair helper query args = %#v, want none", querier.args)
 	}
 }
 

@@ -335,41 +335,10 @@ func TestSyncFullClearsAndAppliesFirstPageBeforeFetchingNextPage(t *testing.T) {
 				}]
 			}`))
 		case 2:
-			oldRows, err := store.FindVulnerabilities(ctx, "npm", "left-pad", "1.0.0")
-			if err != nil {
-				handlerErr = fmt.Errorf("find preexisting vulnerability: %w", err)
+			handlerErr = writeObservedFullSyncSecondPage(w, store, ctx)
+			if handlerErr != nil {
 				http.Error(w, handlerErr.Error(), http.StatusInternalServerError)
-				return
 			}
-			if len(oldRows) != 0 {
-				handlerErr = fmt.Errorf("full sync did not clear before page two: %+v", oldRows)
-				http.Error(w, handlerErr.Error(), http.StatusInternalServerError)
-				return
-			}
-			firstPage, err := store.FindVulnerabilities(ctx, "npm", "full-page-one", "1.0.0")
-			if err != nil {
-				handlerErr = fmt.Errorf("find first page vulnerability: %w", err)
-				http.Error(w, handlerErr.Error(), http.StatusInternalServerError)
-				return
-			}
-			if len(firstPage) != 1 || firstPage[0].AdvisoryID != "GHSA-full-page-one" {
-				handlerErr = fmt.Errorf("full sync did not apply first page before page two: %+v", firstPage)
-				http.Error(w, handlerErr.Error(), http.StatusInternalServerError)
-				return
-			}
-			_, _ = w.Write([]byte(`{
-				"synced_at":"2026-05-30T10:00:00Z",
-				"synced_xid":600,
-				"feed_status":"healthy",
-				"vulnerabilities":[{
-					"id":"GHSA-full-page-two",
-					"ecosystem":"npm",
-					"name":"full-page-two",
-					"version_ranges":"[{\"type\":\"SEMVER\",\"events\":[{\"introduced\":\"0\"}]}]",
-					"versions_affected":"[]",
-					"severity":"LOW"
-				}]
-			}`))
 		default:
 			handlerErr = fmt.Errorf("unexpected sync request %d", requests)
 			http.Error(w, handlerErr.Error(), http.StatusInternalServerError)
@@ -396,6 +365,11 @@ func TestSyncFullClearsAndAppliesFirstPageBeforeFetchingNextPage(t *testing.T) {
 	if stats.FullCleared != (SyncRemovalStats{Vulnerabilities: 1, Malicious: 1, Reputation: 1, Lifecycle: 1}) {
 		t.Fatalf("full clear stats = %+v", stats.FullCleared)
 	}
+	assertFullSyncPageFindings(t, store, ctx)
+}
+
+func assertFullSyncPageFindings(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	for _, name := range []string{"full-page-one", "full-page-two"} {
 		findings, err := store.FindVulnerabilities(ctx, "npm", name, "1.0.0")
 		if err != nil {
@@ -405,6 +379,37 @@ func TestSyncFullClearsAndAppliesFirstPageBeforeFetchingNextPage(t *testing.T) {
 			t.Fatalf("FindVulnerabilities(%s) findings = %+v, want one finding", name, findings)
 		}
 	}
+}
+
+func writeObservedFullSyncSecondPage(w http.ResponseWriter, store *Store, ctx context.Context) error {
+	oldRows, err := store.FindVulnerabilities(ctx, "npm", "left-pad", "1.0.0")
+	if err != nil {
+		return fmt.Errorf("find preexisting vulnerability: %w", err)
+	}
+	if len(oldRows) != 0 {
+		return fmt.Errorf("full sync did not clear before page two: %+v", oldRows)
+	}
+	firstPage, err := store.FindVulnerabilities(ctx, "npm", "full-page-one", "1.0.0")
+	if err != nil {
+		return fmt.Errorf("find first page vulnerability: %w", err)
+	}
+	if len(firstPage) != 1 || firstPage[0].AdvisoryID != "GHSA-full-page-one" {
+		return fmt.Errorf("full sync did not apply first page before page two: %+v", firstPage)
+	}
+	_, _ = w.Write([]byte(`{
+		"synced_at":"2026-05-30T10:00:00Z",
+		"synced_xid":600,
+		"feed_status":"healthy",
+		"vulnerabilities":[{
+			"id":"GHSA-full-page-two",
+			"ecosystem":"npm",
+			"name":"full-page-two",
+			"version_ranges":"[{\"type\":\"SEMVER\",\"events\":[{\"introduced\":\"0\"}]}]",
+			"versions_affected":"[]",
+			"severity":"LOW"
+		}]
+	}`))
+	return nil
 }
 
 func TestApplySyncPageKeepsFutureSnapshotOutOfFreshnessMetadata(t *testing.T) {

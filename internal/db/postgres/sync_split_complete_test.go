@@ -51,8 +51,13 @@ func TestSyncSplitPagesNameTheirAdvisoryAndItsLastPage(t *testing.T) {
 	if page := b.finish(); page.splitAdvisoryID != "" || page.splitStart || page.splitLast {
 		t.Fatalf("whole-advisory page names split advisory %q (start %v, last %v), want none", page.splitAdvisoryID, page.splitStart, page.splitLast)
 	}
+	assertRowPagesHaveNoSplitAdvisory(t)
+}
+
+func assertRowPagesHaveNoSplitAdvisory(t *testing.T) {
+	t.Helper()
 	for _, paging := range []syncVulnerabilityPaging{syncVulnerabilityRowKeyset, syncVulnerabilityDeltaRowOffset} {
-		b = newSyncVulnerabilityPageBuilder(paging, 10, "", 10000)
+		b := newSyncVulnerabilityPageBuilder(paging, 10, "", 10000)
 		for i := range 4 {
 			b.add(budgetRow(t, "GHSA-big", "big"+strconv.Itoa(i), 3000), false, false)
 		}

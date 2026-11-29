@@ -99,44 +99,8 @@ func TestBuildAdvisoryPageQueryNeverSplitsAnAdvisory(t *testing.T) {
 		t.Fatalf("build advisory page query: %v", err)
 	}
 	normalized := strings.Join(strings.Fields(query), " ")
-	for _, want := range []string{
-		"WITH changed_vulnerability_ids AS",
-		"page_candidates AS (",
-		"INNER JOIN changed_vulnerability_ids changed ON changed.id = v.id",
-		"SUM(COUNT(*)) OVER (ORDER BY v.id)",
-		"ROW_NUMBER() OVER (ORDER BY v.id)",
-		"GROUP BY v.id ORDER BY v.id",
-		"page_vulnerabilities AS (",
-		"INNER JOIN page_vulnerabilities page ON page.id = v.id",
-		"ORDER BY v.id ASC, ap.ecosystem ASC, ap.name ASC",
-		"AS has_more",
-	} {
-		if !strings.Contains(normalized, want) {
-			t.Fatalf("advisory page query missing %q in:\n%s", want, query)
-		}
-	}
-	for _, forbidden := range []string{"(ap.ecosystem, ap.name, v.id) >", "OFFSET"} {
-		if strings.Contains(normalized, forbidden) {
-			t.Fatalf("advisory page query must not page rows with %q in:\n%s", forbidden, query)
-		}
-	}
-	cursorArg := slices.Index(args, any("GHSA-b")) + 1
-	if cursorArg == 0 {
-		t.Fatalf("advisory page query args %v miss the cursor advisory ID", args)
-	}
-	limitArg := slices.Index(args, any(2)) + 1
-	if limitArg == 0 {
-		t.Fatalf("advisory page query args %v miss the row limit", args)
-	}
-	for _, want := range []string{
-		"v.id > $" + strconv.Itoa(cursorArg),
-		"position = 1 OR cumulative_rows <= $" + strconv.Itoa(limitArg) + "::bigint",
-		"LIMIT $" + strconv.Itoa(limitArg) + "::bigint + 1",
-	} {
-		if !strings.Contains(normalized, want) {
-			t.Fatalf("advisory page query missing %q in:\n%s", want, query)
-		}
-	}
+	assertAdvisoryPageQueryStructure(t, normalized, query)
+	assertAdvisoryPageCursorBounds(t, normalized, query, args)
 	// The ecosystem filter applies when counting the page and when exporting
 	// its rows, so a page is complete within the requested ecosystems.
 	if got := strings.Count(normalized, "ap.ecosystem = ANY($"); got != 2 {
@@ -166,6 +130,52 @@ func TestBuildAdvisoryPageQueryNeverSplitsAnAdvisory(t *testing.T) {
 	}
 	if strings.Contains(unlimited, "::bigint + 1") || strings.Contains(unlimited, "cumulative_rows <=") {
 		t.Fatalf("unlimited advisory page query must not limit the page:\n%s", unlimited)
+	}
+}
+
+func assertAdvisoryPageCursorBounds(t *testing.T, normalized, query string, args []any) {
+	t.Helper()
+	cursorArg := slices.Index(args, any("GHSA-b")) + 1
+	if cursorArg == 0 {
+		t.Fatalf("advisory page query args %v miss the cursor advisory ID", args)
+	}
+	limitArg := slices.Index(args, any(2)) + 1
+	if limitArg == 0 {
+		t.Fatalf("advisory page query args %v miss the row limit", args)
+	}
+	for _, want := range []string{
+		"v.id > $" + strconv.Itoa(cursorArg),
+		"position = 1 OR cumulative_rows <= $" + strconv.Itoa(limitArg) + "::bigint",
+		"LIMIT $" + strconv.Itoa(limitArg) + "::bigint + 1",
+	} {
+		if !strings.Contains(normalized, want) {
+			t.Fatalf("advisory page query missing %q in:\n%s", want, query)
+		}
+	}
+}
+
+func assertAdvisoryPageQueryStructure(t *testing.T, normalized, query string) {
+	t.Helper()
+	for _, want := range []string{
+		"WITH changed_vulnerability_ids AS",
+		"page_candidates AS (",
+		"INNER JOIN changed_vulnerability_ids changed ON changed.id = v.id",
+		"SUM(COUNT(*)) OVER (ORDER BY v.id)",
+		"ROW_NUMBER() OVER (ORDER BY v.id)",
+		"GROUP BY v.id ORDER BY v.id",
+		"page_vulnerabilities AS (",
+		"INNER JOIN page_vulnerabilities page ON page.id = v.id",
+		"ORDER BY v.id ASC, ap.ecosystem ASC, ap.name ASC",
+		"AS has_more",
+	} {
+		if !strings.Contains(normalized, want) {
+			t.Fatalf("advisory page query missing %q in:\n%s", want, query)
+		}
+	}
+	for _, forbidden := range []string{"(ap.ecosystem, ap.name, v.id) >", "OFFSET"} {
+		if strings.Contains(normalized, forbidden) {
+			t.Fatalf("advisory page query must not page rows with %q in:\n%s", forbidden, query)
+		}
 	}
 }
 
@@ -380,9 +390,13 @@ func TestNextSyncExportCursorPagesWholeAdvisories(t *testing.T) {
 	if !truncated || next == nil || next.Vulnerabilities != 6 || next.VulnerabilitiesCursor != "" || next.VulnerabilitiesDone {
 		t.Fatalf("legacy offset delta cursor = truncated %v next %+v, want offset 6 without a keyset cursor", truncated, next)
 	}
+	assertRowKeysetExportCursor(t, rows)
+}
 
+func assertRowKeysetExportCursor(t *testing.T, rows func(...string) []db.SyncVulnerability) {
+	t.Helper()
 	// Full exports and legacy row-cursor deltas keep the legacy row cursor.
-	truncated, next = nextSyncExportCursor(db.SyncCursor{}, syncVulnerabilityRowKeyset, syncDatasets{
+	truncated, next := nextSyncExportCursor(db.SyncCursor{}, syncVulnerabilityRowKeyset, syncDatasets{
 		vulnerabilities: rows("GHSA-a", "GHSA-b"), vulnerabilitiesHaveMore: true,
 	}, 2)
 	if !truncated || next == nil {

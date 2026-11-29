@@ -58,7 +58,11 @@ func TestF224LifecycleHelpersNormalizeContextAndDates(t *testing.T) {
 			}
 		})
 	}
+	assertF224SQLiteDateParsing(t)
+}
 
+func assertF224SQLiteDateParsing(t *testing.T) {
+	t.Helper()
 	dateOnly := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	rfc3339 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.FixedZone("f224", 2*60*60))
 	for _, tc := range []struct {

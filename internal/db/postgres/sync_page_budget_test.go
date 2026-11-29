@@ -176,8 +176,13 @@ func TestSyncSplitPageBuilderContinuesAndFinishesTheAdvisory(t *testing.T) {
 		t.Fatalf("budget-limited split page rows=%d cursor=%q, want three rows and a row cursor after big2", len(page.rows), rowsCursor(page))
 	}
 
+	assertFinishedSplitAdvisoryPages(t)
+}
+
+func assertFinishedSplitAdvisoryPages(t *testing.T) {
+	t.Helper()
 	for _, rows := range [][]db.SyncVulnerability{{budgetRow(t, "GHSA-big", "last", 3000)}, nil} {
-		b = newSyncVulnerabilityPageBuilder(syncVulnerabilityAdvisorySplit, 10, "GHSA-big", 10000)
+		b := newSyncVulnerabilityPageBuilder(syncVulnerabilityAdvisorySplit, 10, "GHSA-big", 10000)
 		for _, row := range rows {
 			b.add(row, false, false)
 		}
@@ -219,6 +224,11 @@ func TestSyncRowPageBuilderHonorsTheByteBudget(t *testing.T) {
 		}
 	}
 
+	assertUnlimitedVulnerabilityRowPages(t)
+}
+
+func assertUnlimitedVulnerabilityRowPages(t *testing.T) {
+	t.Helper()
 	// An export without a limit has no next page, so it is never cut.
 	for _, paging := range []syncVulnerabilityPaging{syncVulnerabilityRowKeyset, syncVulnerabilityAdvisoryPages} {
 		b := newSyncVulnerabilityPageBuilder(paging, 0, "", 10000)

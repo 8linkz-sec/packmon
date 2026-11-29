@@ -61,7 +61,13 @@ func TestF210ReputationInputAndFindingBoundaries(t *testing.T) {
 
 	var store Store
 	ctx := context.Background()
+	assertF210ReputationLookupGuards(t, &store, ctx)
+	assertF210ReputationWriteGuards(t, &store, ctx)
+	assertF210ReputationFindingDefaults(t)
+}
 
+func assertF210ReputationLookupGuards(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if got, err := store.FindReputationFindingsBatch(ctx, nil, "source"); got != nil || err != nil {
 		t.Fatalf("FindReputationFindingsBatch(nil) = %#v, %v; want nil, nil", got, err)
 	}
@@ -78,7 +84,10 @@ func TestF210ReputationInputAndFindingBoundaries(t *testing.T) {
 			t.Fatalf("FindReputationFindings(%q, %q, %q) = %#v, %v; want nil, nil", input[0], input[1], input[2], got, err)
 		}
 	}
+}
 
+func assertF210ReputationWriteGuards(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if queued, err := store.MarkPackageReputationDue(ctx, nil); queued || err != nil {
 		t.Fatalf("MarkPackageReputationDue(nil) = %v, %v; want false, nil", queued, err)
 	}
@@ -117,7 +126,10 @@ func TestF210ReputationInputAndFindingBoundaries(t *testing.T) {
 			t.Fatalf("PrunePackageReputation(%q, %v) = %d, %v; want 0, nil", tc.source, tc.age, got, err)
 		}
 	}
+}
 
+func assertF210ReputationFindingDefaults(t *testing.T) {
+	t.Helper()
 	finding, ok := reputationToFinding(db.PackageReputation{
 		Ecosystem:     "npm",
 		Name:          "f210-defaults",

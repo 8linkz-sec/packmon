@@ -33,7 +33,13 @@ func TestRefreshStatusConstantsAndGroups(t *testing.T) {
 
 func TestRefreshStatusNormalizationAndPredicates(t *testing.T) {
 	t.Parallel()
+	assertRefreshStatusNormalization(t)
+	assertRefreshStatusPredicates(t)
+	assertRefreshStatusClearability(t)
+}
 
+func assertRefreshStatusNormalization(t *testing.T) {
+	t.Helper()
 	normalized, ok := NormalizeRefreshStatus(" PENDING ")
 	if !ok || normalized != RefreshStatusPending {
 		t.Fatalf("NormalizeRefreshStatus(PENDING) = %q, %v", normalized, ok)
@@ -41,7 +47,10 @@ func TestRefreshStatusNormalizationAndPredicates(t *testing.T) {
 	if normalized, ok := NormalizeRefreshStatus("failed"); ok || normalized != "" {
 		t.Fatalf("NormalizeRefreshStatus(failed) = %q, %v; want invalid", normalized, ok)
 	}
+}
 
+func assertRefreshStatusPredicates(t *testing.T) {
+	t.Helper()
 	if !IsActiveRefreshStatus(RefreshStatusPending) || !IsActiveRefreshStatus(RefreshStatusProcessing) {
 		t.Fatal("pending and processing must be active refresh statuses")
 	}
@@ -63,6 +72,10 @@ func TestRefreshStatusNormalizationAndPredicates(t *testing.T) {
 	if IsTerminalRefreshStatus(RefreshStatusPending) || IsTerminalRefreshStatus(RefreshStatusProcessing) || IsTerminalRefreshStatus(RefreshStatusPaused) {
 		t.Fatal("pending, processing, and paused must not be terminal refresh statuses")
 	}
+}
+
+func assertRefreshStatusClearability(t *testing.T) {
+	t.Helper()
 	if CanClearRefreshStatus(RefreshStatusProcessing) {
 		t.Fatal("processing queue jobs must not be clearable")
 	}

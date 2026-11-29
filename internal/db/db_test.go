@@ -180,6 +180,11 @@ func TestSetAdminAuditQueueJobsDetailOmitsAbsentTimestamps(t *testing.T) {
 	if len(rows) != len(jobs) {
 		t.Fatalf("rows = %d, want %d", len(rows), len(jobs))
 	}
+	assertQueueJobTimestampKeys(t, rows, details["jobs"])
+}
+
+func assertQueueJobTimestampKeys(t *testing.T, rows []map[string]json.RawMessage, detail string) {
+	t.Helper()
 	wantKeys := []struct {
 		requested bool
 		processed bool
@@ -192,15 +197,15 @@ func TestSetAdminAuditQueueJobsDetailOmitsAbsentTimestamps(t *testing.T) {
 		for key, want := range map[string]bool{"requested_at": wantKeys[i].requested, "processed_at": wantKeys[i].processed} {
 			raw, ok := row[key]
 			if ok != want {
-				t.Fatalf("row %d %s present = %t, want %t: %s", i, key, ok, want, details["jobs"])
+				t.Fatalf("row %d %s present = %t, want %t: %s", i, key, ok, want, detail)
 			}
 			if ok && string(raw) == `""` {
-				t.Fatalf("row %d %s = \"\", want a timestamp: %s", i, key, details["jobs"])
+				t.Fatalf("row %d %s = \"\", want a timestamp: %s", i, key, detail)
 			}
 		}
 		for _, key := range []string{"id", "ecosystem", "name", "source", "priority", "status", "error"} {
 			if _, ok := row[key]; !ok {
-				t.Fatalf("row %d missing identity key %s: %s", i, key, details["jobs"])
+				t.Fatalf("row %d missing identity key %s: %s", i, key, detail)
 			}
 		}
 	}
