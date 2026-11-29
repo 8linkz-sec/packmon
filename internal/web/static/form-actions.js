@@ -311,6 +311,12 @@
     }
   }
 
+  async function writeClipboardText(target) {
+    // The await operand runs before the first suspension, retaining the
+    // click's user activation while turning a synchronous throw into rejection.
+    await navigator.clipboard.writeText(target.value || "");
+  }
+
   function setupCopyButton(button) {
     if (button.dataset.copyReady === "true") {
       return;
@@ -332,12 +338,7 @@
 
       if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
         setCopyStatus(status, "Copying API key.");
-        // The executor runs writeText synchronously inside the click and turns a
-        // synchronous writeText error into a rejection, so the one .catch below
-        // handles both failure forms without a try/catch around the Promise.
-        void new Promise(function (resolve) {
-          resolve(navigator.clipboard.writeText(target.value || ""));
-        }).then(function () {
+        void writeClipboardText(target).then(function () {
           setCopyStatus(status, "API key copied to clipboard.");
         }).catch(function () {
           handleCopyFailure(status, target);
