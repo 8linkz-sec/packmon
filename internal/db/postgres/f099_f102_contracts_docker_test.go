@@ -695,31 +695,7 @@ func f102RecentVulnerabilityContracts(t *testing.T, store *Store) {
 	if err != nil || len(limited) != 2 || limited[0].ID != "F102-RECENT-22" || limited[1].ID != "F102-RECENT-21" {
 		t.Fatalf("ListRecentVulnerabilities(limit=2) = %+v, %v", limited, err)
 	}
-	restore := f099MakeColumnNullable(t, store, "vulnerabilities", "severity", `DELETE FROM vulnerabilities WHERE id = 'F102-RECENT-NULL-SEVERITY'`)
-	defer restore()
-	if _, err := store.pool.Exec(ctx, `
-		INSERT INTO vulnerabilities(id, summary, severity, published, modified)
-		VALUES ('F102-RECENT-NULL-SEVERITY', 'invalid scan fixture', NULL, NOW() + INTERVAL '1 second', NOW())`); err != nil {
-		t.Fatalf("insert nullable recent severity: %v", err)
-	}
-	if got, err := store.ListRecentVulnerabilities(ctx, 7, 20); err == nil || got != nil || !strings.Contains(err.Error(), "scan recent vulnerability row") {
-		t.Fatalf("ListRecentVulnerabilities(nullable severity) = %+v, %v; want nil scan error", got, err)
-	}
-	restore()
-	restoreIterationFault := f099SwapTableForFaultView(t, store, "vulnerabilities", "vulnerabilities_f102_base",
-		[]string{`DROP FUNCTION IF EXISTS f102_fail_recent_text(text)`},
-		`CREATE FUNCTION f102_fail_recent_text(value text) RETURNS text LANGUAGE plpgsql STABLE AS $$ BEGIN RAISE EXCEPTION 'forced recent iteration failure'; END $$`,
-		`CREATE VIEW vulnerabilities AS
-		 SELECT id,
-			CASE WHEN id = 'F102-RECENT-21' THEN f102_fail_recent_text(summary) ELSE summary END AS summary,
-			severity, published, withdrawn
-		 FROM vulnerabilities_f102_base`,
-	)
-	defer restoreIterationFault()
-	if _, err := store.ListRecentVulnerabilities(ctx, 7, 20); err == nil || !strings.Contains(err.Error(), "forced recent iteration failure") {
-		t.Fatalf("ListRecentVulnerabilities(iteration fault) error = %v; want forced iteration failure", err)
-	}
-	restoreIterationFault()
+	f102RecentVulnerabilityFaults(t, store, ctx)
 }
 
 func f102DailyScanContracts(t *testing.T, store *Store, dsn string) {
@@ -925,16 +901,7 @@ func f102DashboardDefensiveContracts(t *testing.T, store *Store, dsn string) {
 	t.Helper()
 	f099ResetContractTables(t, store)
 	ctx := context.Background()
-	restoreView := f102InstallEmptyScanTotalsView(t, store)
-	defer restoreView()
-	totals, err := store.ScanTotals(ctx)
-	if err != nil || totals == nil || totals.PackagesScanned != 0 || totals.Findings != 0 {
-		t.Fatalf("ScanTotals(empty view) = %+v, %v; want zero totals", totals, err)
-	}
-	restoreView()
-	if totals, err := store.ScanTotals(ctx); err != nil || totals == nil || totals.PackagesScanned != 0 || totals.Findings != 0 {
-		t.Fatalf("ScanTotals(restored view) = %+v, %v; want zero totals", totals, err)
-	}
+	f102DashboardEmptyScanTotals(t, store, ctx)
 
 	restore := f099MakeColumnNullable(t, store, "malicious_findings", "severity", `DELETE FROM malicious_findings WHERE severity IS NULL`)
 	defer restore()
@@ -996,6 +963,67 @@ func f102DashboardDefensiveContracts(t *testing.T, store *Store, dsn string) {
 	restoreSeverityQueryFault()
 	store.invalidateDashboardStats()
 
+	f102DashboardClosedStoreFaults(t, ctx, dsn)
+}
+
+func f102InstallEmptyScanTotalsView(t *testing.T, store *Store) func() {
+	t.Helper()
+	const productionView = `
+		CREATE VIEW scan_log_totals AS
+		SELECT
+			TRUE AS id,
+			COALESCE(SUM(packages_count), 0)::BIGINT AS packages_scanned,
+			COALESCE(SUM(findings_count), 0)::BIGINT AS findings,
+			COALESCE(MAX(scanned_at), NOW()) AS updated_at
+		FROM scan_log`
+	restore := func() {
+		f099Transaction(t, store, `DROP VIEW IF EXISTS scan_log_totals`, productionView)
+		verifyCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var definition string
+		if err := store.pool.QueryRow(verifyCtx, `SELECT pg_get_viewdef('scan_log_totals'::regclass, true)`).Scan(&definition); err != nil || !strings.Contains(definition, "sum(packages_count)") || !strings.Contains(definition, "sum(findings_count)") {
+			t.Fatalf("restored scan_log_totals definition = %q, error=%v", definition, err)
+		}
+	}
+	t.Cleanup(restore)
+	f099Transaction(t, store,
+		`DROP VIEW scan_log_totals`,
+		`CREATE VIEW scan_log_totals AS SELECT TRUE AS id, 0::bigint AS packages_scanned, 0::bigint AS findings, NOW() AS updated_at WHERE FALSE`,
+	)
+	return restore
+}
+
+func f102RecentVulnerabilityFaults(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
+	restore := f099MakeColumnNullable(t, store, "vulnerabilities", "severity", `DELETE FROM vulnerabilities WHERE id = 'F102-RECENT-NULL-SEVERITY'`)
+	defer restore()
+	if _, err := store.pool.Exec(ctx, `
+		INSERT INTO vulnerabilities(id, summary, severity, published, modified)
+		VALUES ('F102-RECENT-NULL-SEVERITY', 'invalid scan fixture', NULL, NOW() + INTERVAL '1 second', NOW())`); err != nil {
+		t.Fatalf("insert nullable recent severity: %v", err)
+	}
+	if got, err := store.ListRecentVulnerabilities(ctx, 7, 20); err == nil || got != nil || !strings.Contains(err.Error(), "scan recent vulnerability row") {
+		t.Fatalf("ListRecentVulnerabilities(nullable severity) = %+v, %v; want nil scan error", got, err)
+	}
+	restore()
+	restoreIterationFault := f099SwapTableForFaultView(t, store, "vulnerabilities", "vulnerabilities_f102_base",
+		[]string{`DROP FUNCTION IF EXISTS f102_fail_recent_text(text)`},
+		`CREATE FUNCTION f102_fail_recent_text(value text) RETURNS text LANGUAGE plpgsql STABLE AS $$ BEGIN RAISE EXCEPTION 'forced recent iteration failure'; END $$`,
+		`CREATE VIEW vulnerabilities AS
+		 SELECT id,
+			CASE WHEN id = 'F102-RECENT-21' THEN f102_fail_recent_text(summary) ELSE summary END AS summary,
+			severity, published, withdrawn
+		 FROM vulnerabilities_f102_base`,
+	)
+	defer restoreIterationFault()
+	if _, err := store.ListRecentVulnerabilities(ctx, 7, 20); err == nil || !strings.Contains(err.Error(), "forced recent iteration failure") {
+		t.Fatalf("ListRecentVulnerabilities(iteration fault) error = %v; want forced iteration failure", err)
+	}
+	restoreIterationFault()
+}
+
+func f102DashboardClosedStoreFaults(t *testing.T, ctx context.Context, dsn string) {
+	t.Helper()
 	closedStore, err := New(ctx, dsn, nil, &PoolConfig{MaxConns: 1, MinConns: 1})
 	if err != nil {
 		t.Fatalf("New(closed fault store) error = %v", err)
@@ -1028,29 +1056,16 @@ func f102DashboardDefensiveContracts(t *testing.T, store *Store, dsn string) {
 	}
 }
 
-func f102InstallEmptyScanTotalsView(t *testing.T, store *Store) func() {
+func f102DashboardEmptyScanTotals(t *testing.T, store *Store, ctx context.Context) {
 	t.Helper()
-	const productionView = `
-		CREATE VIEW scan_log_totals AS
-		SELECT
-			TRUE AS id,
-			COALESCE(SUM(packages_count), 0)::BIGINT AS packages_scanned,
-			COALESCE(SUM(findings_count), 0)::BIGINT AS findings,
-			COALESCE(MAX(scanned_at), NOW()) AS updated_at
-		FROM scan_log`
-	restore := func() {
-		f099Transaction(t, store, `DROP VIEW IF EXISTS scan_log_totals`, productionView)
-		verifyCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		var definition string
-		if err := store.pool.QueryRow(verifyCtx, `SELECT pg_get_viewdef('scan_log_totals'::regclass, true)`).Scan(&definition); err != nil || !strings.Contains(definition, "sum(packages_count)") || !strings.Contains(definition, "sum(findings_count)") {
-			t.Fatalf("restored scan_log_totals definition = %q, error=%v", definition, err)
-		}
+	restoreView := f102InstallEmptyScanTotalsView(t, store)
+	defer restoreView()
+	totals, err := store.ScanTotals(ctx)
+	if err != nil || totals == nil || totals.PackagesScanned != 0 || totals.Findings != 0 {
+		t.Fatalf("ScanTotals(empty view) = %+v, %v; want zero totals", totals, err)
 	}
-	t.Cleanup(restore)
-	f099Transaction(t, store,
-		`DROP VIEW scan_log_totals`,
-		`CREATE VIEW scan_log_totals AS SELECT TRUE AS id, 0::bigint AS packages_scanned, 0::bigint AS findings, NOW() AS updated_at WHERE FALSE`,
-	)
-	return restore
+	restoreView()
+	if totals, err := store.ScanTotals(ctx); err != nil || totals == nil || totals.PackagesScanned != 0 || totals.Findings != 0 {
+		t.Fatalf("ScanTotals(restored view) = %+v, %v; want zero totals", totals, err)
+	}
 }

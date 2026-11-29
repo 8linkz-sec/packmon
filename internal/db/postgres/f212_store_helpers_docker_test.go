@@ -40,6 +40,12 @@ func TestF212WithTxTransactionBoundaries(t *testing.T) {
 		return count
 	}
 
+	assertF212CallbackTransactions(t, store, ctx, countRows)
+	assertF212TransactionFailures(t, store, ctx, dsn, countRows)
+}
+
+func assertF212CallbackTransactions(t *testing.T, store *Store, ctx context.Context, countRows func(*testing.T, string, string) int) {
+	t.Helper()
 	t.Run("callback error rolls back and is preserved", func(t *testing.T) {
 		marker := errors.New("f212 callback failure")
 		err := withTx(ctx, store.pool, func(tx pgx.Tx) error {
@@ -68,7 +74,10 @@ func TestF212WithTxTransactionBoundaries(t *testing.T) {
 			t.Fatalf("rows after successful callback = %d, want 1", got)
 		}
 	})
+}
 
+func assertF212TransactionFailures(t *testing.T, store *Store, ctx context.Context, dsn string, countRows func(*testing.T, string, string) int) {
+	t.Helper()
 	t.Run("deferred constraint failure is reported as commit failure", func(t *testing.T) {
 		err := withTx(ctx, store.pool, func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `INSERT INTO f212_tx_children(id,parent_id) VALUES ('deferred-failure', 212)`)

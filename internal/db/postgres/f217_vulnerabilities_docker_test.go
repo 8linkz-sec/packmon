@@ -31,33 +31,7 @@ func TestF217VulnerabilityReadsRejectQueryScanAndIterationFaults(t *testing.T) {
 			if single != nil || batch != nil {
 				t.Fatalf("%s faults returned partial findings: single=%+v batch=%+v", mode, single, batch)
 			}
-			if mode == "scan" {
-				for label, check := range map[string]struct {
-					err    error
-					prefix string
-				}{
-					"single": {singleErr, "postgres: scan vulnerability row:"},
-					"batch":  {batchErr, "postgres: scan vulnerability batch row:"},
-				} {
-					if check.err == nil || !strings.HasPrefix(check.err.Error(), check.prefix) {
-						t.Fatalf("%s scan error = %v, want prefix %q", label, check.err, check.prefix)
-					}
-				}
-				return
-			}
-
-			for label, check := range map[string]struct {
-				err    error
-				prefix string
-			}{
-				"single": {singleErr, "postgres: iterate vulnerabilities:"},
-				"batch":  {batchErr, "postgres: iterate vulnerabilities batch:"},
-			} {
-				if check.err == nil || !strings.HasPrefix(check.err.Error(), check.prefix) {
-					t.Fatalf("%s iteration error = %v, want prefix %q", label, check.err, check.prefix)
-				}
-				f106RequirePgError(t, check.err, "P6217", "f217 vulnerability rows marker")
-			}
+			assertF217VulnerabilityReadErrors(t, mode, singleErr, batchErr)
 		})
 	}
 
@@ -76,26 +50,44 @@ func TestF217VulnerabilityReadsRejectQueryScanAndIterationFaults(t *testing.T) {
 	}
 }
 
+func assertF217VulnerabilityReadErrors(t *testing.T, mode string, singleErr, batchErr error) {
+	t.Helper()
+	if mode == "scan" {
+		for label, check := range map[string]struct {
+			err    error
+			prefix string
+		}{
+			"single": {singleErr, "postgres: scan vulnerability row:"},
+			"batch":  {batchErr, "postgres: scan vulnerability batch row:"},
+		} {
+			if check.err == nil || !strings.HasPrefix(check.err.Error(), check.prefix) {
+				t.Fatalf("%s scan error = %v, want prefix %q", label, check.err, check.prefix)
+			}
+		}
+		return
+	}
+
+	for label, check := range map[string]struct {
+		err    error
+		prefix string
+	}{
+		"single": {singleErr, "postgres: iterate vulnerabilities:"},
+		"batch":  {batchErr, "postgres: iterate vulnerabilities batch:"},
+	} {
+		if check.err == nil || !strings.HasPrefix(check.err.Error(), check.prefix) {
+			t.Fatalf("%s iteration error = %v, want prefix %q", label, check.err, check.prefix)
+		}
+		f106RequirePgError(t, check.err, "P6217", "f217 vulnerability rows marker")
+	}
+}
+
 func TestF217VulnerabilityWriteAtomicityOwnershipAndCacheInvalidation(t *testing.T) {
 	store, dsn := startDockerPostgresStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
 	generation := dashboardStatsCacheGeneration(store)
 
-	t.Run("null element is rejected atomically at the store boundary", func(t *testing.T) {
-		vuln := f217CompleteVulnerability()
-		vuln.ID = "GHSA-F217-NULL-DB"
-		vuln.Sources[0].SourceID = vuln.ID
-		vuln.AffectedPackages[0].VersionsAffected = json.RawMessage(`["1.0.0",null]`)
-		err := store.UpsertVulnerability(ctx, vuln)
-		if !errors.Is(err, db.ErrInvalidFeedImportData) || !strings.Contains(err.Error(), vuln.ID+" versions_affected") {
-			t.Fatalf("UpsertVulnerability(null array element) error = %v, want invalid feed data with ID and field", err)
-		}
-		f217AssertVulnerabilityAbsent(t, store, vuln.ID)
-		if got := dashboardStatsCacheGeneration(store); got != generation {
-			t.Fatalf("cache generation after rejected null element = %d, want %d", got, generation)
-		}
-	})
+	assertF217NullElementRejected(t, store, ctx, generation)
 
 	base := db.Vulnerability{
 		ID:        "GHSA-F217-BASE",
@@ -122,8 +114,39 @@ func TestF217VulnerabilityWriteAtomicityOwnershipAndCacheInvalidation(t *testing
 		t.Fatalf("cache generation after committed import = %d, want %d", got, generation)
 	}
 
+	assertF217CommittedReadResults(t, store, ctx, base.ID)
+
+	assertF217LateInvalidImport(t, store, ctx, base, generation)
+
+	assertF217DeferredImportFailure(t, store, ctx, base, generation)
+
+	assertF217LateImportedDeleteFailure(t, store, ctx, base, generation)
+
+	assertF217SourceOwnershipRollback(t, store, ctx, base, generation)
+
+	closed, err := New(ctx, dsn, nil, nil)
+	if err != nil {
+		t.Fatalf("open begin-fault store: %v", err)
+	}
+	if err := closed.Close(); err != nil {
+		t.Fatalf("close begin-fault store: %v", err)
+	}
+	closedGeneration := dashboardStatsCacheGeneration(closed)
+	if _, _, err := closed.ImportVulnerabilityFeed(ctx, "osv", []db.Vulnerability{base}, nil, nil); err == nil || !strings.HasPrefix(err.Error(), "begin tx:") {
+		t.Fatalf("ImportVulnerabilityFeed(begin fault) error = %v", err)
+	}
+	if err := closed.DeleteVulnerabilityForSource(ctx, base.ID, "osv"); err == nil || !strings.HasPrefix(err.Error(), "begin tx:") {
+		t.Fatalf("DeleteVulnerabilityForSource(begin fault) error = %v", err)
+	}
+	if got := dashboardStatsCacheGeneration(closed); got != closedGeneration {
+		t.Fatalf("closed-store cache generation = %d, want %d", got, closedGeneration)
+	}
+}
+
+func assertF217CommittedReadResults(t *testing.T, store *Store, ctx context.Context, baseID string) {
+	t.Helper()
 	findings, err := store.FindVulnerabilities(ctx, "pypi", " F217_Read ", "1.0.0")
-	if err != nil || len(findings) != 1 || findings[0].AdvisoryID != base.ID || findings[0].Source != "osv" || findings[0].URL != "https://github.com/advisories/GHSA-F217-BASE" || findings[0].FixedVersion != ">= 2.0.0" || len(findings[0].Resources) != 2 || findings[0].Resources[1].URL != "https://example.test/f217-base" {
+	if err != nil || len(findings) != 1 || findings[0].AdvisoryID != baseID || findings[0].Source != "osv" || findings[0].URL != "https://github.com/advisories/GHSA-F217-BASE" || findings[0].FixedVersion != ">= 2.0.0" || len(findings[0].Resources) != 2 || findings[0].Resources[1].URL != "https://example.test/f217-base" {
 		t.Fatalf("FindVulnerabilities(committed) = %+v, %v", findings, err)
 	}
 	if unaffected, err := store.FindVulnerabilities(ctx, "pypi", "f217-read", "2.0.0"); err != nil || len(unaffected) != 0 {
@@ -145,10 +168,31 @@ func TestF217VulnerabilityWriteAtomicityOwnershipAndCacheInvalidation(t *testing
 		{Ecosystem: "pypi", Name: "f217-read", Version: "1.0.0"},
 		{Ecosystem: "pypi", Name: "f217-read", Version: "2.0.0"},
 	})
-	if err != nil || len(batch) != 1 || batch[0].Version != "1.0.0" || batch[0].AdvisoryID != base.ID {
+	if err != nil || len(batch) != 1 || batch[0].Version != "1.0.0" || batch[0].AdvisoryID != baseID {
 		t.Fatalf("FindVulnerabilitiesBatch(dedup/version filter) = %+v, %v", batch, err)
 	}
+}
 
+func assertF217NullElementRejected(t *testing.T, store *Store, ctx context.Context, generation uint64) {
+	t.Helper()
+	t.Run("null element is rejected atomically at the store boundary", func(t *testing.T) {
+		vuln := f217CompleteVulnerability()
+		vuln.ID = "GHSA-F217-NULL-DB"
+		vuln.Sources[0].SourceID = vuln.ID
+		vuln.AffectedPackages[0].VersionsAffected = json.RawMessage(`["1.0.0",null]`)
+		err := store.UpsertVulnerability(ctx, vuln)
+		if !errors.Is(err, db.ErrInvalidFeedImportData) || !strings.Contains(err.Error(), vuln.ID+" versions_affected") {
+			t.Fatalf("UpsertVulnerability(null array element) error = %v, want invalid feed data with ID and field", err)
+		}
+		f217AssertVulnerabilityAbsent(t, store, vuln.ID)
+		if got := dashboardStatsCacheGeneration(store); got != generation {
+			t.Fatalf("cache generation after rejected null element = %d, want %d", got, generation)
+		}
+	})
+}
+
+func assertF217LateInvalidImport(t *testing.T, store *Store, ctx context.Context, base db.Vulnerability, generation uint64) {
+	t.Helper()
 	t.Run("late invalid import rolls back earlier item", func(t *testing.T) {
 		first := base
 		first.ID = "GHSA-F217-PARTIAL-FIRST"
@@ -168,7 +212,10 @@ func TestF217VulnerabilityWriteAtomicityOwnershipAndCacheInvalidation(t *testing
 			t.Fatalf("cache generation after late validation rollback = %d, want %d", got, generation)
 		}
 	})
+}
 
+func assertF217DeferredImportFailure(t *testing.T, store *Store, ctx context.Context, base db.Vulnerability, generation uint64) {
+	t.Helper()
 	t.Run("deferred commit fault rolls back import", func(t *testing.T) {
 		const id = "GHSA-F217-COMMIT-FAIL"
 		f217InstallDeferredFault(t, store.pool, "vulnerabilities", "INSERT", "f217_fail_vulnerability_commit", "NEW.id = '"+id+"'")
@@ -186,7 +233,10 @@ func TestF217VulnerabilityWriteAtomicityOwnershipAndCacheInvalidation(t *testing
 			t.Fatalf("cache generation after failed commit = %d, want %d", got, generation)
 		}
 	})
+}
 
+func assertF217LateImportedDeleteFailure(t *testing.T, store *Store, ctx context.Context, base db.Vulnerability, generation uint64) {
+	t.Helper()
 	t.Run("late imported delete failure rolls back all changes", func(t *testing.T) {
 		if _, err := store.pool.Exec(ctx, `
 			INSERT INTO vulnerabilities(id,summary,severity,published,modified) VALUES
@@ -213,7 +263,10 @@ func TestF217VulnerabilityWriteAtomicityOwnershipAndCacheInvalidation(t *testing
 			t.Fatalf("cache generation after imported-delete rollback = %d, want %d", got, generation)
 		}
 	})
+}
 
+func assertF217SourceOwnershipRollback(t *testing.T, store *Store, ctx context.Context, base db.Vulnerability, generation uint64) {
+	t.Helper()
 	t.Run("source ownership and delete rollback", func(t *testing.T) {
 		owned := base
 		owned.ID = "GHSA-F217-OWNED"
@@ -252,24 +305,6 @@ func TestF217VulnerabilityWriteAtomicityOwnershipAndCacheInvalidation(t *testing
 			t.Fatalf("cache generation after source-delete rollback = %d, want %d", got, generation)
 		}
 	})
-
-	closed, err := New(ctx, dsn, nil, nil)
-	if err != nil {
-		t.Fatalf("open begin-fault store: %v", err)
-	}
-	if err := closed.Close(); err != nil {
-		t.Fatalf("close begin-fault store: %v", err)
-	}
-	closedGeneration := dashboardStatsCacheGeneration(closed)
-	if _, _, err := closed.ImportVulnerabilityFeed(ctx, "osv", []db.Vulnerability{base}, nil, nil); err == nil || !strings.HasPrefix(err.Error(), "begin tx:") {
-		t.Fatalf("ImportVulnerabilityFeed(begin fault) error = %v", err)
-	}
-	if err := closed.DeleteVulnerabilityForSource(ctx, base.ID, "osv"); err == nil || !strings.HasPrefix(err.Error(), "begin tx:") {
-		t.Fatalf("DeleteVulnerabilityForSource(begin fault) error = %v", err)
-	}
-	if got := dashboardStatsCacheGeneration(closed); got != closedGeneration {
-		t.Fatalf("closed-store cache generation = %d, want %d", got, closedGeneration)
-	}
 }
 
 func f217VulnerabilityReadShadow(t *testing.T, dsn, mode string) *Store {

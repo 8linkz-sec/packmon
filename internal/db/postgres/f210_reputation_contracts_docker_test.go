@@ -32,36 +32,41 @@ func TestF210ReputationReadFailuresReturnNoPartialResults(t *testing.T) {
 			if batch != nil || single != nil || due != nil {
 				t.Fatalf("%s read failures returned partial results: batch=%+v single=%+v due=%+v", mode, batch, single, due)
 			}
-			if mode == "scan" {
-				for label, check := range map[string]struct {
-					err    error
-					prefix string
-				}{
-					"batch":  {batchErr, "postgres: scan reputation row:"},
-					"single": {singleErr, "postgres: scan reputation row:"},
-					"due":    {dueErr, "postgres: scan due reputation row:"},
-				} {
-					if check.err == nil || !strings.HasPrefix(check.err.Error(), check.prefix) {
-						t.Fatalf("%s scan error = %v, want prefix %q", label, check.err, check.prefix)
-					}
-				}
-				return
-			}
-
-			for label, check := range map[string]struct {
-				err    error
-				prefix string
-			}{
-				"batch":  {batchErr, "postgres: iterate reputation findings:"},
-				"single": {singleErr, "postgres: iterate reputation findings:"},
-				"due":    {dueErr, "postgres: iterate due reputation rows:"},
-			} {
-				if check.err == nil || !strings.HasPrefix(check.err.Error(), check.prefix) {
-					t.Fatalf("%s iteration error = %v, want prefix %q", label, check.err, check.prefix)
-				}
-				f106RequirePgError(t, check.err, "P6210", "f210 reputation rows marker")
-			}
+			assertF210ReputationReadErrors(t, mode, batchErr, singleErr, dueErr)
 		})
+	}
+}
+
+func assertF210ReputationReadErrors(t *testing.T, mode string, batchErr, singleErr, dueErr error) {
+	t.Helper()
+	if mode == "scan" {
+		for label, check := range map[string]struct {
+			err    error
+			prefix string
+		}{
+			"batch":  {batchErr, "postgres: scan reputation row:"},
+			"single": {singleErr, "postgres: scan reputation row:"},
+			"due":    {dueErr, "postgres: scan due reputation row:"},
+		} {
+			if check.err == nil || !strings.HasPrefix(check.err.Error(), check.prefix) {
+				t.Fatalf("%s scan error = %v, want prefix %q", label, check.err, check.prefix)
+			}
+		}
+		return
+	}
+
+	for label, check := range map[string]struct {
+		err    error
+		prefix string
+	}{
+		"batch":  {batchErr, "postgres: iterate reputation findings:"},
+		"single": {singleErr, "postgres: iterate reputation findings:"},
+		"due":    {dueErr, "postgres: iterate due reputation rows:"},
+	} {
+		if check.err == nil || !strings.HasPrefix(check.err.Error(), check.prefix) {
+			t.Fatalf("%s iteration error = %v, want prefix %q", label, check.err, check.prefix)
+		}
+		f106RequirePgError(t, check.err, "P6210", "f210 reputation rows marker")
 	}
 }
 
@@ -73,80 +78,11 @@ func TestF210ReputationPostgresContractsAndWriteFaults(t *testing.T) {
 	ctx := context.Background()
 	generation := dashboardStatsCacheGeneration(store)
 
-	f106InstallTrigger(t, store.pool, "package_reputation_cache", "INSERT", "f210_fail_reputation_write", "P6211", "NEW.name IN ('f210-upsert-fail','f210-mark-fail')")
-	err := store.UpsertPackageReputation(ctx, &db.PackageReputation{
-		Ecosystem: "npm", Name: "f210-upsert-fail", Version: "1", Source: db.ReputationSourceReversingLabs, Status: "clean", Severity: "LOW",
-	})
-	f106RequirePgError(t, err, "P6211", "forced f210_fail_reputation_write failure")
-	if got := dashboardStatsCacheGeneration(store); got != generation {
-		t.Fatalf("cache generation after failed upsert = %d, want %d", got, generation)
-	}
-	queued, err := store.MarkPackageReputationDue(ctx, &db.PackageReputation{
-		Ecosystem: "npm", Name: "f210-mark-fail", Version: "1", Source: db.ReputationSourceReversingLabs,
-	})
-	if queued {
-		t.Fatal("failed MarkPackageReputationDue returned queued=true")
-	}
-	f106RequirePgError(t, err, "P6211", "forced f210_fail_reputation_write failure")
-	var failedRows int
-	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM package_reputation_cache WHERE name IN ('f210-upsert-fail','f210-mark-fail')`).Scan(&failedRows); err != nil || failedRows != 0 {
-		t.Fatalf("failed reputation writes left %d rows, error=%v", failedRows, err)
-	}
-	if got := dashboardStatsCacheGeneration(store); got != generation {
-		t.Fatalf("cache generation after failed mark-due = %d, want %d", got, generation)
-	}
+	assertF210FailedWrites(t, store, ctx, generation)
 
-	err = store.UpsertPackageReputation(ctx, &db.PackageReputation{
-		Ecosystem:   " PyPI ",
-		Name:        " F210_Pkg.Name ",
-		Version:     "1.0.0",
-		Source:      db.ReputationSourceReversingLabs,
-		Status:      " ",
-		Severity:    " ",
-		Summary:     "  pending package  ",
-		Description: "  nullable timestamps  ",
-	})
-	if err != nil {
-		t.Fatalf("UpsertPackageReputation(defaults): %v", err)
-	}
-	if got := dashboardStatsCacheGeneration(store); got != generation+1 {
-		t.Fatalf("cache generation after committed upsert = %d, want %d", got, generation+1)
-	}
-	var ecosystem, name, status, severity, summary, description, references, evidence string
-	var lastChecked, nextCheck *time.Time
-	if err := store.pool.QueryRow(ctx, `
-		SELECT ecosystem,name,status,severity,summary,description,reference_urls::text,evidence::text,last_checked_at,next_check_at
-		FROM package_reputation_cache
-		WHERE ecosystem='pypi' AND name='f210-pkg-name' AND version='1.0.0' AND source=$1`, db.ReputationSourceReversingLabs).Scan(
-		&ecosystem, &name, &status, &severity, &summary, &description, &references, &evidence, &lastChecked, &nextCheck,
-	); err != nil {
-		t.Fatalf("read committed reputation defaults: %v", err)
-	}
-	if ecosystem != "pypi" || name != "f210-pkg-name" || status != reputationStatusPending || severity != "CRITICAL" || summary != "pending package" || description != "nullable timestamps" || references != `[]` || evidence != `{}` || lastChecked != nil || nextCheck != nil {
-		t.Fatalf("committed reputation defaults = ecosystem=%q name=%q status=%q severity=%q summary=%q description=%q refs=%s evidence=%s last=%v next=%v", ecosystem, name, status, severity, summary, description, references, evidence, lastChecked, nextCheck)
-	}
+	assertF210CommittedDefaults(t, store, ctx, generation)
 
-	queued, err = store.MarkPackageReputationDue(ctx, &db.PackageReputation{
-		Ecosystem: "npm", Name: " F210_Mark ", Version: "1", Source: db.ReputationSourceReversingLabs, Severity: "unknown",
-	})
-	if err != nil || !queued {
-		t.Fatalf("MarkPackageReputationDue(new) = %v, %v; want true, nil", queued, err)
-	}
-	if _, err := store.pool.Exec(ctx, `
-		INSERT INTO package_reputation_cache(ecosystem,name,version,source,status,next_check_at)
-		VALUES
-			('npm','f210-future','1',$1,'clean',NOW()+interval '1 hour'),
-			('npm','f210-unsupported','1',$1,'unsupported',NOW()-interval '1 hour')`, db.ReputationSourceReversingLabs); err != nil {
-		t.Fatalf("seed mark-due exclusions: %v", err)
-	}
-	for _, coordinate := range []string{"f210-future", "f210-unsupported"} {
-		queued, err = store.MarkPackageReputationDue(ctx, &db.PackageReputation{
-			Ecosystem: "npm", Name: coordinate, Version: "1", Source: db.ReputationSourceReversingLabs,
-		})
-		if err != nil || queued {
-			t.Fatalf("MarkPackageReputationDue(%s) = %v, %v; want false, nil", coordinate, queued, err)
-		}
-	}
+	assertF210MarkDueBoundaries(t, store, ctx)
 
 	f210SeedDueReputations(t, store)
 	due, err := store.ListDuePackageReputations(ctx, "pypi", " F210_Due ", db.ReputationSourceReversingLabs, 0)
@@ -186,6 +122,90 @@ func TestF210ReputationPostgresContractsAndWriteFaults(t *testing.T) {
 	}
 
 	f210TestPruneRollbackAndBoundaries(t, store, generation+1)
+}
+
+func assertF210CommittedDefaults(t *testing.T, store *Store, ctx context.Context, generation uint64) {
+	t.Helper()
+	err := store.UpsertPackageReputation(ctx, &db.PackageReputation{
+		Ecosystem:   " PyPI ",
+		Name:        " F210_Pkg.Name ",
+		Version:     "1.0.0",
+		Source:      db.ReputationSourceReversingLabs,
+		Status:      " ",
+		Severity:    " ",
+		Summary:     "  pending package  ",
+		Description: "  nullable timestamps  ",
+	})
+	if err != nil {
+		t.Fatalf("UpsertPackageReputation(defaults): %v", err)
+	}
+	if got := dashboardStatsCacheGeneration(store); got != generation+1 {
+		t.Fatalf("cache generation after committed upsert = %d, want %d", got, generation+1)
+	}
+	var ecosystem, name, status, severity, summary, description, references, evidence string
+	var lastChecked, nextCheck *time.Time
+	if err := store.pool.QueryRow(ctx, `
+		SELECT ecosystem,name,status,severity,summary,description,reference_urls::text,evidence::text,last_checked_at,next_check_at
+		FROM package_reputation_cache
+		WHERE ecosystem='pypi' AND name='f210-pkg-name' AND version='1.0.0' AND source=$1`, db.ReputationSourceReversingLabs).Scan(
+		&ecosystem, &name, &status, &severity, &summary, &description, &references, &evidence, &lastChecked, &nextCheck,
+	); err != nil {
+		t.Fatalf("read committed reputation defaults: %v", err)
+	}
+	if ecosystem != "pypi" || name != "f210-pkg-name" || status != reputationStatusPending || severity != "CRITICAL" || summary != "pending package" || description != "nullable timestamps" || references != `[]` || evidence != `{}` || lastChecked != nil || nextCheck != nil {
+		t.Fatalf("committed reputation defaults = ecosystem=%q name=%q status=%q severity=%q summary=%q description=%q refs=%s evidence=%s last=%v next=%v", ecosystem, name, status, severity, summary, description, references, evidence, lastChecked, nextCheck)
+	}
+}
+
+func assertF210MarkDueBoundaries(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
+	queued, err := store.MarkPackageReputationDue(ctx, &db.PackageReputation{
+		Ecosystem: "npm", Name: " F210_Mark ", Version: "1", Source: db.ReputationSourceReversingLabs, Severity: "unknown",
+	})
+	if err != nil || !queued {
+		t.Fatalf("MarkPackageReputationDue(new) = %v, %v; want true, nil", queued, err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+		INSERT INTO package_reputation_cache(ecosystem,name,version,source,status,next_check_at)
+		VALUES
+			('npm','f210-future','1',$1,'clean',NOW()+interval '1 hour'),
+			('npm','f210-unsupported','1',$1,'unsupported',NOW()-interval '1 hour')`, db.ReputationSourceReversingLabs); err != nil {
+		t.Fatalf("seed mark-due exclusions: %v", err)
+	}
+	for _, coordinate := range []string{"f210-future", "f210-unsupported"} {
+		queued, err = store.MarkPackageReputationDue(ctx, &db.PackageReputation{
+			Ecosystem: "npm", Name: coordinate, Version: "1", Source: db.ReputationSourceReversingLabs,
+		})
+		if err != nil || queued {
+			t.Fatalf("MarkPackageReputationDue(%s) = %v, %v; want false, nil", coordinate, queued, err)
+		}
+	}
+}
+
+func assertF210FailedWrites(t *testing.T, store *Store, ctx context.Context, generation uint64) {
+	t.Helper()
+	f106InstallTrigger(t, store.pool, "package_reputation_cache", "INSERT", "f210_fail_reputation_write", "P6211", "NEW.name IN ('f210-upsert-fail','f210-mark-fail')")
+	err := store.UpsertPackageReputation(ctx, &db.PackageReputation{
+		Ecosystem: "npm", Name: "f210-upsert-fail", Version: "1", Source: db.ReputationSourceReversingLabs, Status: "clean", Severity: "LOW",
+	})
+	f106RequirePgError(t, err, "P6211", "forced f210_fail_reputation_write failure")
+	if got := dashboardStatsCacheGeneration(store); got != generation {
+		t.Fatalf("cache generation after failed upsert = %d, want %d", got, generation)
+	}
+	queued, err := store.MarkPackageReputationDue(ctx, &db.PackageReputation{
+		Ecosystem: "npm", Name: "f210-mark-fail", Version: "1", Source: db.ReputationSourceReversingLabs,
+	})
+	if queued {
+		t.Fatal("failed MarkPackageReputationDue returned queued=true")
+	}
+	f106RequirePgError(t, err, "P6211", "forced f210_fail_reputation_write failure")
+	var failedRows int
+	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM package_reputation_cache WHERE name IN ('f210-upsert-fail','f210-mark-fail')`).Scan(&failedRows); err != nil || failedRows != 0 {
+		t.Fatalf("failed reputation writes left %d rows, error=%v", failedRows, err)
+	}
+	if got := dashboardStatsCacheGeneration(store); got != generation {
+		t.Fatalf("cache generation after failed mark-due = %d, want %d", got, generation)
+	}
 }
 
 func TestF210ReputationQueryAndStatementErrors(t *testing.T) {

@@ -18,127 +18,13 @@ func TestF215SystemSettingsStateAuditAndRollbackAgainstPostgres(t *testing.T) {
 	store, _ := startDockerPostgresStore(t)
 	ctx := context.Background()
 
-	if got, err := store.GetSystemSettings(ctx); err != nil || got != nil {
-		t.Fatalf("GetSystemSettings(empty) = %+v, %v; want nil, nil", got, err)
-	}
+	assertF215DirectSettings(t, store, ctx)
 
-	if _, err := store.pool.Exec(ctx, `INSERT INTO system_settings DEFAULT VALUES`); err != nil {
-		t.Fatalf("insert default system settings: %v", err)
-	}
-	defaults, err := store.GetSystemSettings(ctx)
-	if err != nil {
-		t.Fatalf("GetSystemSettings(defaults) error = %v", err)
-	}
-	f215RequireSystemSettings(t, defaults, "CRITICAL", 60, 60, 30*24*time.Hour, 30*24*time.Hour)
-	if defaults.UpdatedAt.IsZero() || defaults.ExpectedUpdatedAt != nil {
-		t.Fatalf("default timestamps = updated:%v expected:%v, want nonzero/nil", defaults.UpdatedAt, defaults.ExpectedUpdatedAt)
-	}
-
-	if _, err := store.pool.Exec(ctx, `ALTER TABLE system_settings ALTER COLUMN updated_at DROP NOT NULL`); err != nil {
-		t.Fatalf("make updated_at nullable for scan fault: %v", err)
-	}
-	if _, err := store.pool.Exec(ctx, `UPDATE system_settings SET updated_at = NULL WHERE id = 1`); err != nil {
-		t.Fatalf("seed nullable updated_at scan fault: %v", err)
-	}
-	if got, err := store.GetSystemSettings(ctx); err == nil || got != nil || !strings.Contains(err.Error(), "postgres: get system settings") {
-		t.Fatalf("GetSystemSettings(nullable updated_at) = %+v, %v; want nil wrapped scan error", got, err)
-	}
-	if _, err := store.pool.Exec(ctx, `UPDATE system_settings SET updated_at = NOW() WHERE id = 1`); err != nil {
-		t.Fatalf("restore updated_at value: %v", err)
-	}
-	if _, err := store.pool.Exec(ctx, `ALTER TABLE system_settings ALTER COLUMN updated_at SET NOT NULL`); err != nil {
-		t.Fatalf("restore updated_at nullability: %v", err)
-	}
-	if _, err := store.pool.Exec(ctx, `DELETE FROM system_settings`); err != nil {
-		t.Fatalf("remove default system settings: %v", err)
-	}
-	direct := &db.SystemSettings{
-		BlockThreshold:      "LOW",
-		RateLimitPerMinute:  75,
-		RateLimitBurst:      15,
-		ScanLogRetention:    2 * time.Hour,
-		AdminAuditRetention: 3 * time.Hour,
-	}
-	if err := store.UpsertSystemSettings(ctx, direct); err != nil {
-		t.Fatalf("UpsertSystemSettings() error = %v", err)
-	}
-	directLoaded, err := store.GetSystemSettings(ctx)
-	if err != nil {
-		t.Fatalf("GetSystemSettings(direct) error = %v", err)
-	}
-	f215RequireSystemSettings(t, directLoaded, "LOW", 75, 15, 2*time.Hour, 3*time.Hour)
-	if _, err := store.pool.Exec(ctx, `DELETE FROM system_settings`); err != nil {
-		t.Fatalf("remove direct system settings: %v", err)
-	}
-
-	zeroRevision := time.Time{}
-	initialDetails := json.RawMessage(`{"previous":"unset","new":"HIGH","scan_retention":"0"}`)
-	initial := &db.SystemSettings{
-		BlockThreshold:      "HIGH",
-		RateLimitPerMinute:  120,
-		RateLimitBurst:      30,
-		ScanLogRetention:    0,
-		AdminAuditRetention: 45 * 24 * time.Hour,
-		ExpectedUpdatedAt:   &zeroRevision,
-	}
-	initialAudit := &db.AdminAuditEntry{
-		Action:        "f215_settings_initial",
-		Details:       initialDetails,
-		IP:            "127.0.0.215",
-		CorrelationID: "f215-initial",
-	}
-	if err := store.UpsertSystemSettingsWithAudit(ctx, initial, initialAudit); err != nil {
-		t.Fatalf("UpsertSystemSettingsWithAudit(initial) error = %v", err)
-	}
-	current, err := store.GetSystemSettings(ctx)
-	if err != nil {
-		t.Fatalf("GetSystemSettings(initial) error = %v", err)
-	}
-	f215RequireSystemSettings(t, current, "HIGH", 120, 30, 0, 45*24*time.Hour)
-	if current.UpdatedAt.IsZero() || current.ExpectedUpdatedAt != nil {
-		t.Fatalf("initial timestamps = updated:%v expected:%v, want committed revision/nil", current.UpdatedAt, current.ExpectedUpdatedAt)
-	}
-	f215RequireLatestSettingsAudit(t, store, ctx, *initialAudit, map[string]string{
-		"previous":       "unset",
-		"new":            "HIGH",
-		"scan_retention": "0",
-	})
+	current := assertF215InitialAuditedSettings(t, store, ctx)
 
 	committed := *current
 	committedRevision := current.UpdatedAt
-	staleRevision := committedRevision.Add(-time.Microsecond)
-	stale := db.SystemSettings{
-		BlockThreshold:      "LOW",
-		RateLimitPerMinute:  10,
-		RateLimitBurst:      5,
-		ScanLogRetention:    time.Hour,
-		AdminAuditRetention: 2 * time.Hour,
-		ExpectedUpdatedAt:   &staleRevision,
-	}
-	if err := store.UpsertSystemSettingsWithAudit(ctx, &stale, &db.AdminAuditEntry{Action: "f215_settings_stale", IP: "127.0.0.1"}); !errors.Is(err, db.ErrConflict) {
-		t.Fatalf("UpsertSystemSettingsWithAudit(stale) error = %v, want ErrConflict", err)
-	}
-	f215RequireCommittedSettingsAndAuditCount(t, store, ctx, &committed, 1)
-
-	for _, tc := range []struct {
-		name  string
-		audit *db.AdminAuditEntry
-	}{
-		{name: "nil audit", audit: nil},
-		{name: "anonymous audit", audit: &db.AdminAuditEntry{IP: "127.0.0.1"}},
-		{name: "malformed details", audit: &db.AdminAuditEntry{Action: "f215_settings_malformed", Details: json.RawMessage(`{"broken"`), IP: "127.0.0.1"}},
-		{name: "invalid audit IP", audit: &db.AdminAuditEntry{Action: "f215_settings_bad_ip", Details: json.RawMessage(`{"kind":"failure"}`), IP: "not-an-ip"}},
-	} {
-		t.Run(tc.name+" rolls back settings", func(t *testing.T) {
-			candidate := stale
-			candidate.ExpectedUpdatedAt = &committedRevision
-			err := store.UpsertSystemSettingsWithAudit(ctx, &candidate, tc.audit)
-			if !errors.Is(err, db.ErrAdminAuditLog) {
-				t.Fatalf("UpsertSystemSettingsWithAudit(%s) error = %v, want ErrAdminAuditLog", tc.name, err)
-			}
-			f215RequireCommittedSettingsAndAuditCount(t, store, ctx, &committed, 1)
-		})
-	}
+	assertF215RejectedAuditedWrites(t, store, ctx, current)
 
 	matched := db.SystemSettings{
 		BlockThreshold:      "MEDIUM",
@@ -157,7 +43,7 @@ func TestF215SystemSettingsStateAuditAndRollbackAgainstPostgres(t *testing.T) {
 	if err := store.UpsertSystemSettingsWithAudit(ctx, &matched, matchedAudit); err != nil {
 		t.Fatalf("UpsertSystemSettingsWithAudit(matched) error = %v", err)
 	}
-	current, err = store.GetSystemSettings(ctx)
+	current, err := store.GetSystemSettings(ctx)
 	if err != nil {
 		t.Fatalf("GetSystemSettings(matched) error = %v", err)
 	}
@@ -208,6 +94,144 @@ func TestF215SystemSettingsStateAuditAndRollbackAgainstPostgres(t *testing.T) {
 	}
 	if err := store.UpsertSystemSettingsWithAudit(ctx, &commitFailure, &db.AdminAuditEntry{Action: "f215_closed"}); err == nil || !strings.Contains(err.Error(), "begin tx") {
 		t.Fatalf("UpsertSystemSettingsWithAudit(closed) error = %v, want begin failure", err)
+	}
+}
+
+func assertF215DirectSettings(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
+	if got, err := store.GetSystemSettings(ctx); err != nil || got != nil {
+		t.Fatalf("GetSystemSettings(empty) = %+v, %v; want nil, nil", got, err)
+	}
+
+	if _, err := store.pool.Exec(ctx, `INSERT INTO system_settings DEFAULT VALUES`); err != nil {
+		t.Fatalf("insert default system settings: %v", err)
+	}
+	defaults, err := store.GetSystemSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetSystemSettings(defaults) error = %v", err)
+	}
+	f215RequireSystemSettings(t, defaults, "CRITICAL", 60, 60, 30*24*time.Hour, 30*24*time.Hour)
+	if defaults.UpdatedAt.IsZero() || defaults.ExpectedUpdatedAt != nil {
+		t.Fatalf("default timestamps = updated:%v expected:%v, want nonzero/nil", defaults.UpdatedAt, defaults.ExpectedUpdatedAt)
+	}
+
+	assertF215NullableRevisionScan(t, store, ctx)
+
+	direct := &db.SystemSettings{
+		BlockThreshold:      "LOW",
+		RateLimitPerMinute:  75,
+		RateLimitBurst:      15,
+		ScanLogRetention:    2 * time.Hour,
+		AdminAuditRetention: 3 * time.Hour,
+	}
+	if err := store.UpsertSystemSettings(ctx, direct); err != nil {
+		t.Fatalf("UpsertSystemSettings() error = %v", err)
+	}
+	directLoaded, err := store.GetSystemSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetSystemSettings(direct) error = %v", err)
+	}
+	f215RequireSystemSettings(t, directLoaded, "LOW", 75, 15, 2*time.Hour, 3*time.Hour)
+	if _, err := store.pool.Exec(ctx, `DELETE FROM system_settings`); err != nil {
+		t.Fatalf("remove direct system settings: %v", err)
+	}
+}
+
+func assertF215InitialAuditedSettings(t *testing.T, store *Store, ctx context.Context) *db.SystemSettings {
+	t.Helper()
+	zeroRevision := time.Time{}
+	initialDetails := json.RawMessage(`{"previous":"unset","new":"HIGH","scan_retention":"0"}`)
+	initial := &db.SystemSettings{
+		BlockThreshold:      "HIGH",
+		RateLimitPerMinute:  120,
+		RateLimitBurst:      30,
+		ScanLogRetention:    0,
+		AdminAuditRetention: 45 * 24 * time.Hour,
+		ExpectedUpdatedAt:   &zeroRevision,
+	}
+	initialAudit := &db.AdminAuditEntry{
+		Action:        "f215_settings_initial",
+		Details:       initialDetails,
+		IP:            "127.0.0.215",
+		CorrelationID: "f215-initial",
+	}
+	if err := store.UpsertSystemSettingsWithAudit(ctx, initial, initialAudit); err != nil {
+		t.Fatalf("UpsertSystemSettingsWithAudit(initial) error = %v", err)
+	}
+	current, err := store.GetSystemSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetSystemSettings(initial) error = %v", err)
+	}
+	f215RequireSystemSettings(t, current, "HIGH", 120, 30, 0, 45*24*time.Hour)
+	if current.UpdatedAt.IsZero() || current.ExpectedUpdatedAt != nil {
+		t.Fatalf("initial timestamps = updated:%v expected:%v, want committed revision/nil", current.UpdatedAt, current.ExpectedUpdatedAt)
+	}
+	f215RequireLatestSettingsAudit(t, store, ctx, *initialAudit, map[string]string{
+		"previous":       "unset",
+		"new":            "HIGH",
+		"scan_retention": "0",
+	})
+	return current
+}
+
+func assertF215NullableRevisionScan(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
+	if _, err := store.pool.Exec(ctx, `ALTER TABLE system_settings ALTER COLUMN updated_at DROP NOT NULL`); err != nil {
+		t.Fatalf("make updated_at nullable for scan fault: %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `UPDATE system_settings SET updated_at = NULL WHERE id = 1`); err != nil {
+		t.Fatalf("seed nullable updated_at scan fault: %v", err)
+	}
+	if got, err := store.GetSystemSettings(ctx); err == nil || got != nil || !strings.Contains(err.Error(), "postgres: get system settings") {
+		t.Fatalf("GetSystemSettings(nullable updated_at) = %+v, %v; want nil wrapped scan error", got, err)
+	}
+	if _, err := store.pool.Exec(ctx, `UPDATE system_settings SET updated_at = NOW() WHERE id = 1`); err != nil {
+		t.Fatalf("restore updated_at value: %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `ALTER TABLE system_settings ALTER COLUMN updated_at SET NOT NULL`); err != nil {
+		t.Fatalf("restore updated_at nullability: %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `DELETE FROM system_settings`); err != nil {
+		t.Fatalf("remove default system settings: %v", err)
+	}
+}
+
+func assertF215RejectedAuditedWrites(t *testing.T, store *Store, ctx context.Context, current *db.SystemSettings) {
+	t.Helper()
+	committed := *current
+	committedRevision := current.UpdatedAt
+	staleRevision := committedRevision.Add(-time.Microsecond)
+	stale := db.SystemSettings{
+		BlockThreshold:      "LOW",
+		RateLimitPerMinute:  10,
+		RateLimitBurst:      5,
+		ScanLogRetention:    time.Hour,
+		AdminAuditRetention: 2 * time.Hour,
+		ExpectedUpdatedAt:   &staleRevision,
+	}
+	if err := store.UpsertSystemSettingsWithAudit(ctx, &stale, &db.AdminAuditEntry{Action: "f215_settings_stale", IP: "127.0.0.1"}); !errors.Is(err, db.ErrConflict) {
+		t.Fatalf("UpsertSystemSettingsWithAudit(stale) error = %v, want ErrConflict", err)
+	}
+	f215RequireCommittedSettingsAndAuditCount(t, store, ctx, &committed, 1)
+
+	for _, tc := range []struct {
+		name  string
+		audit *db.AdminAuditEntry
+	}{
+		{name: "nil audit", audit: nil},
+		{name: "anonymous audit", audit: &db.AdminAuditEntry{IP: "127.0.0.1"}},
+		{name: "malformed details", audit: &db.AdminAuditEntry{Action: "f215_settings_malformed", Details: json.RawMessage(`{"broken"`), IP: "127.0.0.1"}},
+		{name: "invalid audit IP", audit: &db.AdminAuditEntry{Action: "f215_settings_bad_ip", Details: json.RawMessage(`{"kind":"failure"}`), IP: "not-an-ip"}},
+	} {
+		t.Run(tc.name+" rolls back settings", func(t *testing.T) {
+			candidate := stale
+			candidate.ExpectedUpdatedAt = &committedRevision
+			err := store.UpsertSystemSettingsWithAudit(ctx, &candidate, tc.audit)
+			if !errors.Is(err, db.ErrAdminAuditLog) {
+				t.Fatalf("UpsertSystemSettingsWithAudit(%s) error = %v, want ErrAdminAuditLog", tc.name, err)
+			}
+			f215RequireCommittedSettingsAndAuditCount(t, store, ctx, &committed, 1)
+		})
 	}
 }
 
