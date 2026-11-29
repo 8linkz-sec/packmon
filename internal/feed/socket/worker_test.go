@@ -429,7 +429,12 @@ func TestCheckPackageStoresSecurityIssuesAndStatus(t *testing.T) {
 	if len(store.findings) != 1 {
 		t.Fatalf("malicious findings = %d, want 1", len(store.findings))
 	}
-	finding := store.findings[0]
+	assertSocketSecurityFinding(t, store.findings[0])
+	assertSocketSafeStatus(t, store)
+}
+
+func assertSocketSecurityFinding(t *testing.T, finding db.MaliciousFinding) {
+	t.Helper()
 	if finding.ID != "socket:npm/left-pad:malware" || finding.RiskType != "malware" || finding.Severity != "HIGH" {
 		t.Fatalf("finding = %+v", finding)
 	}
@@ -447,6 +452,10 @@ func TestCheckPackageStoresSecurityIssuesAndStatus(t *testing.T) {
 	if len(refs) != 1 || refs[0] != "https://socket.dev/npm/package/left-pad" {
 		t.Fatalf("reference URLs = %#v", refs)
 	}
+}
+
+func assertSocketSafeStatus(t *testing.T, store *socketTestStore) {
+	t.Helper()
 	if len(store.statuses) != 1 {
 		t.Fatalf("check statuses = %d, want 1", len(store.statuses))
 	}
