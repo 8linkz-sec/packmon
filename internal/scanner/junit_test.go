@@ -9,6 +9,31 @@ import (
 	"github.com/8linkz-sec/packmon/internal/domain"
 )
 
+// junitXMLContract describes the emitted XML independently of the writer types.
+type junitXMLContract struct {
+	XMLName  xml.Name        `xml:"testsuites"`
+	Tests    int             `xml:"tests,attr"`
+	Failures int             `xml:"failures,attr"`
+	Errors   int             `xml:"errors,attr"`
+	Suites   []junitXMLSuite `xml:"testsuite"`
+}
+
+type junitXMLSuite struct {
+	Name   string         `xml:"name,attr"`
+	Errors int            `xml:"errors,attr"`
+	Cases  []junitXMLCase `xml:"testcase"`
+}
+
+type junitXMLCase struct {
+	Name  string         `xml:"name,attr"`
+	Error *junitXMLError `xml:"error"`
+}
+
+type junitXMLError struct {
+	Type string `xml:"type,attr"`
+	Body string `xml:",chardata"`
+}
+
 func TestJUnitSurfacesParseErrorsAsErroredSuite(t *testing.T) {
 	result := &domain.ScanResult{
 		Mode:             "local",
@@ -31,23 +56,7 @@ func TestJUnitSurfacesParseErrorsAsErroredSuite(t *testing.T) {
 		t.Fatalf("Write() error = %v", err)
 	}
 
-	var suites struct {
-		XMLName  xml.Name `xml:"testsuites"`
-		Tests    int      `xml:"tests,attr"`
-		Failures int      `xml:"failures,attr"`
-		Errors   int      `xml:"errors,attr"`
-		Suites   []struct {
-			Name   string `xml:"name,attr"`
-			Errors int    `xml:"errors,attr"`
-			Cases  []struct {
-				Name  string `xml:"name,attr"`
-				Error *struct {
-					Type string `xml:"type,attr"`
-					Body string `xml:",chardata"`
-				} `xml:"error"`
-			} `xml:"testcase"`
-		} `xml:"testsuite"`
-	}
+	var suites junitXMLContract
 	if err := xml.Unmarshal(out.Bytes(), &suites); err != nil {
 		t.Fatalf("invalid JUnit XML: %v\n%s", err, out.String())
 	}
@@ -59,17 +68,7 @@ func TestJUnitSurfacesParseErrorsAsErroredSuite(t *testing.T) {
 		t.Fatalf("expected top-level failures=1 (the finding), got %d", suites.Failures)
 	}
 
-	var parseSuite *struct {
-		Name   string `xml:"name,attr"`
-		Errors int    `xml:"errors,attr"`
-		Cases  []struct {
-			Name  string `xml:"name,attr"`
-			Error *struct {
-				Type string `xml:"type,attr"`
-				Body string `xml:",chardata"`
-			} `xml:"error"`
-		} `xml:"testcase"`
-	}
+	var parseSuite *junitXMLSuite
 	for i := range suites.Suites {
 		if suites.Suites[i].Name == "packmon.parse-errors" {
 			parseSuite = &suites.Suites[i]
@@ -123,6 +122,14 @@ func TestJUnitCapsParseErrorCasesWithSummary(t *testing.T) {
 	if parseSuite.Tests != 21 || parseSuite.Errors != 21 || len(parseSuite.Cases) != 21 {
 		t.Fatalf("parse suite = %+v, want 21 bounded cases", parseSuite)
 	}
+	assertBoundedJUnitParseCases(t, parseSuite)
+	if len(result.ParseErrors) != 23 || result.ParseErrors[22] != "diagnostic-23" {
+		t.Fatalf("JUnit write mutated raw parse errors: %#v", result.ParseErrors)
+	}
+}
+
+func assertBoundedJUnitParseCases(t *testing.T, parseSuite *junitTestsuite) {
+	t.Helper()
 	if !strings.Contains(parseSuite.Cases[19].Error.Body, "diagnostic-20") {
 		t.Fatalf("last visible parse case = %q, want diagnostic-20", parseSuite.Cases[19].Error.Body)
 	}
@@ -141,9 +148,6 @@ func TestJUnitCapsParseErrorCasesWithSummary(t *testing.T) {
 	if !strings.Contains(summary.Error.Body, "3 additional parse diagnostics omitted; see JSON parse_errors for full detail") {
 		t.Fatalf("summary testcase body = %q, want omitted summary", summary.Error.Body)
 	}
-	if len(result.ParseErrors) != 23 || result.ParseErrors[22] != "diagnostic-23" {
-		t.Fatalf("JUnit write mutated raw parse errors: %#v", result.ParseErrors)
-	}
 }
 
 func TestJUnitSurfacesScanWarningsAsErroredSuite(t *testing.T) {
@@ -161,23 +165,7 @@ func TestJUnitSurfacesScanWarningsAsErroredSuite(t *testing.T) {
 		t.Fatalf("Write() error = %v", err)
 	}
 
-	var suites struct {
-		XMLName  xml.Name `xml:"testsuites"`
-		Tests    int      `xml:"tests,attr"`
-		Failures int      `xml:"failures,attr"`
-		Errors   int      `xml:"errors,attr"`
-		Suites   []struct {
-			Name   string `xml:"name,attr"`
-			Errors int    `xml:"errors,attr"`
-			Cases  []struct {
-				Name  string `xml:"name,attr"`
-				Error *struct {
-					Type string `xml:"type,attr"`
-					Body string `xml:",chardata"`
-				} `xml:"error"`
-			} `xml:"testcase"`
-		} `xml:"testsuite"`
-	}
+	var suites junitXMLContract
 	if err := xml.Unmarshal(out.Bytes(), &suites); err != nil {
 		t.Fatalf("invalid JUnit XML: %v\n%s", err, out.String())
 	}
@@ -192,17 +180,7 @@ func TestJUnitSurfacesScanWarningsAsErroredSuite(t *testing.T) {
 		t.Fatalf("expected no finding failures, got %d", suites.Failures)
 	}
 
-	var warningSuite *struct {
-		Name   string `xml:"name,attr"`
-		Errors int    `xml:"errors,attr"`
-		Cases  []struct {
-			Name  string `xml:"name,attr"`
-			Error *struct {
-				Type string `xml:"type,attr"`
-				Body string `xml:",chardata"`
-			} `xml:"error"`
-		} `xml:"testcase"`
-	}
+	var warningSuite *junitXMLSuite
 	for i := range suites.Suites {
 		if suites.Suites[i].Name == "packmon.scan-warnings" {
 			warningSuite = &suites.Suites[i]
@@ -211,6 +189,11 @@ func TestJUnitSurfacesScanWarningsAsErroredSuite(t *testing.T) {
 	if warningSuite == nil {
 		t.Fatalf("missing packmon.scan-warnings suite\n%s", out.String())
 	}
+	assertJUnitWarningSuite(t, warningSuite)
+}
+
+func assertJUnitWarningSuite(t *testing.T, warningSuite *junitXMLSuite) {
+	t.Helper()
 	if warningSuite.Errors != 2 || len(warningSuite.Cases) != 2 {
 		t.Fatalf("warning suite = %+v, want 2 errored cases", warningSuite)
 	}

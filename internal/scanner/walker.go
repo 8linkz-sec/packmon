@@ -74,55 +74,53 @@ func (w *Walker) walk(root string, walkDir walkDirFunc) ([]LockFile, error) {
 	rootDepth := strings.Count(filepath.ToSlash(absRoot), "/")
 
 	err = walkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkInputError(absRoot, path, walkErr)
+		file, found, err := w.walkEntry(absRoot, rootDepth, path, d, walkErr)
+		if found {
+			files = append(files, file)
 		}
-
-		if d.IsDir() {
-			name := d.Name()
-			// Skip hidden directories except .github, where workflow dependency
-			// references live.
-			if name != "." && name != ".github" && strings.HasPrefix(name, ".") {
-				return fs.SkipDir
-			}
-			if name == "node_modules" || name == "vendor" || name == "__pycache__" {
-				return fs.SkipDir
-			}
-			// Enforce max depth.
-			depth := strings.Count(filepath.ToSlash(path), "/") - rootDepth
-			if depth > w.maxDepth {
-				return fs.SkipDir
-			}
-			return nil
-		}
-
-		p := w.registry.ParserFor(path)
-		if p == nil {
-			return nil
-		}
-
-		// Apply ecosystem filter.
-		if w.ecosystems != nil {
-			eco := strings.ToLower(string(p.Ecosystem()))
-			if _, ok := w.ecosystems[eco]; !ok {
-				return nil
-			}
-		}
-
-		rel, relErr := filepath.Rel(absRoot, path)
-		if relErr != nil {
-			rel = path
-		}
-
-		files = append(files, LockFile{
-			Path:    path,
-			RelPath: filepath.ToSlash(rel),
-			Parser:  p,
-		})
-		return nil
+		return err
 	})
 
 	return files, err
+}
+
+func (w *Walker) walkEntry(root string, rootDepth int, path string, d fs.DirEntry, walkErr error) (LockFile, bool, error) {
+	if walkErr != nil {
+		return LockFile{}, false, walkInputError(root, path, walkErr)
+	}
+	if d.IsDir() {
+		return LockFile{}, false, w.walkDirectory(path, d.Name(), rootDepth)
+	}
+	p := w.registry.ParserFor(path)
+	if p == nil {
+		return LockFile{}, false, nil
+	}
+	if w.ecosystems != nil {
+		eco := strings.ToLower(string(p.Ecosystem()))
+		if _, ok := w.ecosystems[eco]; !ok {
+			return LockFile{}, false, nil
+		}
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		rel = path
+	}
+	return LockFile{Path: path, RelPath: filepath.ToSlash(rel), Parser: p}, true, nil
+}
+
+func (w *Walker) walkDirectory(path, name string, rootDepth int) error {
+	// Hidden directories are skipped except .github, which holds workflows.
+	if name != "." && name != ".github" && strings.HasPrefix(name, ".") {
+		return fs.SkipDir
+	}
+	if name == "node_modules" || name == "vendor" || name == "__pycache__" {
+		return fs.SkipDir
+	}
+	depth := strings.Count(filepath.ToSlash(path), "/") - rootDepth
+	if depth > w.maxDepth {
+		return fs.SkipDir
+	}
+	return nil
 }
 
 func walkInputError(root, path string, cause error) error {

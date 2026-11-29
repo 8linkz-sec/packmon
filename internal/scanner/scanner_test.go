@@ -786,7 +786,12 @@ func TestNormalizeScanFeedStatusBoundsRemoteValues(t *testing.T) {
 
 func TestCheckRemoteValidationAndResponseErrors(t *testing.T) {
 	t.Parallel()
+	assertRemoteURLValidationErrors(t)
+	assertRemoteResponseErrors(t)
+}
 
+func assertRemoteURLValidationErrors(t *testing.T) {
+	t.Helper()
 	sc := New(nil, Config{Timeout: time.Second})
 	if _, _, _, _, err := sc.checkRemote(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "no server URL") {
 		t.Fatalf("checkRemote(no URL) error = %v", err)
@@ -802,12 +807,15 @@ func TestCheckRemoteValidationAndResponseErrors(t *testing.T) {
 	} else if strings.Contains(err.Error(), "server-secret") || strings.Contains(err.Error(), "query-secret") || strings.Contains(err.Error(), "/private") {
 		t.Fatalf("checkRemote(insecure secret URL) leaked raw server URL: %v", err)
 	}
+}
 
+func assertRemoteResponseErrors(t *testing.T) {
+	t.Helper()
 	badStatus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, strings.Repeat("x", 300), http.StatusTeapot)
 	}))
 	defer ioutils.CloseSilently(badStatus)
-	sc = New(nil, Config{ServerURL: badStatus.URL, AllowInsecureHTTP: true, Timeout: time.Second})
+	sc := New(nil, Config{ServerURL: badStatus.URL, AllowInsecureHTTP: true, Timeout: time.Second})
 	if _, _, _, _, err := sc.checkRemote(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "server returned 418") {
 		t.Fatalf("checkRemote(status) error = %v", err)
 	}

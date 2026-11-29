@@ -115,35 +115,12 @@ func entityQuotedKeySpans(msg string) []span {
 	}
 	var spans []span
 	for i := 0; i < len(msg); {
-		q, n := entityQuoteAt(msg, i)
-		if n == 0 {
+		if _, n := entityQuoteAt(msg, i); n == 0 {
 			i++
 			continue
 		}
-		keyStart := i + n
-		keyEnd := keyStart
-		for keyEnd < len(msg) && isQuotedKeyChar(msg[keyEnd]) {
-			keyEnd++
-		}
-		closeQ, closeN := entityQuoteAt(msg, keyEnd)
-		if keyEnd == keyStart || closeQ != q {
-			i = keyEnd
-			continue
-		}
-		valueStart := keyEnd + closeN
-		for valueStart < len(msg) && isSpace(msg[valueStart]) {
-			valueStart++
-		}
-		if valueStart == len(msg) || (msg[valueStart] != ':' && msg[valueStart] != '=') {
-			i = keyEnd
-			continue
-		}
-		valueStart++
-		for valueStart < len(msg) && isSpace(msg[valueStart]) {
-			valueStart++
-		}
-		key := classifySecretKey(msg[keyStart:keyEnd])
-		if key.match == matchNone {
+		keyEnd, valueStart, key, ok := entityQuotedKeyValueStart(msg, i)
+		if !ok {
 			i = keyEnd
 			continue
 		}
@@ -158,6 +135,32 @@ func entityQuotedKeySpans(msg string) []span {
 	return spans
 }
 
+func entityQuotedKeyValueStart(msg string, i int) (keyEnd, valueStart int, key secretKey, ok bool) {
+	q, n := entityQuoteAt(msg, i)
+	keyStart := i + n
+	keyEnd = keyStart
+	for keyEnd < len(msg) && isQuotedKeyChar(msg[keyEnd]) {
+		keyEnd++
+	}
+	closeQ, closeN := entityQuoteAt(msg, keyEnd)
+	if keyEnd == keyStart || closeQ != q {
+		return keyEnd, 0, secretKey{}, false
+	}
+	valueStart = keyEnd + closeN
+	for valueStart < len(msg) && isSpace(msg[valueStart]) {
+		valueStart++
+	}
+	if valueStart == len(msg) || (msg[valueStart] != ':' && msg[valueStart] != '=') {
+		return keyEnd, 0, secretKey{}, false
+	}
+	valueStart++
+	for valueStart < len(msg) && isSpace(msg[valueStart]) {
+		valueStart++
+	}
+	key = classifySecretKey(msg[keyStart:keyEnd])
+	return keyEnd, valueStart, key, key.match != matchNone
+}
+
 // scanEntityQuotedValue returns the end of the value that starts at msg[i]
 // after an entity-quoted key (see entityQuotedKeySpans).
 func scanEntityQuotedValue(msg string, i int) int {
@@ -168,30 +171,34 @@ func scanEntityQuotedValue(msg string, i int) int {
 		return scanEntityQuotedString(msg, i+n, q, len(msg))
 	}
 	if msg[i] == '{' || msg[i] == '[' {
-		limit := min(len(msg), i+maxSecretStructureBytes)
-		depth := 0
-		for j := i; j < limit; j++ {
-			if q, n := entityQuoteAt(msg, j); n > 0 {
-				j = scanEntityQuotedString(msg, j+n, q, limit) - 1
-				continue
-			}
-			switch msg[j] {
-			case '{', '[':
-				depth++
-			case '}', ']':
-				depth--
-				if depth == 0 {
-					return j + 1
-				}
-			}
-		}
-		return len(msg)
+		return scanEntityQuotedStructure(msg, i)
 	}
 	j := i
 	for j < len(msg) && !isSpace(msg[j]) && strings.IndexByte(",}]&", msg[j]) < 0 {
 		j++
 	}
 	return j
+}
+
+func scanEntityQuotedStructure(msg string, i int) int {
+	limit := min(len(msg), i+maxSecretStructureBytes)
+	depth := 0
+	for j := i; j < limit; j++ {
+		if q, n := entityQuoteAt(msg, j); n > 0 {
+			j = scanEntityQuotedString(msg, j+n, q, limit) - 1
+			continue
+		}
+		switch msg[j] {
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+			if depth == 0 {
+				return j + 1
+			}
+		}
+	}
+	return len(msg)
 }
 
 // scanEntityQuotedString returns the end of an entity-quoted string whose

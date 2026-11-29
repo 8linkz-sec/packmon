@@ -156,52 +156,8 @@ func TestSendWebhookConfiguredLoggerSuppressesRoutineSuccess(t *testing.T) {
 }
 
 func TestSendWebhookLogsScanIDOnValidationAndDeliveryFailures(t *testing.T) {
-	t.Run("validation refusal", func(t *testing.T) {
-		var logs bytes.Buffer
-
-		//nolint:gosec // G101: fixture credential, deliberately fake.
-		SendWebhook(context.Background(), WebhookConfig{
-			URL:     "http://user:hook-secret@example.test/private?token=query-secret",
-			Version: "1.0.0",
-			Logger:  testWebhookLogger(&logs, slog.LevelInfo),
-		}, testScanResult(), nil)
-
-		output := logs.String()
-		for _, want := range []string{"webhook: refusing insecure webhook URL", "scan_id=test-scan-1"} {
-			if !strings.Contains(output, want) {
-				t.Fatalf("validation log missing %q:\n%s", want, output)
-			}
-		}
-		for _, leaked := range []string{"hook-secret", "query-secret", "/private"} {
-			if strings.Contains(output, leaked) {
-				t.Fatalf("validation log leaked %q:\n%s", leaked, output)
-			}
-		}
-	})
-
-	t.Run("marshal failure", func(t *testing.T) {
-		var logs bytes.Buffer
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			t.Fatal("webhook server should not be called after marshal failure")
-		}))
-		defer server.Close()
-
-		result := testScanResult()
-		result.ScannedAt = time.Date(10000, time.January, 1, 0, 0, 0, 0, time.UTC)
-
-		SendWebhook(context.Background(), WebhookConfig{
-			URL:     server.URL,
-			Version: "1.0.0",
-			Logger:  testWebhookLogger(&logs, slog.LevelInfo),
-		}, result, nil)
-
-		output := logs.String()
-		for _, want := range []string{"webhook: marshal error", "scan_id=test-scan-1"} {
-			if !strings.Contains(output, want) {
-				t.Fatalf("marshal log missing %q:\n%s", want, output)
-			}
-		}
-	})
+	t.Run("validation refusal", assertWebhookValidationRefusal)
+	t.Run("marshal failure", assertWebhookMarshalFailure)
 
 	t.Run("post failure", func(t *testing.T) {
 		var logs bytes.Buffer
@@ -248,6 +204,50 @@ func TestSendWebhookLogsScanIDOnValidationAndDeliveryFailures(t *testing.T) {
 			}
 		}
 	})
+}
+
+func assertWebhookValidationRefusal(t *testing.T) {
+	t.Helper()
+	var logs bytes.Buffer
+	//nolint:gosec // G101: fixture credential, deliberately fake.
+	SendWebhook(context.Background(), WebhookConfig{
+		URL:     "http://user:hook-secret@example.test/private?token=query-secret",
+		Version: "1.0.0",
+		Logger:  testWebhookLogger(&logs, slog.LevelInfo),
+	}, testScanResult(), nil)
+	output := logs.String()
+	for _, want := range []string{"webhook: refusing insecure webhook URL", "scan_id=test-scan-1"} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("validation log missing %q:\n%s", want, output)
+		}
+	}
+	for _, leaked := range []string{"hook-secret", "query-secret", "/private"} {
+		if strings.Contains(output, leaked) {
+			t.Fatalf("validation log leaked %q:\n%s", leaked, output)
+		}
+	}
+}
+
+func assertWebhookMarshalFailure(t *testing.T) {
+	t.Helper()
+	var logs bytes.Buffer
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Fatal("webhook server should not be called after marshal failure")
+	}))
+	defer server.Close()
+	result := testScanResult()
+	result.ScannedAt = time.Date(10000, time.January, 1, 0, 0, 0, 0, time.UTC)
+	SendWebhook(context.Background(), WebhookConfig{
+		URL:     server.URL,
+		Version: "1.0.0",
+		Logger:  testWebhookLogger(&logs, slog.LevelInfo),
+	}, result, nil)
+	output := logs.String()
+	for _, want := range []string{"webhook: marshal error", "scan_id=test-scan-1"} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("marshal log missing %q:\n%s", want, output)
+		}
+	}
 }
 
 func TestSendWebhookUsesSafeRedirectPolicy(t *testing.T) {

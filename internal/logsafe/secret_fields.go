@@ -140,17 +140,8 @@ func componentMatch(comp, prev string) keyMatch {
 			return matchSecret
 		}
 	}
-	if prev != "" {
-		for _, pair := range keySecretPairs {
-			if !strings.EqualFold(comp, pair.word) {
-				continue
-			}
-			for _, prefix := range pair.prefixes {
-				if hasSuffixFold(prev, prefix) {
-					return matchSecret
-				}
-			}
-		}
+	if prev != "" && keySecretPairMatch(comp, prev) {
+		return matchSecret
 	}
 	for _, word := range countKeyWords {
 		if hasSuffixFold(comp, word) {
@@ -158,6 +149,20 @@ func componentMatch(comp, prev string) keyMatch {
 		}
 	}
 	return matchNone
+}
+
+func keySecretPairMatch(comp, prev string) bool {
+	for _, pair := range keySecretPairs {
+		if !strings.EqualFold(comp, pair.word) {
+			continue
+		}
+		for _, prefix := range pair.prefixes {
+			if hasSuffixFold(prev, prefix) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // forEachKeyComponent calls fn with the bounds of each letter component of
@@ -531,6 +536,10 @@ func secretFieldValue(msg string, start, end int, quotedKeys bool, enclosing byt
 	if quotedKeys {
 		return valueStart, scanQuotedKeyValue(msg, valueStart, quote), key
 	}
+	return unquotedSecretFieldValue(msg, valueStart, enclosing, key)
+}
+
+func unquotedSecretFieldValue(msg string, valueStart int, enclosing byte, key secretKey) (int, int, secretKey) {
 	if key.scheme {
 		if credential := skipAuthScheme(msg, valueStart); credential > valueStart {
 			if credentialEnd := scanAssignmentValue(msg, credential, enclosing); credentialEnd > credential {
@@ -622,16 +631,22 @@ func skipAuthScheme(msg string, i int) int {
 	if j == i || j == len(msg) || (msg[j] != ' ' && msg[j] != '\t') {
 		return i
 	}
-	scheme := msg[i:j]
+	if !knownAuthScheme(msg[i:j]) {
+		return i
+	}
+	for j < len(msg) && (msg[j] == ' ' || msg[j] == '\t') {
+		j++
+	}
+	return j
+}
+
+func knownAuthScheme(scheme string) bool {
 	for _, known := range authSchemes {
 		if strings.EqualFold(scheme, known) {
-			for j < len(msg) && (msg[j] == ' ' || msg[j] == '\t') {
-				j++
-			}
-			return j
+			return true
 		}
 	}
-	return i
+	return false
 }
 
 // secretKeySeparator matches the separator after the key name msg[start:end]
@@ -648,28 +663,14 @@ func secretKeySeparator(msg string, start, end int, quotedKeys bool) (int, keyQu
 	var quote keyQuote
 	i := end
 	if quotedKeys {
-		if start == 0 || !isQuote(msg[start-1]) {
+		var ok bool
+		i, quote, ok = quotedKeyClose(msg, start, end)
+		if !ok {
 			return 0, quote, false
 		}
-		open := start - 1
-		for open > 0 && msg[open-1] == '\\' {
-			open--
-		}
-		quote = keyQuote{char: msg[start-1], level: start - 1 - open}
-		for i < len(msg) && msg[i] == '\\' {
-			i++
-		}
-		if i == len(msg) || msg[i] != quote.char || i-end != quote.level {
-			return 0, quote, false
-		}
-		i++
 	} else {
-		j := i
-		if hasPrefixFold(msg[j:], "%22") || hasPrefixFold(msg[j:], "%27") {
-			j += 3
-		}
-		if hasPrefixFold(msg[j:], "%3D") || hasPrefixFold(msg[j:], "%3A") {
-			return j + 3, quote, true
+		if encoded, ok := encodedKeySeparator(msg, i); ok {
+			return encoded, quote, true
 		}
 	}
 	i = skipSeparatorSpace(msg, i, quote.level > 0)
@@ -677,6 +678,35 @@ func secretKeySeparator(msg string, start, end int, quotedKeys bool) (int, keyQu
 		return 0, quote, false
 	}
 	return skipSeparatorSpace(msg, i+1, quote.level > 0), quote, true
+}
+
+func quotedKeyClose(msg string, start, end int) (int, keyQuote, bool) {
+	if start == 0 || !isQuote(msg[start-1]) {
+		return 0, keyQuote{}, false
+	}
+	open := start - 1
+	for open > 0 && msg[open-1] == '\\' {
+		open--
+	}
+	quote := keyQuote{char: msg[start-1], level: start - 1 - open}
+	i := end
+	for i < len(msg) && msg[i] == '\\' {
+		i++
+	}
+	if i == len(msg) || msg[i] != quote.char || i-end != quote.level {
+		return 0, quote, false
+	}
+	return i + 1, quote, true
+}
+
+func encodedKeySeparator(msg string, i int) (int, bool) {
+	if hasPrefixFold(msg[i:], "%22") || hasPrefixFold(msg[i:], "%27") {
+		i += 3
+	}
+	if hasPrefixFold(msg[i:], "%3D") || hasPrefixFold(msg[i:], "%3A") {
+		return i + 3, true
+	}
+	return 0, false
 }
 
 // skipSeparatorSpace skips whitespace from i on and, when escaped is set,
@@ -761,13 +791,16 @@ func scanQuotedKeyValue(msg string, i int, quote keyQuote) int {
 			}
 			checkedUntil = next
 		}
-		if run%2 == 0 && (isSpace(c) || strings.IndexByte(",}]", c) >= 0 ||
-			(c == ';' || c == '&') && endsValueAfter(msg, j+1)) {
+		if quotedScalarEnds(msg, j, c, run) {
 			break
 		}
 		run = 0
 	}
 	return j
+}
+
+func quotedScalarEnds(msg string, j int, c byte, slashRun int) bool {
+	return slashRun%2 == 0 && (isSpace(c) || strings.IndexByte(",}]", c) >= 0 || (c == ';' || c == '&') && endsValueAfter(msg, j+1))
 }
 
 // scanAssignmentValue returns the end of the value of an unquoted secret key
@@ -785,12 +818,7 @@ func scanAssignmentValue(msg string, i int, enclosing byte) int {
 	if enclosing != 0 && i < len(msg) && msg[i] == enclosing && endsLabel(msg, i) {
 		return i
 	}
-	j := i
-	if i < len(msg) && (msg[i] == '{' || msg[i] == '[' || msg[i] == '\\') {
-		if end, ok := scanLeadingQuotedOrStructured(msg, i, keyQuote{}); ok {
-			j = end
-		}
-	}
+	j := assignmentValueBodyStart(msg, i)
 	for j < len(msg) {
 		c := msg[j]
 		switch {
@@ -816,6 +844,15 @@ func scanAssignmentValue(msg string, i int, enclosing byte) int {
 		}
 	}
 	return j
+}
+
+func assignmentValueBodyStart(msg string, i int) int {
+	if i < len(msg) && (msg[i] == '{' || msg[i] == '[' || msg[i] == '\\') {
+		if end, ok := scanLeadingQuotedOrStructured(msg, i, keyQuote{}); ok {
+			return end
+		}
+	}
+	return i
 }
 
 // endsLabel reports whether the quote at msg[i] closes a quoted label: only
