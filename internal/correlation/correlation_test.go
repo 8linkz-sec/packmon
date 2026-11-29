@@ -143,27 +143,7 @@ func TestNewIDFromReaderFormatsDeterministicUUIDV4(t *testing.T) {
 }
 
 func TestNewIDFromReaderAccumulatesChunksAndPreservesErrorCauses(t *testing.T) {
-	t.Run("one-byte and bounded empty reads accumulate full entropy", func(t *testing.T) {
-		const want = "30313233-3435-4637-b839-616263646566"
-		entropy := []byte("0123456789abcdef")
-		oneByteReader := &fixedChunkReader{data: append([]byte(nil), entropy...), chunkSize: 1}
-		id, err := NewIDFromReader(oneByteReader)
-		if err != nil {
-			t.Fatalf("NewIDFromReader(one-byte chunks) error = %v", err)
-		}
-		if id != want {
-			t.Fatalf("NewIDFromReader(one-byte chunks) = %q, want %q", id, want)
-		}
-		if len(oneByteReader.data) != 0 {
-			t.Fatalf("unread one-byte entropy = %d bytes, want 0", len(oneByteReader.data))
-		}
-
-		zeroThenSuccess := &scriptedReader{steps: []readerStep{{}, {data: entropy}}}
-		id, err = NewIDFromReader(zeroThenSuccess)
-		if err != nil || id != want {
-			t.Fatalf("NewIDFromReader(zero then success) = %q, %v; want %q, nil", id, err, want)
-		}
-	})
+	t.Run("one-byte and bounded empty reads accumulate full entropy", assertChunkedEntropyAccumulates)
 
 	t.Run("bounded empty and partial read preserves sentinel cause", func(t *testing.T) {
 		sentinel := errors.New("entropy sentinel")
@@ -187,6 +167,29 @@ func TestNewIDFromReaderAccumulatesChunksAndPreservesErrorCauses(t *testing.T) {
 			t.Fatalf("NewIDFromReader(short) = %q, %v; want empty ID wrapping unexpected EOF", id, err)
 		}
 	})
+}
+
+func assertChunkedEntropyAccumulates(t *testing.T) {
+	t.Helper()
+	const want = "30313233-3435-4637-b839-616263646566"
+	entropy := []byte("0123456789abcdef")
+	oneByteReader := &fixedChunkReader{data: append([]byte(nil), entropy...), chunkSize: 1}
+	id, err := NewIDFromReader(oneByteReader)
+	if err != nil {
+		t.Fatalf("NewIDFromReader(one-byte chunks) error = %v", err)
+	}
+	if id != want {
+		t.Fatalf("NewIDFromReader(one-byte chunks) = %q, want %q", id, want)
+	}
+	if len(oneByteReader.data) != 0 {
+		t.Fatalf("unread one-byte entropy = %d bytes, want 0", len(oneByteReader.data))
+	}
+
+	zeroThenSuccess := &scriptedReader{steps: []readerStep{{}, {data: entropy}}}
+	id, err = NewIDFromReader(zeroThenSuccess)
+	if err != nil || id != want {
+		t.Fatalf("NewIDFromReader(zero then success) = %q, %v; want %q, nil", id, err, want)
+	}
 }
 
 func TestValidCorrelationIDShapeMatrix(t *testing.T) {

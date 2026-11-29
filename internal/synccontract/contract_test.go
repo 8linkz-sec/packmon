@@ -95,7 +95,13 @@ func TestResponseFromExportMapsAllWireFields(t *testing.T) {
 	}
 
 	resp := ResponseFromExport(exported, "degraded", map[string]string{"osv": "2026-06-28T00:00:00Z"})
+	assertSyncResponseMetadata(t, resp, cursor)
+	assertSyncResponseRows(t, resp, &score)
+	assertSyncResponseLifecycle(t, resp, eoes)
+}
 
+func assertSyncResponseMetadata(t *testing.T, resp Response, cursor *db.SyncCursor) {
+	t.Helper()
 	if resp.SyncedAt != "2026-06-28T08:11:12.000000013Z" || resp.SyncedXID != 123 {
 		t.Fatalf("sync metadata = %q/%d", resp.SyncedAt, resp.SyncedXID)
 	}
@@ -117,7 +123,11 @@ func TestResponseFromExportMapsAllWireFields(t *testing.T) {
 	if resp.NextCursor == nil || resp.NextCursor.Vulnerabilities != cursor.Vulnerabilities || resp.NextCursor.MaliciousCursor != cursor.MaliciousCursor || !resp.NextCursor.ReputationDone {
 		t.Fatalf("next cursor = %+v", resp.NextCursor)
 	}
-	if len(resp.Vulnerabilities) != 1 || resp.Vulnerabilities[0].ID != "GHSA-test" || !resp.Vulnerabilities[0].CISAKEV || resp.Vulnerabilities[0].CVSSScore != &score {
+}
+
+func assertSyncResponseRows(t *testing.T, resp Response, score *float64) {
+	t.Helper()
+	if len(resp.Vulnerabilities) != 1 || resp.Vulnerabilities[0].ID != "GHSA-test" || !resp.Vulnerabilities[0].CISAKEV || resp.Vulnerabilities[0].CVSSScore != score {
 		t.Fatalf("vulnerability wire row = %+v", resp.Vulnerabilities)
 	}
 	if len(resp.Malicious) != 1 || resp.Malicious[0].ReferenceURLs != `["https://example.test/mal"]` || !resp.Malicious[0].Withdrawn {
@@ -126,6 +136,10 @@ func TestResponseFromExportMapsAllWireFields(t *testing.T) {
 	if len(resp.Reputation) != 1 || resp.Reputation[0].Type != "malware_history" || !resp.Reputation[0].Withdrawn {
 		t.Fatalf("reputation wire row = %+v", resp.Reputation)
 	}
+}
+
+func assertSyncResponseLifecycle(t *testing.T, resp Response, eoes bool) {
+	t.Helper()
 	wantLifecycle := Lifecycle{
 		ID:           "life",
 		Ecosystem:    "maven",
