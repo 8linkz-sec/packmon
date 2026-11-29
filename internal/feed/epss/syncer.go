@@ -302,53 +302,48 @@ func (s *Syncer) openScores(ctx context.Context, validators epssMetadata) (io.Re
 		return nil, nil, epssMetadata{}, false, fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
 	metadata = epssMetadata{}.mergeResponseValidators(resp)
+	bodyReader, closeBody, err := openEPSSResponseBody(resp)
+	if err != nil {
+		return nil, nil, epssMetadata{}, false, err
+	}
+	return bodyReader, closeBody, metadata, false, nil
+}
 
+func openEPSSResponseBody(resp *http.Response) (io.Reader, func(), error) {
+	closeBody := func() { _ = resp.Body.Close() }
 	// Determine whether the response body is gzip-compressed. The
 	// Content-Encoding header is the primary signal. As a fallback we
 	// peek at the first two bytes for the gzip magic number (0x1f 0x8b).
-	var bodyReader io.Reader
-
 	contentEncoding := strings.ToLower(resp.Header.Get("Content-Encoding"))
 	if contentEncoding == "gzip" {
-		gz, gzErr := gzip.NewReader(resp.Body)
-		if gzErr != nil {
-			closeBody()
-			return nil, nil, epssMetadata{}, false, fmt.Errorf("gzip reader: %w", gzErr)
-		}
-		closeBody = func() {
-			_ = gz.Close()
-			_ = resp.Body.Close()
-		}
-		bodyReader = gz
-	} else {
-		// No Content-Encoding header (or non-gzip). Peek at the stream
-		// to detect gzip magic bytes in case the server omitted the header.
-		peek := make([]byte, 2)
-		n, peekErr := io.ReadFull(resp.Body, peek)
-		if peekErr != nil && peekErr != io.ErrUnexpectedEOF {
-			closeBody()
-			return nil, nil, epssMetadata{}, false, fmt.Errorf("peek response: %w", peekErr)
-		}
-		// Reassemble the stream: prepend the peeked bytes.
-		bodyReader = io.MultiReader(
-			bytes.NewReader(peek[:n]),
-			resp.Body,
-		)
-		if n == 2 && peek[0] == 0x1f && peek[1] == 0x8b {
-			gz, gzErr := gzip.NewReader(bodyReader)
-			if gzErr != nil {
-				closeBody()
-				return nil, nil, epssMetadata{}, false, fmt.Errorf("gzip reader (detected from magic bytes): %w", gzErr)
-			}
-			closeBody = func() {
-				_ = gz.Close()
-				_ = resp.Body.Close()
-			}
-			bodyReader = gz
-		}
+		return openEPSSGzipBody(resp.Body, resp.Body, "gzip reader")
 	}
+	// No Content-Encoding header (or non-gzip). Peek at the stream to detect
+	// gzip magic bytes in case the server omitted the header.
+	peek := make([]byte, 2)
+	n, peekErr := io.ReadFull(resp.Body, peek)
+	if peekErr != nil && peekErr != io.ErrUnexpectedEOF {
+		closeBody()
+		return nil, nil, fmt.Errorf("peek response: %w", peekErr)
+	}
+	// Reassemble the stream: prepend the peeked bytes.
+	bodyReader := io.MultiReader(bytes.NewReader(peek[:n]), resp.Body)
+	if n == 2 && peek[0] == 0x1f && peek[1] == 0x8b {
+		return openEPSSGzipBody(bodyReader, resp.Body, "gzip reader (detected from magic bytes)")
+	}
+	return bodyReader, closeBody, nil
+}
 
-	return bodyReader, closeBody, metadata, false, nil
+func openEPSSGzipBody(reader io.Reader, body io.ReadCloser, context string) (io.Reader, func(), error) {
+	gz, err := gzip.NewReader(reader)
+	if err != nil {
+		_ = body.Close()
+		return nil, nil, fmt.Errorf("%s: %w", context, err)
+	}
+	return gz, func() {
+		_ = gz.Close()
+		_ = body.Close()
+	}, nil
 }
 
 func parseLimitedCSV(r io.Reader, maxBytes int64) ([]db.EPSSEntry, epssMetadata, error) {
@@ -412,17 +407,6 @@ func streamCSV(r io.Reader, batchSize int, yield func([]db.EPSSEntry) error) (in
 	row := 0
 	total := 0
 	batch := make([]db.EPSSEntry, 0, batchSize)
-	flush := func() error {
-		if len(batch) == 0 {
-			return nil
-		}
-		if err := yield(batch); err != nil {
-			return err
-		}
-		total += len(batch)
-		batch = batch[:0]
-		return nil
-	}
 	for {
 		record, err := csvReader.Read()
 		if err == io.EOF {
@@ -433,46 +417,71 @@ func streamCSV(r io.Reader, batchSize int, yield func([]db.EPSSEntry) error) (in
 			return total, metadata, feed.NonRetryableError(fmt.Errorf("row %d: csv read: %w", row, err))
 		}
 
-		parsedRecord := parseEPSSCSVRecord(row, record)
-		switch parsedRecord.kind {
-		case epssCSVRecordBlank:
-			continue
-		case epssCSVRecordComment:
-			metadata.merge(parsedRecord.metadata)
-			continue
-		case epssCSVRecordHeader:
-			if !headerFound {
-				headerFound = true
-				continue
-			}
-			fallthrough
-		case epssCSVRecordData:
-			if !headerFound {
-				return total, metadata, feed.NonRetryableError(fmt.Errorf("row %d: expected header cve,epss,percentile", row))
-			}
-			entry, err := parseEPSSEntry(row, record)
-			if err != nil {
-				return total, metadata, err
-			}
+		entry, include, err := parseStreamCSVRecord(row, record, &headerFound, &metadata)
+		if err != nil {
+			return total, metadata, err
+		}
+		if include {
 			batch = append(batch, entry)
 		}
 		if len(batch) >= batchSize {
-			if err := flush(); err != nil {
+			if err := flushEPSSBatch(&batch, &total, yield); err != nil {
 				return total, metadata, err
 			}
 		}
 	}
 
+	return finishEPSSStream(total, metadata, headerFound, batch, yield)
+}
+
+func finishEPSSStream(total int, metadata epssMetadata, headerFound bool, batch []db.EPSSEntry, yield func([]db.EPSSEntry) error) (int, epssMetadata, error) {
 	if !headerFound {
 		return total, metadata, feed.NonRetryableError(fmt.Errorf("expected header cve,epss,percentile"))
 	}
-	if err := flush(); err != nil {
+	if err := flushEPSSBatch(&batch, &total, yield); err != nil {
 		return total, metadata, err
 	}
 	if total == 0 {
 		return total, metadata, feed.NonRetryableError(fmt.Errorf("no EPSS score rows found"))
 	}
 	return total, metadata, nil
+}
+
+func flushEPSSBatch(batch *[]db.EPSSEntry, total *int, yield func([]db.EPSSEntry) error) error {
+	if len(*batch) == 0 {
+		return nil
+	}
+	if err := yield(*batch); err != nil {
+		return err
+	}
+	*total += len(*batch)
+	*batch = (*batch)[:0]
+	return nil
+}
+
+func parseStreamCSVRecord(row int, record []string, headerFound *bool, metadata *epssMetadata) (db.EPSSEntry, bool, error) {
+	parsed := parseEPSSCSVRecord(row, record)
+	switch parsed.kind {
+	case epssCSVRecordBlank:
+		return db.EPSSEntry{}, false, nil
+	case epssCSVRecordComment:
+		metadata.merge(parsed.metadata)
+		return db.EPSSEntry{}, false, nil
+	case epssCSVRecordHeader:
+		if !*headerFound {
+			*headerFound = true
+			return db.EPSSEntry{}, false, nil
+		}
+		fallthrough
+	case epssCSVRecordData:
+		if !*headerFound {
+			return db.EPSSEntry{}, false, feed.NonRetryableError(fmt.Errorf("row %d: expected header cve,epss,percentile", row))
+		}
+		entry, err := parseEPSSEntry(row, record)
+		return entry, err == nil, err
+	default:
+		return db.EPSSEntry{}, false, nil
+	}
 }
 
 func parseEPSSCSVRecord(_ int, record []string) epssCSVRecord {

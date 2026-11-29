@@ -101,60 +101,68 @@ func hexTupleFields(line string) []string {
 		return nil
 	}
 	input := line[start+len("{:hex,"):]
-	var (
-		fields   []string
-		field    strings.Builder
-		depth    int
-		inString bool
-		escaped  bool
-	)
+	var parser hexTupleFieldParser
 	for _, r := range input {
-		if inString {
-			field.WriteRune(r)
-			if escaped {
-				escaped = false
-				continue
-			}
-			switch r {
-			case '\\':
-				escaped = true
-			case '"':
-				inString = false
-			}
-			continue
-		}
-
-		switch r {
-		case '"':
-			inString = true
-			field.WriteRune(r)
-		case '[', '{', '(':
-			depth++
-			field.WriteRune(r)
-		case ']', ')':
-			if depth > 0 {
-				depth--
-			}
-			field.WriteRune(r)
-		case '}':
-			if depth == 0 {
-				fields = append(fields, strings.TrimSpace(field.String()))
-				return fields
-			}
-			depth--
-			field.WriteRune(r)
-		case ',':
-			if depth == 0 {
-				fields = append(fields, strings.TrimSpace(field.String()))
-				field.Reset()
-				continue
-			}
-			field.WriteRune(r)
-		default:
-			field.WriteRune(r)
+		if parser.consume(r) {
+			return parser.fields
 		}
 	}
-	return fields
+	return parser.fields
+}
+
+type hexTupleFieldParser struct {
+	fields   []string
+	field    strings.Builder
+	depth    int
+	inString bool
+	escaped  bool
+}
+
+func (p *hexTupleFieldParser) consume(r rune) bool {
+	if p.inString {
+		p.field.WriteRune(r)
+		if p.escaped {
+			p.escaped = false
+			return false
+		}
+		switch r {
+		case '\\':
+			p.escaped = true
+		case '"':
+			p.inString = false
+		}
+		return false
+	}
+	switch r {
+	case '"':
+		p.inString = true
+		p.field.WriteRune(r)
+	case '[', '{', '(':
+		p.depth++
+		p.field.WriteRune(r)
+	case ']', ')':
+		if p.depth > 0 {
+			p.depth--
+		}
+		p.field.WriteRune(r)
+	case '}':
+		if p.depth == 0 {
+			p.fields = append(p.fields, strings.TrimSpace(p.field.String()))
+			return true
+		}
+		p.depth--
+		p.field.WriteRune(r)
+	case ',':
+		if p.depth == 0 {
+			p.fields = append(p.fields, strings.TrimSpace(p.field.String()))
+			p.field.Reset()
+			return false
+		}
+		p.field.WriteRune(r)
+	default:
+		p.field.WriteRune(r)
+	}
+	return false
 }
 
 func hexStringFieldValue(raw string) string {

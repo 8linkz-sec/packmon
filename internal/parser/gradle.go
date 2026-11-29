@@ -41,64 +41,23 @@ func (p *GradleParser) Parse(r io.Reader) ([]domain.Package, error) {
 
 	for scanner.Scan() {
 		lineNum++
-		line := strings.TrimSpace(scanner.Text())
-
-		// Skip empty lines.
-		if line == "" {
+		pkg, reason, ok := parseGradlePackageLine(scanner.Text(), lineNum)
+		if reason != "" {
+			errs = append(errs, reason)
 			continue
 		}
-
-		// Skip comments.
-		if strings.HasPrefix(line, "#") {
+		if !ok {
 			continue
 		}
-
-		// Skip empty configuration lines like "empty=".
-		if strings.HasSuffix(line, "=") && !strings.Contains(line, ":") {
-			continue
-		}
-
-		// Expected format: group:artifact:version=variant(s)
-		// Split on "=" first to separate the coordinate from the configuration list.
-		coordinate, configurations, _ := strings.Cut(line, "=")
-
-		// Split coordinate into group:artifact:version.
-		parts := strings.SplitN(coordinate, ":", 3)
-		if len(parts) != 3 {
-			errs = append(errs, fmt.Sprintf("line %d: expected group:artifact:version", lineNum))
-			continue
-		}
-
-		group := strings.TrimSpace(parts[0])
-		artifact := strings.TrimSpace(parts[1])
-		version := strings.TrimSpace(parts[2])
-
-		if group == "" || artifact == "" {
-			errs = append(errs, fmt.Sprintf("line %d: empty group or artifact", lineNum))
-			continue
-		}
-		if version == "" {
-			errs = append(errs, fmt.Sprintf("line %d: missing version", lineNum))
-			continue
-		}
-
-		name := group + ":" + artifact
-		key := pkgKey{name: name, version: version}
-		dev := gradleConfigurationsDev(configurations)
+		key := pkgKey{name: pkg.Name, version: pkg.Version}
 		if idx, exists := seen[key]; exists {
-			if packages[idx].Dev && !dev {
+			if packages[idx].Dev && !pkg.Dev {
 				packages[idx].Dev = false
 			}
 			continue
 		}
 		seen[key] = len(packages)
-
-		packages = append(packages, domain.Package{
-			Name:      name,
-			Version:   version,
-			Ecosystem: domain.EcosystemMaven,
-			Dev:       dev,
-		})
+		packages = append(packages, pkg)
 	}
 
 	if err := scanner.Err(); err != nil {
@@ -111,6 +70,30 @@ func (p *GradleParser) Parse(r io.Reader) ([]domain.Package, error) {
 	}
 
 	return packages, retErr
+}
+
+func parseGradlePackageLine(raw string, lineNum int) (domain.Package, string, bool) {
+	line := strings.TrimSpace(raw)
+	if line == "" || strings.HasPrefix(line, "#") || (strings.HasSuffix(line, "=") && !strings.Contains(line, ":")) {
+		return domain.Package{}, "", false
+	}
+	// Expected format: group:artifact:version=variant(s).
+	coordinate, configurations, _ := strings.Cut(line, "=")
+	parts := strings.SplitN(coordinate, ":", 3)
+	if len(parts) != 3 {
+		return domain.Package{}, fmt.Sprintf("line %d: expected group:artifact:version", lineNum), false
+	}
+	group, artifact, version := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])
+	if group == "" || artifact == "" {
+		return domain.Package{}, fmt.Sprintf("line %d: empty group or artifact", lineNum), false
+	}
+	if version == "" {
+		return domain.Package{}, fmt.Sprintf("line %d: missing version", lineNum), false
+	}
+	return domain.Package{
+		Name: group + ":" + artifact, Version: version, Ecosystem: domain.EcosystemMaven,
+		Dev: gradleConfigurationsDev(configurations),
+	}, "", true
 }
 
 func gradleConfigurationsDev(configurations string) bool {

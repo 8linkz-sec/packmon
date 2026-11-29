@@ -119,56 +119,11 @@ func (p *GoModParser) Parse(r io.Reader) ([]domain.Package, error) {
 		if line == "" || strings.HasPrefix(line, "//") {
 			continue
 		}
-
-		// code drops any inline comment and is used only for structural
-		// decisions, so a '(' or ')' inside a comment (e.g. "// see (note)")
-		// cannot open or close the require block. The original line is passed
-		// to parseGoRequireLine, which detects "// indirect" itself.
-		code := line
-		if idx := strings.Index(code, "//"); idx >= 0 {
-			code = strings.TrimSpace(code[:idx])
-		}
-
-		// Detect start/end of require block.
-		if strings.HasPrefix(code, "require") && strings.Contains(code, "(") {
-			inBlock = true
-			// A require ( on the same line as a package is unusual but handle it.
-			rest := strings.TrimPrefix(code, "require")
-			rest = strings.TrimSpace(rest)
-			rest = strings.TrimSpace(strings.TrimPrefix(rest, "("))
-			if rest != "" && rest != ")" {
-				if pkg, err := parseGoRequireLine(rest, lineNo); err == nil {
-					pkgs = append(pkgs, pkg)
-				} else {
-					errs = append(errs, err)
-				}
-			}
-			continue
-		}
-
-		if inBlock && strings.Contains(code, ")") {
-			inBlock = false
-			continue
-		}
-
-		if inBlock {
-			pkg, err := parseGoRequireLine(line, lineNo)
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			pkgs = append(pkgs, pkg)
-			continue
-		}
-
-		// Single-line require without parentheses: require module version
-		if strings.HasPrefix(code, "require ") {
-			rest := strings.TrimSpace(strings.TrimPrefix(line, "require "))
-			pkg, err := parseGoRequireLine(rest, lineNo)
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
+		pkg, nextInBlock, include, err := parseGoModLine(line, lineNo, inBlock)
+		inBlock = nextInBlock
+		if err != nil {
+			errs = append(errs, err)
+		} else if include {
 			pkgs = append(pkgs, pkg)
 		}
 	}
@@ -178,6 +133,37 @@ func (p *GoModParser) Parse(r io.Reader) ([]domain.Package, error) {
 	}
 
 	return dedup(pkgs), joinErrors(errs)
+}
+
+func parseGoModLine(line string, lineNo int, inBlock bool) (domain.Package, bool, bool, error) {
+	// Strip inline comments only for structural decisions. The original line
+	// remains available to parseGoRequireLine for its indirect marker.
+	code := line
+	if idx := strings.Index(code, "//"); idx >= 0 {
+		code = strings.TrimSpace(code[:idx])
+	}
+	if strings.HasPrefix(code, "require") && strings.Contains(code, "(") {
+		rest := strings.TrimSpace(strings.TrimPrefix(code, "require"))
+		rest = strings.TrimSpace(strings.TrimPrefix(rest, "("))
+		if rest == "" || rest == ")" {
+			return domain.Package{}, true, false, nil
+		}
+		pkg, err := parseGoRequireLine(rest, lineNo)
+		return pkg, true, true, err
+	}
+	if inBlock && strings.Contains(code, ")") {
+		return domain.Package{}, false, false, nil
+	}
+	if inBlock {
+		pkg, err := parseGoRequireLine(line, lineNo)
+		return pkg, true, true, err
+	}
+	if strings.HasPrefix(code, "require ") {
+		rest := strings.TrimSpace(strings.TrimPrefix(line, "require "))
+		pkg, err := parseGoRequireLine(rest, lineNo)
+		return pkg, false, true, err
+	}
+	return domain.Package{}, false, false, nil
 }
 
 // parseGoRequireLine parses a single require directive like

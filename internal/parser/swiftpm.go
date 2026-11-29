@@ -187,15 +187,7 @@ func canonicalSwiftPackageLocation(raw string) string {
 	}
 
 	if strings.Contains(raw, "://") {
-		parsed, err := url.Parse(raw)
-		if err == nil && parsed.Host != "" && isSwiftHTTPURLScheme(parsed.Scheme) {
-			host := parsed.Hostname()
-			if !isSwiftHostname(host) && net.ParseIP(host) == nil {
-				return ""
-			}
-			return canonicalSwiftHostPath(host, parsed.Path)
-		}
-		return ""
+		return canonicalSwiftURLLocation(raw)
 	}
 
 	// SCP-like remote (user@host:path). As in Git, a slash before the first
@@ -214,6 +206,18 @@ func canonicalSwiftPackageLocation(raw string) string {
 	}
 
 	return ""
+}
+
+func canonicalSwiftURLLocation(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || !isSwiftHTTPURLScheme(parsed.Scheme) {
+		return ""
+	}
+	host := parsed.Hostname()
+	if !isSwiftHostname(host) && net.ParseIP(host) == nil {
+		return ""
+	}
+	return canonicalSwiftHostPath(host, parsed.Path)
 }
 
 func swiftPackageFallbackName(fallback string) string {

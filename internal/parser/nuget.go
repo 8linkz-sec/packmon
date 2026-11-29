@@ -50,46 +50,7 @@ func (p *NuGetParser) Parse(r io.Reader) ([]domain.Package, error) {
 		return nil, fmt.Errorf("nuget: parsing JSON: %w", err)
 	}
 
-	// Use a set to deduplicate packages that appear across multiple target frameworks.
-	type pkgKey struct {
-		name    string
-		version string
-	}
-	seen := make(map[pkgKey]struct{})
-
-	var (
-		packages []domain.Package
-		errs     []string
-	)
-
-	for framework, deps := range lockFile.Dependencies {
-		for name, entry := range deps {
-			canonicalName := packageid.NormalizeName(string(domain.EcosystemNuGet), name)
-			if canonicalName == "" {
-				errs = append(errs, fmt.Sprintf("framework %s: empty package name", framework))
-				continue
-			}
-			if nugetEntryIsProjectReference(entry.Type) {
-				continue
-			}
-			if entry.Resolved == "" {
-				errs = append(errs, fmt.Sprintf("framework %s: missing resolved version", framework))
-				continue
-			}
-
-			key := pkgKey{name: canonicalName, version: entry.Resolved}
-			if _, exists := seen[key]; exists {
-				continue
-			}
-			seen[key] = struct{}{}
-
-			packages = append(packages, domain.Package{
-				Name:      canonicalName,
-				Version:   entry.Resolved,
-				Ecosystem: domain.EcosystemNuGet,
-			})
-		}
-	}
+	packages, errs := collectNuGetPackages(lockFile.Dependencies)
 
 	var retErr error
 	if len(errs) > 0 {
@@ -97,6 +58,50 @@ func (p *NuGetParser) Parse(r io.Reader) ([]domain.Package, error) {
 	}
 
 	return packages, retErr
+}
+
+type nugetPackageKey struct {
+	name    string
+	version string
+}
+
+func collectNuGetPackages(dependencies map[string]map[string]nugetPackageEntry) ([]domain.Package, []string) {
+	seen := make(map[nugetPackageKey]struct{})
+	var packages []domain.Package
+	var errs []string
+	for framework, deps := range dependencies {
+		for name, entry := range deps {
+			pkg, reason, ok := nugetPackageFromEntry(framework, name, entry)
+			if reason != "" {
+				errs = append(errs, reason)
+				continue
+			}
+			if !ok {
+				continue
+			}
+			key := nugetPackageKey{name: pkg.Name, version: pkg.Version}
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			packages = append(packages, pkg)
+		}
+	}
+	return packages, errs
+}
+
+func nugetPackageFromEntry(framework, name string, entry nugetPackageEntry) (domain.Package, string, bool) {
+	canonicalName := packageid.NormalizeName(string(domain.EcosystemNuGet), name)
+	if canonicalName == "" {
+		return domain.Package{}, fmt.Sprintf("framework %s: empty package name", framework), false
+	}
+	if nugetEntryIsProjectReference(entry.Type) {
+		return domain.Package{}, "", false
+	}
+	if entry.Resolved == "" {
+		return domain.Package{}, fmt.Sprintf("framework %s: missing resolved version", framework), false
+	}
+	return domain.Package{Name: canonicalName, Version: entry.Resolved, Ecosystem: domain.EcosystemNuGet}, "", true
 }
 
 func nugetEntryIsProjectReference(entryType string) bool {

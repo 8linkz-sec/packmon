@@ -57,52 +57,50 @@ func (p *NPMParser) Parse(r io.Reader) ([]domain.Package, error) {
 		return nil, fmt.Errorf("npm: invalid JSON: %w", err)
 	}
 
-	var pkgs []domain.Package
-
 	// v2/v3 use the "packages" map. Keys are paths like
 	// "node_modules/lodash" or "" for the root package.
 	if len(lock.Packages) > 0 {
-		metadata := npmPackageMetadata(lock.Packages)
-		for key, entry := range lock.Packages {
-			if key == "" {
-				continue // root project
-			}
-			name := npmNameFromKey(key)
-			if name == "" || entry.Version == "" {
-				continue
-			}
-			pkgs = append(pkgs, domain.Package{
-				Name:       name,
-				Version:    entry.Version,
-				Ecosystem:  domain.EcosystemNPM,
-				Dev:        entry.Dev || metadata[key].dev,
-				Direct:     metadata[key].direct,
-				Indirect:   metadata[key].indirect,
-				Optional:   entry.Optional || metadata[key].optional,
-				Peer:       entry.Peer || metadata[key].peer,
-				Via:        append([]string(nil), metadata[key].via...),
-				Parents:    append([]domain.PackageParent(nil), metadata[key].parents...),
-				SourceRefs: cleanSourceRefs(entry.Resolved),
-			})
-		}
-	} else if len(lock.Dependencies) > 0 {
-		// v1 fallback: flat "dependencies" map.
-		for name, entry := range lock.Dependencies {
-			if name == "" || entry.Version == "" {
-				continue
-			}
-			pkgs = append(pkgs, domain.Package{
-				Name:       name,
-				Version:    entry.Version,
-				Ecosystem:  domain.EcosystemNPM,
-				Dev:        entry.Dev,
-				Direct:     true,
-				SourceRefs: cleanSourceRefs(entry.Resolved),
-			})
-		}
+		return dedup(npmV2Packages(lock.Packages)), nil
 	}
+	return dedup(npmV1Packages(lock.Dependencies)), nil
+}
 
-	return dedup(pkgs), nil
+func npmV2Packages(entries map[string]packageLockPkg) []domain.Package {
+	metadata := npmPackageMetadata(entries)
+	var pkgs []domain.Package
+	for key, entry := range entries {
+		if key == "" {
+			continue // root project
+		}
+		name := npmNameFromKey(key)
+		if name == "" || entry.Version == "" {
+			continue
+		}
+		pkgs = append(pkgs, domain.Package{
+			Name: name, Version: entry.Version, Ecosystem: domain.EcosystemNPM,
+			Dev: entry.Dev || metadata[key].dev, Direct: metadata[key].direct,
+			Indirect: metadata[key].indirect, Optional: entry.Optional || metadata[key].optional,
+			Peer:       entry.Peer || metadata[key].peer,
+			Via:        append([]string(nil), metadata[key].via...),
+			Parents:    append([]domain.PackageParent(nil), metadata[key].parents...),
+			SourceRefs: cleanSourceRefs(entry.Resolved),
+		})
+	}
+	return pkgs
+}
+
+func npmV1Packages(entries map[string]packageLockDep) []domain.Package {
+	var pkgs []domain.Package
+	for name, entry := range entries {
+		if name == "" || entry.Version == "" {
+			continue
+		}
+		pkgs = append(pkgs, domain.Package{
+			Name: name, Version: entry.Version, Ecosystem: domain.EcosystemNPM,
+			Dev: entry.Dev, Direct: true, SourceRefs: cleanSourceRefs(entry.Resolved),
+		})
+	}
+	return pkgs
 }
 
 // npmNameFromKey extracts the package name from a packages-map key.
@@ -169,79 +167,101 @@ func npmDirectDependencyMetadata(packages map[string]packageLockPkg, resolver *n
 }
 
 func npmPropagateViaRoots(metadata map[string]npmPackageMeta, resolver *npmPackageResolver, directDeps map[string]npmRootDependency) {
-	viaRoots := make(map[string]map[string]struct{}, len(metadata))
-	propagatedRoots := make(map[string]map[string]struct{}, len(metadata))
-	queued := make(map[string]struct{}, len(directDeps))
-	queue := make([]string, 0, len(directDeps))
-
-	enqueue := func(key string) {
-		if _, ok := queued[key]; ok {
-			return
-		}
-		queued[key] = struct{}{}
-		queue = append(queue, key)
+	p := &npmViaRootPropagation{
+		viaRoots:        make(map[string]map[string]struct{}, len(metadata)),
+		propagatedRoots: make(map[string]map[string]struct{}, len(metadata)),
+		queued:          make(map[string]struct{}, len(directDeps)),
+		queue:           make([]string, 0, len(directDeps)), resolver: resolver,
 	}
-	addRoot := func(key, rootName string) bool {
-		roots := viaRoots[key]
-		if roots == nil {
-			roots = make(map[string]struct{})
-			viaRoots[key] = roots
-		}
-		if _, ok := roots[rootName]; ok {
-			return false
-		}
-		roots[rootName] = struct{}{}
-		return true
-	}
+	p.seed(directDeps)
+	p.propagate()
+	p.apply(metadata)
+}
 
+type npmViaRootPropagation struct {
+	viaRoots        map[string]map[string]struct{}
+	propagatedRoots map[string]map[string]struct{}
+	queued          map[string]struct{}
+	queue           []string
+	resolver        *npmPackageResolver
+}
+
+func (p *npmViaRootPropagation) enqueue(key string) {
+	if _, ok := p.queued[key]; ok {
+		return
+	}
+	p.queued[key] = struct{}{}
+	p.queue = append(p.queue, key)
+}
+
+func (p *npmViaRootPropagation) addRoot(key, rootName string) bool {
+	roots := p.viaRoots[key]
+	if roots == nil {
+		roots = make(map[string]struct{})
+		p.viaRoots[key] = roots
+	}
+	if _, ok := roots[rootName]; ok {
+		return false
+	}
+	roots[rootName] = struct{}{}
+	return true
+}
+
+func (p *npmViaRootPropagation) seed(directDeps map[string]npmRootDependency) {
 	rootNames := make([]string, 0, len(directDeps))
 	for rootName := range directDeps {
 		rootNames = append(rootNames, rootName)
 	}
 	sort.Strings(rootNames)
 	for _, rootName := range rootNames {
-		rootKey := resolver.rootPackageKey(rootName)
+		rootKey := p.resolver.rootPackageKey(rootName)
 		if rootKey == "" {
 			continue
 		}
-		if addRoot(rootKey, rootName) {
-			enqueue(rootKey)
+		if p.addRoot(rootKey, rootName) {
+			p.enqueue(rootKey)
 		}
 	}
+}
 
-	for len(queue) > 0 {
-		key := queue[0]
-		queue = queue[1:]
-		delete(queued, key)
-
-		pending := npmPendingViaRoots(viaRoots[key], propagatedRoots[key])
+func (p *npmViaRootPropagation) propagate() {
+	for len(p.queue) > 0 {
+		key := p.queue[0]
+		p.queue = p.queue[1:]
+		delete(p.queued, key)
+		pending := npmPendingViaRoots(p.viaRoots[key], p.propagatedRoots[key])
 		if len(pending) == 0 {
 			continue
 		}
-		propagated := propagatedRoots[key]
+		propagated := p.propagatedRoots[key]
 		if propagated == nil {
 			propagated = make(map[string]struct{}, len(pending))
-			propagatedRoots[key] = propagated
+			p.propagatedRoots[key] = propagated
 		}
 		for _, rootName := range pending {
 			propagated[rootName] = struct{}{}
 		}
+		p.propagateToDependencies(key, pending)
+	}
+}
 
-		for _, depKey := range resolver.resolvedDependencyKeys(key) {
-			if depKey == key {
-				continue
-			}
-			added := false
-			for _, rootName := range pending {
-				added = addRoot(depKey, rootName) || added
-			}
-			if added {
-				enqueue(depKey)
-			}
+func (p *npmViaRootPropagation) propagateToDependencies(key string, pending []string) {
+	for _, depKey := range p.resolver.resolvedDependencyKeys(key) {
+		if depKey == key {
+			continue
+		}
+		added := false
+		for _, rootName := range pending {
+			added = p.addRoot(depKey, rootName) || added
+		}
+		if added {
+			p.enqueue(depKey)
 		}
 	}
+}
 
-	for key, roots := range viaRoots {
+func (p *npmViaRootPropagation) apply(metadata map[string]npmPackageMeta) {
+	for key, roots := range p.viaRoots {
 		meta := metadata[key]
 		if meta.direct {
 			continue
@@ -470,47 +490,11 @@ var yarnHeaderRe = regexp.MustCompile(`^"?(@?[^@"]+)@[^:]+:?\s*$`)
 var yarnVersionRe = regexp.MustCompile(`^\s+version\s+"?([^"]+)"?\s*$`)
 
 func (p *YarnParser) Parse(r io.Reader) ([]domain.Package, error) {
-	var (
-		pkgs            []domain.Package
-		errs            []error
-		curName         string
-		hasContentLines bool
-		matchedHeaders  int
-	)
-
+	state := yarnParseState{}
+	var errs []error
 	scanner := newLineScanner(r)
-
 	for scanner.Scan() {
-		line := scanner.Text()
-
-		// Skip comments and blank lines.
-		if strings.HasPrefix(line, "#") || strings.TrimSpace(line) == "" {
-			continue
-		}
-
-		hasContentLines = true
-
-		// Try to match a header line.
-		if m := yarnHeaderRe.FindStringSubmatch(line); m != nil {
-			curName = unquoteYarnName(m[1])
-			matchedHeaders++
-			continue
-		}
-
-		// Inside a block, look for the version field.
-		if curName != "" {
-			if m := yarnVersionRe.FindStringSubmatch(line); m != nil {
-				version := m[1]
-				if version != "" {
-					pkgs = append(pkgs, domain.Package{
-						Name:      curName,
-						Version:   version,
-						Ecosystem: domain.EcosystemNPM,
-					})
-				}
-				curName = ""
-			}
-		}
+		state.readLine(scanner.Text())
 	}
 	if err := scanner.Err(); err != nil {
 		errs = append(errs, fmt.Errorf("yarn: read error: %w", err))
@@ -519,11 +503,39 @@ func (p *YarnParser) Parse(r io.Reader) ([]domain.Package, error) {
 	// If the file had non-comment content but we could not match any
 	// yarn v1 header lines, it is likely a Yarn Berry (v2+) lockfile
 	// whose format we do not support yet.
-	if len(pkgs) == 0 && hasContentLines && matchedHeaders == 0 {
+	if len(state.pkgs) == 0 && state.hasContentLines && state.matchedHeaders == 0 {
 		errs = append(errs, fmt.Errorf("yarn: lock file format not recognized (possibly Yarn Berry v2+)"))
 	}
 
-	return dedup(pkgs), joinErrors(errs)
+	return dedup(state.pkgs), joinErrors(errs)
+}
+
+type yarnParseState struct {
+	pkgs            []domain.Package
+	curName         string
+	hasContentLines bool
+	matchedHeaders  int
+}
+
+func (s *yarnParseState) readLine(line string) {
+	if strings.HasPrefix(line, "#") || strings.TrimSpace(line) == "" {
+		return
+	}
+	s.hasContentLines = true
+	if m := yarnHeaderRe.FindStringSubmatch(line); m != nil {
+		s.curName = unquoteYarnName(m[1])
+		s.matchedHeaders++
+		return
+	}
+	if s.curName == "" {
+		return
+	}
+	if m := yarnVersionRe.FindStringSubmatch(line); m != nil {
+		if version := m[1]; version != "" {
+			s.pkgs = append(s.pkgs, domain.Package{Name: s.curName, Version: version, Ecosystem: domain.EcosystemNPM})
+		}
+		s.curName = ""
+	}
 }
 
 // unquoteYarnName strips surrounding double-quotes if present.
