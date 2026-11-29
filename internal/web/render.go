@@ -418,28 +418,33 @@ func layoutDirValue(data any) string {
 	}
 	switch v.Kind() {
 	case reflect.Map:
-		if v.Type().Key().Kind() != reflect.String {
-			return ""
-		}
-		key := reflect.ValueOf("LayoutDir").Convert(v.Type().Key())
-		value := v.MapIndex(key)
-		if !value.IsValid() {
-			return ""
-		}
-		for value.Kind() == reflect.Interface || value.Kind() == reflect.Pointer {
-			if value.IsNil() {
-				return ""
-			}
-			value = value.Elem()
-		}
-		if value.Kind() == reflect.String {
-			return value.String()
-		}
+		return layoutDirMapValue(v)
 	case reflect.Struct:
 		value := v.FieldByName("LayoutDir")
 		if value.IsValid() && value.Kind() == reflect.String {
 			return value.String()
 		}
+	}
+	return ""
+}
+
+func layoutDirMapValue(v reflect.Value) string {
+	if v.Type().Key().Kind() != reflect.String {
+		return ""
+	}
+	key := reflect.ValueOf("LayoutDir").Convert(v.Type().Key())
+	value := v.MapIndex(key)
+	if !value.IsValid() {
+		return ""
+	}
+	for value.Kind() == reflect.Interface || value.Kind() == reflect.Pointer {
+		if value.IsNil() {
+			return ""
+		}
+		value = value.Elem()
+	}
+	if value.Kind() == reflect.String {
+		return value.String()
 	}
 	return ""
 }
