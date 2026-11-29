@@ -7,45 +7,50 @@ import (
 )
 
 func TestF092GeneratedSecretsHaveIndependentFormats(t *testing.T) {
-	t.Run("password", func(t *testing.T) {
-		password, err := (SecretSpec{Key: "POSTGRES_PASSWORD", Kind: SecretPassword}).Generate()
-		if err != nil {
-			t.Fatalf("Generate(password) error = %v", err)
-		}
-		if len(password) != 32 {
-			t.Fatalf("generated password length = %d, want 32 RawURL characters", len(password))
-		}
-		decodedPassword, err := base64.RawURLEncoding.DecodeString(password)
-		if err != nil {
-			t.Fatalf("generated password is not raw URL base64: %v", err)
-		}
-		if len(decodedPassword) != 24 {
-			t.Fatalf("generated password entropy bytes = %d, want 24", len(decodedPassword))
-		}
-		for _, c := range password {
-			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
-				continue
-			}
-			t.Fatalf("generated password contains non-URL-safe character %q", c)
-		}
-	})
+	t.Run("password", assertGeneratedPasswordFormat)
+	t.Run("base64 key", assertGeneratedBase64KeyFormat)
+}
 
-	t.Run("base64 key", func(t *testing.T) {
-		key, err := (SecretSpec{Key: "PACKMON_ENCRYPTION_KEY", Kind: SecretBase64Bytes, Bytes: 32}).Generate()
-		if err != nil {
-			t.Fatalf("Generate(base64 key) error = %v", err)
+func assertGeneratedPasswordFormat(t *testing.T) {
+	t.Helper()
+	password, err := (SecretSpec{Key: "POSTGRES_PASSWORD", Kind: SecretPassword}).Generate()
+	if err != nil {
+		t.Fatalf("Generate(password) error = %v", err)
+	}
+	if len(password) != 32 {
+		t.Fatalf("generated password length = %d, want 32 RawURL characters", len(password))
+	}
+	decodedPassword, err := base64.RawURLEncoding.DecodeString(password)
+	if err != nil {
+		t.Fatalf("generated password is not raw URL base64: %v", err)
+	}
+	if len(decodedPassword) != 24 {
+		t.Fatalf("generated password entropy bytes = %d, want 24", len(decodedPassword))
+	}
+	for _, c := range password {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
 		}
-		if len(key) != 44 || !strings.HasSuffix(key, "=") {
-			t.Fatalf("generated key format = %q (len %d), want padded 44-character standard base64", key, len(key))
-		}
-		decodedKey, err := base64.StdEncoding.DecodeString(key)
-		if err != nil {
-			t.Fatalf("generated key is not standard base64: %v", err)
-		}
-		if len(decodedKey) != 32 {
-			t.Fatalf("generated key entropy bytes = %d, want 32", len(decodedKey))
-		}
-	})
+		t.Fatalf("generated password contains non-URL-safe character %q", c)
+	}
+}
+
+func assertGeneratedBase64KeyFormat(t *testing.T) {
+	t.Helper()
+	key, err := (SecretSpec{Key: "PACKMON_ENCRYPTION_KEY", Kind: SecretBase64Bytes, Bytes: 32}).Generate()
+	if err != nil {
+		t.Fatalf("Generate(base64 key) error = %v", err)
+	}
+	if len(key) != 44 || !strings.HasSuffix(key, "=") {
+		t.Fatalf("generated key format = %q (len %d), want padded 44-character standard base64", key, len(key))
+	}
+	decodedKey, err := base64.StdEncoding.DecodeString(key)
+	if err != nil {
+		t.Fatalf("generated key is not standard base64: %v", err)
+	}
+	if len(decodedKey) != 32 {
+		t.Fatalf("generated key entropy bytes = %d, want 32", len(decodedKey))
+	}
 }
 
 func TestF092Base64ValidationBoundaries(t *testing.T) {
@@ -67,19 +72,21 @@ func TestF092Base64ValidationBoundaries(t *testing.T) {
 	}
 }
 
+type f092SecretModeCase struct {
+	name      string
+	env       map[string]string
+	wantKeys  []string
+	wantNoErr bool
+	wantCount string
+}
+
 func TestF092ProductionSecretModesAndDeterministicDiagnostics(t *testing.T) {
 	validEncryption := base64.StdEncoding.EncodeToString(make([]byte, 32))
 	validHMAC := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
 	const invalidEncryption = "encryption-secret-value-not-base64"
 	const invalidHMAC = "hmac-secret-value-not-base64"
 
-	tests := []struct {
-		name      string
-		env       map[string]string
-		wantKeys  []string
-		wantNoErr bool
-		wantCount string
-	}{
+	tests := []f092SecretModeCase{
 		{
 			name: "exact development skips validation",
 			env: map[string]string{
@@ -148,37 +155,47 @@ func TestF092ProductionSecretModesAndDeterministicDiagnostics(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateProductionSecrets(func(key string) string { return tt.env[key] })
-			if tt.wantNoErr {
-				if err != nil {
-					t.Fatalf("ValidateProductionSecrets() error = %v, want nil", err)
-				}
-				return
-			}
-			if err == nil {
-				t.Fatal("ValidateProductionSecrets() error = nil")
-			}
-			message := err.Error()
-			if !strings.Contains(message, tt.wantCount) {
-				t.Fatalf("error = %q, want count %q", message, tt.wantCount)
-			}
-			previous := -1
-			for _, key := range tt.wantKeys {
-				index := strings.Index(message, key)
-				if index < 0 {
-					t.Fatalf("error = %q, want key %s", message, key)
-				}
-				if index <= previous {
-					t.Fatalf("error keys not in required order: %q", message)
-				}
-				previous = index
-			}
-			for _, secret := range []string{invalidEncryption, invalidHMAC} {
-				if strings.Contains(message, secret) {
-					t.Fatalf("error disclosed configured secret %q: %q", secret, message)
-				}
-			}
+			assertF092SecretMode(t, tt, invalidEncryption, invalidHMAC)
 		})
+	}
+}
+
+func assertF092SecretMode(t *testing.T, tc f092SecretModeCase, invalidEncryption, invalidHMAC string) {
+	t.Helper()
+	err := ValidateProductionSecrets(func(key string) string { return tc.env[key] })
+	if tc.wantNoErr {
+		if err != nil {
+			t.Fatalf("ValidateProductionSecrets() error = %v, want nil", err)
+		}
+		return
+	}
+	if err == nil {
+		t.Fatal("ValidateProductionSecrets() error = nil")
+	}
+	message := err.Error()
+	if !strings.Contains(message, tc.wantCount) {
+		t.Fatalf("error = %q, want count %q", message, tc.wantCount)
+	}
+	assertF092SecretDiagnosticKeys(t, message, tc.wantKeys)
+	for _, secret := range []string{invalidEncryption, invalidHMAC} {
+		if strings.Contains(message, secret) {
+			t.Fatalf("error disclosed configured secret %q: %q", secret, message)
+		}
+	}
+}
+
+func assertF092SecretDiagnosticKeys(t *testing.T, message string, wantKeys []string) {
+	t.Helper()
+	previous := -1
+	for _, key := range wantKeys {
+		index := strings.Index(message, key)
+		if index < 0 {
+			t.Fatalf("error = %q, want key %s", message, key)
+		}
+		if index <= previous {
+			t.Fatalf("error keys not in required order: %q", message)
+		}
+		previous = index
 	}
 }
 

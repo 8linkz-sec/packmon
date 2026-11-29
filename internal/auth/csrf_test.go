@@ -206,6 +206,14 @@ func TestValidateCSRFRejectsEqualLengthAndCrossSessionTokens(t *testing.T) {
 	}
 }
 
+type csrfRequestSourceCase struct {
+	name        string
+	encoding    string
+	queryValues []string
+	bodyValues  []string
+	want        bool
+}
+
 func TestValidateCSRFRequestSourcePrecedence(t *testing.T) {
 	t.Parallel()
 
@@ -219,13 +227,7 @@ func TestValidateCSRFRequestSourcePrecedence(t *testing.T) {
 		wrong = token[:len(token)-1] + "1"
 	}
 
-	tests := []struct {
-		name        string
-		encoding    string
-		queryValues []string
-		bodyValues  []string
-		want        bool
-	}{
+	tests := []csrfRequestSourceCase{
 		{name: "query only", queryValues: []string{token}, want: true},
 		{name: "multipart body only", encoding: "multipart", bodyValues: []string{token}, want: true},
 		{name: "urlencoded body precedes query", encoding: "urlencoded", queryValues: []string{wrong}, bodyValues: []string{token}, want: true},
@@ -238,48 +240,58 @@ func TestValidateCSRFRequestSourcePrecedence(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			query := url.Values{}
-			for _, value := range tt.queryValues {
-				query.Add(CSRFFieldName, value)
-			}
-			target := "/admin/action"
-			if encoded := query.Encode(); encoded != "" {
-				target += "?" + encoded
-			}
-
-			var req *http.Request
-			switch tt.encoding {
-			case "":
-				req = httptest.NewRequest(http.MethodPost, target, nil)
-			case "urlencoded":
-				body := url.Values{}
-				for _, value := range tt.bodyValues {
-					body.Add(CSRFFieldName, value)
-				}
-				req = httptest.NewRequest(http.MethodPost, target, strings.NewReader(body.Encode()))
-				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			case "multipart":
-				var body bytes.Buffer
-				writer := multipart.NewWriter(&body)
-				for _, value := range tt.bodyValues {
-					if err := writer.WriteField(CSRFFieldName, value); err != nil {
-						t.Fatalf("WriteField() error = %v", err)
-					}
-				}
-				if err := writer.Close(); err != nil {
-					t.Fatalf("multipart writer Close() error = %v", err)
-				}
-				req = httptest.NewRequest(http.MethodPost, target, &body)
-				req.Header.Set("Content-Type", writer.FormDataContentType())
-			default:
-				t.Fatalf("unknown test encoding %q", tt.encoding)
-			}
-
+			req := csrfRequestForSourceCase(t, tt)
 			if got := ValidateCSRF(req, sess); got != tt.want {
 				t.Fatalf("ValidateCSRF() = %t, want %t", got, tt.want)
 			}
 		})
 	}
+}
+
+func csrfRequestForSourceCase(t *testing.T, tc csrfRequestSourceCase) *http.Request {
+	t.Helper()
+	query := url.Values{}
+	for _, value := range tc.queryValues {
+		query.Add(CSRFFieldName, value)
+	}
+	target := "/admin/action"
+	if encoded := query.Encode(); encoded != "" {
+		target += "?" + encoded
+	}
+	switch tc.encoding {
+	case "":
+		return httptest.NewRequest(http.MethodPost, target, nil)
+	case "urlencoded":
+		body := url.Values{}
+		for _, value := range tc.bodyValues {
+			body.Add(CSRFFieldName, value)
+		}
+		req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		return req
+	case "multipart":
+		return multipartCSRFRequestForSourceCase(t, target, tc.bodyValues)
+	default:
+		t.Fatalf("unknown test encoding %q", tc.encoding)
+		return nil
+	}
+}
+
+func multipartCSRFRequestForSourceCase(t *testing.T, target string, values []string) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for _, value := range values {
+		if err := writer.WriteField(CSRFFieldName, value); err != nil {
+			t.Fatalf("WriteField() error = %v", err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("multipart writer Close() error = %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, target, &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	return req
 }
 
 func TestValidateCSRFFailsWithEmptyToken(t *testing.T) {
