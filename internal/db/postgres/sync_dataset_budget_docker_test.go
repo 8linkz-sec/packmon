@@ -23,11 +23,24 @@ import (
 func testOtherDatasetPagesStayWithinTheirByteBudgets(ctx context.Context, t *testing.T, store *Store) {
 	t.Helper()
 
-	const (
-		rows = 5
-		pad  = 600 << 10
-	)
+	const rows = 5
 	since := syncDeltaBoundary(ctx, t, store)
+	seedOtherDatasetBudgetRows(ctx, t, store, rows)
+	malicious, reputation := collectOtherDatasetBudgetPages(ctx, t, store, since, rows)
+	for i := range rows {
+		suffix := strconv.Itoa(i)
+		if got := malicious["MAL-budget-"+suffix]; got != 1 {
+			t.Fatalf("malicious row %d delivered %d times, want once (%v)", i, got, malicious)
+		}
+		if got := reputation["budget-rep-"+suffix]; got != 1 {
+			t.Fatalf("reputation row %d delivered %d times, want once (%v)", i, got, reputation)
+		}
+	}
+}
+
+func seedOtherDatasetBudgetRows(ctx context.Context, t *testing.T, store *Store, rows int) {
+	t.Helper()
+	const pad = 600 << 10
 	now := time.Now().UTC()
 	for i := range rows {
 		suffix := strconv.Itoa(i)
@@ -51,7 +64,10 @@ func testOtherDatasetPagesStayWithinTheirByteBudgets(ctx context.Context, t *tes
 			t.Fatalf("pad reputation summary %d: %v", i, err)
 		}
 	}
+}
 
+func collectOtherDatasetBudgetPages(ctx context.Context, t *testing.T, store *Store, since time.Time, rows int) (map[string]int, map[string]int) {
+	t.Helper()
 	malicious := make(map[string]int, rows)
 	reputation := make(map[string]int, rows)
 	opts := db.SyncExportOptions{Since: &since, Limit: synccontract.MaxLimit}
@@ -60,16 +76,7 @@ func testOtherDatasetPagesStayWithinTheirByteBudgets(ctx context.Context, t *tes
 		if err != nil {
 			t.Fatalf("ExportSync(page %d) error = %v", pages, err)
 		}
-		encoded, err := json.Marshal(synccontract.ResponseFromExport(page, "healthy", nil))
-		if err != nil {
-			t.Fatalf("encode page %d: %v", pages, err)
-		}
-		if len(encoded) > synccontract.MaxResponseBytes {
-			t.Fatalf("page %d encodes to %d bytes, more than the %d-byte client cap", pages, len(encoded), synccontract.MaxResponseBytes)
-		}
-		if len(page.Malicious) > 2 || len(page.Reputation) > 1 {
-			t.Fatalf("page %d holds %d malicious and %d reputation rows, want at most 2 and 1 within the byte budgets", pages, len(page.Malicious), len(page.Reputation))
-		}
+		assertOtherDatasetBudgetPage(t, page, pages)
 		for _, row := range page.Malicious {
 			malicious[row.ID]++
 		}
@@ -79,21 +86,32 @@ func testOtherDatasetPagesStayWithinTheirByteBudgets(ctx context.Context, t *tes
 		if !page.Truncated {
 			break
 		}
-		if pages > 3*rows {
-			t.Fatalf("delta did not finish after %d pages", pages)
-		}
-		if (len(page.Malicious) == 0 && !page.NextCursor.MaliciousDone) || (len(page.Reputation) == 0 && !page.NextCursor.ReputationDone) {
-			t.Fatalf("page %d made no progress on a dataset it continues: %+v", pages, page.NextCursor)
-		}
+		assertOtherDatasetBudgetProgress(t, page, pages, rows)
 		opts.SnapshotAt, opts.SnapshotXID, opts.Cursor = page.SyncedAt, page.SyncedXID, *page.NextCursor
 	}
-	for i := range rows {
-		suffix := strconv.Itoa(i)
-		if got := malicious["MAL-budget-"+suffix]; got != 1 {
-			t.Fatalf("malicious row %d delivered %d times, want once (%v)", i, got, malicious)
-		}
-		if got := reputation["budget-rep-"+suffix]; got != 1 {
-			t.Fatalf("reputation row %d delivered %d times, want once (%v)", i, got, reputation)
-		}
+	return malicious, reputation
+}
+
+func assertOtherDatasetBudgetProgress(t *testing.T, page *db.SyncExport, pages, rows int) {
+	t.Helper()
+	if pages > 3*rows {
+		t.Fatalf("delta did not finish after %d pages", pages)
+	}
+	if (len(page.Malicious) == 0 && !page.NextCursor.MaliciousDone) || (len(page.Reputation) == 0 && !page.NextCursor.ReputationDone) {
+		t.Fatalf("page %d made no progress on a dataset it continues: %+v", pages, page.NextCursor)
+	}
+}
+
+func assertOtherDatasetBudgetPage(t *testing.T, page *db.SyncExport, pages int) {
+	t.Helper()
+	encoded, err := json.Marshal(synccontract.ResponseFromExport(page, "healthy", nil))
+	if err != nil {
+		t.Fatalf("encode page %d: %v", pages, err)
+	}
+	if len(encoded) > synccontract.MaxResponseBytes {
+		t.Fatalf("page %d encodes to %d bytes, more than the %d-byte client cap", pages, len(encoded), synccontract.MaxResponseBytes)
+	}
+	if len(page.Malicious) > 2 || len(page.Reputation) > 1 {
+		t.Fatalf("page %d holds %d malicious and %d reputation rows, want at most 2 and 1 within the byte budgets", pages, len(page.Malicious), len(page.Reputation))
 	}
 }
