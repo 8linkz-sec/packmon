@@ -80,99 +80,91 @@ func TestF091RuntimeSettingsSingleFieldUpdatesPreserveOtherValues(t *testing.T) 
 
 func TestF091RuntimeSettingsConcurrentReadersObserveCompletePairs(t *testing.T) {
 	t.Run("rate limits", func(t *testing.T) {
-		runtime := NewRuntimeSettings("CRITICAL", 60, 10)
-		start := make(chan struct{})
-		errs := make(chan error, 1)
-		report := func(err error) {
-			select {
-			case errs <- err:
-			default:
-			}
-		}
-		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			for i := 0; i < 4000; i++ {
-				if i%2 == 0 {
-					runtime.Update("", 60, 10)
-				} else {
-					runtime.Update("", 120, 30)
-				}
-			}
-		}()
-		for range 8 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				<-start
-				for range 4000 {
-					perMinute, burst := runtime.RateLimit()
-					if (perMinute != 60 || burst != 10) && (perMinute != 120 || burst != 30) {
-						report(fmt.Errorf("observed mixed rate pair %d/%d", perMinute, burst))
-						return
-					}
-				}
-			}()
-		}
-		close(start)
-		wg.Wait()
-		select {
-		case err := <-errs:
-			t.Fatal(err)
-		default:
-		}
+		assertRuntimeRatePairs(t)
 	})
-
 	t.Run("retention", func(t *testing.T) {
-		runtime := NewRuntimeSettings("CRITICAL", 60, 10)
-		runtime.UpdateRetention(24*time.Hour, 48*time.Hour)
-		start := make(chan struct{})
-		errs := make(chan error, 1)
-		report := func(err error) {
-			select {
-			case errs <- err:
-			default:
-			}
+		assertRuntimeRetentionPairs(t)
+	})
+}
+
+func assertRuntimeRatePairs(t *testing.T) {
+	t.Helper()
+	runtime := NewRuntimeSettings("CRITICAL", 60, 10)
+	assertRuntimeConcurrentPairs(t, func(i int) {
+		if i%2 == 0 {
+			runtime.Update("", 60, 10)
+		} else {
+			runtime.Update("", 120, 30)
 		}
-		var wg sync.WaitGroup
+	}, func() error {
+		perMinute, burst := runtime.RateLimit()
+		if (perMinute != 60 || burst != 10) && (perMinute != 120 || burst != 30) {
+			return fmt.Errorf("observed mixed rate pair %d/%d", perMinute, burst)
+		}
+		return nil
+	})
+}
+
+func assertRuntimeRetentionPairs(t *testing.T) {
+	t.Helper()
+	runtime := NewRuntimeSettings("CRITICAL", 60, 10)
+	runtime.UpdateRetention(24*time.Hour, 48*time.Hour)
+	assertRuntimeConcurrentPairs(t, func(i int) {
+		if i%2 == 0 {
+			runtime.UpdateRetention(24*time.Hour, 48*time.Hour)
+		} else {
+			runtime.UpdateRetention(72*time.Hour, 96*time.Hour)
+		}
+	}, func() error {
+		got := runtime.Retention()
+		isA := got.ScanLog == 24*time.Hour && got.AdminAuditLog == 48*time.Hour
+		isB := got.ScanLog == 72*time.Hour && got.AdminAuditLog == 96*time.Hour
+		if !isA && !isB {
+			return fmt.Errorf("observed mixed retention pair %+v", got)
+		}
+		return nil
+	})
+}
+
+func assertRuntimeConcurrentPairs(t *testing.T, update func(int), observe func() error) {
+	t.Helper()
+	start := make(chan struct{})
+	errs := make(chan error, 1)
+	report := func(err error) {
+		select {
+		case errs <- err:
+		default:
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < 4000; i++ {
+			update(i)
+		}
+	}()
+	for range 8 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			<-start
-			for i := 0; i < 4000; i++ {
-				if i%2 == 0 {
-					runtime.UpdateRetention(24*time.Hour, 48*time.Hour)
-				} else {
-					runtime.UpdateRetention(72*time.Hour, 96*time.Hour)
+			for range 4000 {
+				if err := observe(); err != nil {
+					report(err)
+					return
 				}
 			}
 		}()
-		for range 8 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				<-start
-				for range 4000 {
-					got := runtime.Retention()
-					isA := got.ScanLog == 24*time.Hour && got.AdminAuditLog == 48*time.Hour
-					isB := got.ScanLog == 72*time.Hour && got.AdminAuditLog == 96*time.Hour
-					if !isA && !isB {
-						report(fmt.Errorf("observed mixed retention pair %+v", got))
-						return
-					}
-				}
-			}()
-		}
-		close(start)
-		wg.Wait()
-		select {
-		case err := <-errs:
-			t.Fatal(err)
-		default:
-		}
-	})
+	}
+	close(start)
+	wg.Wait()
+	select {
+	case err := <-errs:
+		t.Fatal(err)
+	default:
+	}
 }
 
 func TestNewRuntimeSettingsFromConfigUsesDefaultsForNilConfig(t *testing.T) {
