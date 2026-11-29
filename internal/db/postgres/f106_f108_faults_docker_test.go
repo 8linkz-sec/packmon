@@ -22,340 +22,63 @@ func TestF106F108PostgresFaultAtomicity(t *testing.T) {
 	_, dsn := startDockerPostgresStore(t)
 
 	t.Run("F106 late package map failure rolls back products children and tombstones", func(t *testing.T) {
-		store := f106ShadowStore(t, dsn, func(ctx context.Context, pool *pgxpool.Pool, schema string) {
-			f106MirrorRelations(t, ctx, pool, schema, "lifecycle_products", "lifecycle_releases", "lifecycle_package_map", "lifecycle_sync_tombstones")
-		})
-		ctx := context.Background()
-		base := f106LifecycleProduct("fault-map", []string{"1"}, []db.LifecyclePackageMap{{Ecosystem: "npm", Name: "fault-map-old"}})
-		if _, err := store.ReplaceLifecycleProducts(ctx, []db.LifecycleProduct{base}); err != nil {
-			t.Fatal(err)
-		}
-		f106InstallTrigger(t, store.pool, "lifecycle_package_map", "INSERT", "f106_fail_late_map", "P6101", "NEW.name = 'fault-map-new'")
-		changed := f106LifecycleProduct("fault-map", []string{"1", "2"}, []db.LifecyclePackageMap{{Ecosystem: "npm", Name: "fault-map-old"}, {Ecosystem: "npm", Name: "fault-map-new"}})
-		_, err := store.ReplaceLifecycleProducts(ctx, []db.LifecycleProduct{changed})
-		f106RequirePgError(t, err, "P6101", "forced f106_fail_late_map failure")
-		var cycles, maps, tombstones int
-		if err := store.pool.QueryRow(ctx, `SELECT
-			(SELECT count(*) FROM lifecycle_releases WHERE product_slug='fault-map'),
-			(SELECT count(*) FROM lifecycle_package_map WHERE product_slug='fault-map'),
-			(SELECT count(*) FROM lifecycle_sync_tombstones WHERE product_slug='fault-map')`).Scan(&cycles, &maps, &tombstones); err != nil {
-			t.Fatal(err)
-		}
-		if cycles != 1 || maps != 1 || tombstones != 0 {
-			t.Fatalf("state after rollback cycles=%d maps=%d tombstones=%d", cycles, maps, tombstones)
-		}
+		f106FaultPackageMapRollback(t, dsn)
 	})
 
 	t.Run("F106 stale final delete failure leaves state and DB time XID delta empty", func(t *testing.T) {
-		store := f106ShadowStore(t, dsn, func(ctx context.Context, pool *pgxpool.Pool, schema string) {
-			f106MirrorRelations(t, ctx, pool, schema, "lifecycle_products", "lifecycle_releases", "lifecycle_package_map", "lifecycle_sync_tombstones")
-		})
-		ctx := context.Background()
-		base := f106LifecycleProduct("fault-stale", []string{"1"}, []db.LifecyclePackageMap{{Ecosystem: "npm", Name: "fault-stale"}})
-		if _, err := store.ReplaceLifecycleProducts(ctx, []db.LifecycleProduct{base}); err != nil {
-			t.Fatal(err)
-		}
-		baseline := f106SyncSnapshot(t, store, ctx)
-		f106InstallTrigger(t, store.pool, "lifecycle_products", "DELETE", "f106_fail_stale_delete", "P6102", "OLD.product_slug = 'fault-stale'")
-		_, err := store.ReplaceLifecycleProducts(ctx, nil)
-		f106RequirePgError(t, err, "P6102", "forced f106_fail_stale_delete failure")
-		var products, tombstones int
-		if err := store.pool.QueryRow(ctx, `SELECT
-			(SELECT count(*) FROM lifecycle_products WHERE product_slug='fault-stale'),
-			(SELECT count(*) FROM lifecycle_sync_tombstones WHERE product_slug='fault-stale')`).Scan(&products, &tombstones); err != nil {
-			t.Fatal(err)
-		}
-		delta := f106SyncDelta(t, store, ctx, baseline)
-		var relevant int
-		for _, item := range delta.Lifecycle {
-			if strings.Contains(item.ID, "fault-stale") {
-				relevant++
-			}
-		}
-		if products != 1 || tombstones != 0 || relevant != 0 || baseline.SyncedAt.IsZero() || baseline.SyncedXID == 0 || delta.SyncedAt.Before(baseline.SyncedAt) || delta.SyncedXID == 0 {
-			t.Fatalf("state products=%d tombstones=%d relevant delta=%d baseline=%s/%d delta=%s/%d", products, tombstones, relevant, baseline.SyncedAt, baseline.SyncedXID, delta.SyncedAt, delta.SyncedXID)
-		}
+		f106FaultStaleFinalDelete(t, dsn)
 	})
 
 	t.Run("F106 lifecycle public query reports second row scan failure without partial findings", func(t *testing.T) {
-		store := f106LifecycleReadShadow(t, dsn, false, true)
-		got, err := store.FindLifecycleFindingsBatch(context.Background(), []db.PackageQuery{{Ecosystem: "npm", Name: "good", Version: "1"}, {Ecosystem: "pypi", Name: "bad", Version: "1"}}, time.Now().UTC())
-		if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: scan lifecycle row:") {
-			t.Fatalf("FindLifecycleFindingsBatch() = %+v, %v", got, err)
-		}
+		f106FaultLifecycleScan(t, dsn)
 	})
 
 	t.Run("F106 lifecycle public query preserves second row iteration PgError", func(t *testing.T) {
-		store := f106LifecycleReadShadow(t, dsn, true, false)
-		got, err := store.FindLifecycleFindingsBatch(context.Background(), []db.PackageQuery{{Ecosystem: "npm", Name: "good", Version: "1"}, {Ecosystem: "pypi", Name: "bad", Version: "1"}}, time.Now().UTC())
-		if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: iterate lifecycle rows:") {
-			t.Fatalf("FindLifecycleFindingsBatch() = %+v, %v", got, err)
-		}
-		f106RequirePgError(t, err, "P6106", "f106 lifecycle rows marker")
+		f106FaultLifecycleIteration(t, dsn)
 	})
 
 	t.Run("F107 late import delete failure rolls back items deletes status and audit", func(t *testing.T) {
-		store := f106ShadowStore(t, dsn, func(ctx context.Context, pool *pgxpool.Pool, schema string) {
-			f106MirrorRelations(t, ctx, pool, schema, "malicious_findings", "feed_sync_status", "admin_audit_log")
-		})
-		ctx := context.Background()
-		if _, err := store.pool.Exec(ctx, `INSERT INTO malicious_findings(id,ecosystem,name,source,risk_type,severity,summary) VALUES
-			('fault-delete-first','npm','first','fault-feed','malware','HIGH',''),
-			('fault-delete-late','npm','late','fault-feed','malware','HIGH','')`); err != nil {
-			t.Fatal(err)
-		}
-		f106InstallTrigger(t, store.pool, "malicious_findings", "UPDATE", "f107_fail_late_delete", "P6103", "OLD.id = 'fault-delete-late' AND NEW.removed_at IS NOT NULL")
-		item := db.MaliciousFinding{ID: "fault-import-new", Ecosystem: "npm", Name: "new", Source: "fault-feed", RiskType: "malware", Severity: "HIGH"}
-		status := &db.FeedSyncStatus{FeedName: "fault-feed", LastSyncStatus: "success", EntriesSynced: 1, EntriesTotal: 1}
-		_, _, err := store.ImportMaliciousFeedWithAudit(ctx, "fault-feed", []db.MaliciousFinding{item}, []string{"fault-delete-first", "fault-delete-late"}, status, func(_, _ int) db.AdminAuditEntry { return db.AdminAuditEntry{Action: "fault_import"} })
-		f106RequirePgError(t, err, "P6103", "forced f107_fail_late_delete failure")
-		var active, inserted, statuses, audits int
-		if err := store.pool.QueryRow(ctx, `SELECT
-			(SELECT count(*) FROM malicious_findings WHERE id IN ('fault-delete-first','fault-delete-late') AND removed_at IS NULL),
-			(SELECT count(*) FROM malicious_findings WHERE id='fault-import-new'),
-			(SELECT count(*) FROM feed_sync_status),
-			(SELECT count(*) FROM admin_audit_log)`).Scan(&active, &inserted, &statuses, &audits); err != nil {
-			t.Fatal(err)
-		}
-		if active != 2 || inserted != 0 || statuses != 0 || audits != 0 {
-			t.Fatalf("rollback active=%d inserted=%d status=%d audit=%d", active, inserted, statuses, audits)
-		}
+		f107FaultImportDeleteRollback(t, dsn)
 	})
 
 	t.Run("F107 bulk delete and prune execution failures preserve active rows", func(t *testing.T) {
-		store := f106ShadowStore(t, dsn, func(ctx context.Context, pool *pgxpool.Pool, schema string) {
-			f106MirrorRelations(t, ctx, pool, schema, "malicious_findings")
-		})
-		ctx := context.Background()
-		if _, err := store.pool.Exec(ctx, `INSERT INTO malicious_findings(id,ecosystem,name,source,risk_type,severity,summary,updated_at) VALUES
-			('fault-bulk','npm','bulk','fault-bulk','malware','HIGH','',now()-interval '2 hours'),
-			('fault-prune','npm','prune','fault-prune','malware','HIGH','',now()-interval '2 hours')`); err != nil {
-			t.Fatal(err)
-		}
-		f106InstallTrigger(t, store.pool, "malicious_findings", "UPDATE", "f107_fail_bulk_update", "P6104", "NEW.removed_at IS NOT NULL")
-		if err := store.DeleteMaliciousFinding(ctx, "fault-bulk"); err == nil {
-			t.Fatal("global delete unexpectedly succeeded")
-		} else {
-			f106RequirePgError(t, err, "P6104", "forced f107_fail_bulk_update failure")
-		}
-		if err := store.DeleteMaliciousFindingForSource(ctx, "fault-prune", "fault-prune"); err == nil {
-			t.Fatal("source delete unexpectedly succeeded")
-		} else {
-			f106RequirePgError(t, err, "P6104", "forced f107_fail_bulk_update failure")
-		}
-		if _, err := store.DeleteMaliciousFindingsNotInSource(ctx, "fault-bulk", []string{"not-present"}); err == nil {
-			t.Fatal("bulk delete unexpectedly succeeded")
-		} else {
-			f106RequirePgError(t, err, "P6104", "forced f107_fail_bulk_update failure")
-		}
-		if _, err := store.PruneMaliciousFindingsForSourceUpdatedBefore(ctx, "fault-prune", time.Now().UTC()); err == nil {
-			t.Fatal("prune unexpectedly succeeded")
-		} else {
-			f106RequirePgError(t, err, "P6104", "forced f107_fail_bulk_update failure")
-		}
-		var active int
-		if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM malicious_findings WHERE id IN ('fault-bulk','fault-prune') AND removed_at IS NULL`).Scan(&active); err != nil || active != 2 {
-			t.Fatalf("active=%d err=%v", active, err)
-		}
+		f107FaultBulkDeleteAndPrune(t, dsn)
 	})
 
 	t.Run("F107 single lookup reports second row scan failure without partial findings", func(t *testing.T) {
-		store := f106MaliciousReadShadow(t, dsn, "scan")
-		got, err := store.FindMalicious(context.Background(), "npm", "fault-read", "1")
-		if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: scan malicious row:") {
-			t.Fatalf("FindMalicious() = %+v, %v", got, err)
-		}
-		canceled, cancel := context.WithCancel(context.Background())
-		cancel()
-		if got, err := store.FindMalicious(canceled, "npm", "fault-read", "1"); got != nil || !errors.Is(err, context.Canceled) {
-			t.Fatalf("FindMalicious(canceled) = %+v, %v", got, err)
-		}
+		f107FaultSingleLookupScan(t, dsn)
 	})
 
 	t.Run("F107 single lookup preserves second row iteration PgError", func(t *testing.T) {
-		store := f106MaliciousReadShadow(t, dsn, "rows")
-		got, err := store.FindMalicious(context.Background(), "npm", "fault-read", "1")
-		if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: iterate malicious findings:") {
-			t.Fatalf("FindMalicious() = %+v, %v", got, err)
-		}
-		f106RequirePgError(t, err, "P6107", "f107 malicious rows marker")
+		f107FaultSingleLookupIteration(t, dsn)
 	})
 
 	t.Run("F107 batch lookup reports second row scan failure without partial findings", func(t *testing.T) {
-		store := f106MaliciousReadShadow(t, dsn, "scan")
-		got, err := store.FindMaliciousBatch(context.Background(), []db.PackageQuery{{Ecosystem: "npm", Name: "fault-read", Version: "1"}})
-		if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: scan malicious batch row:") {
-			t.Fatalf("FindMaliciousBatch() = %+v, %v", got, err)
-		}
-		canceled, cancel := context.WithCancel(context.Background())
-		cancel()
-		if got, err := store.FindMaliciousBatch(canceled, []db.PackageQuery{{Ecosystem: "npm", Name: "fault-read", Version: "1"}}); got != nil || !errors.Is(err, context.Canceled) {
-			t.Fatalf("FindMaliciousBatch(canceled) = %+v, %v", got, err)
-		}
+		f107FaultBatchLookupScan(t, dsn)
 	})
 
 	t.Run("F107 batch lookup preserves second row iteration PgError", func(t *testing.T) {
-		store := f106MaliciousReadShadow(t, dsn, "rows")
-		got, err := store.FindMaliciousBatch(context.Background(), []db.PackageQuery{{Ecosystem: "npm", Name: "fault-read", Version: "1"}})
-		if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: iterate malicious batch:") {
-			t.Fatalf("FindMaliciousBatch() = %+v, %v", got, err)
-		}
-		f106RequirePgError(t, err, "P6107", "f107 malicious rows marker")
+		f107FaultBatchLookupIteration(t, dsn)
 	})
 
 	t.Run("F107 list reports second row scan failure without partial rows", func(t *testing.T) {
-		store := f106MaliciousReadShadow(t, dsn, "scan")
-		got, err := store.ListMaliciousFindings(context.Background(), "fault-source", 10)
-		if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: scan malicious finding row:") {
-			t.Fatalf("ListMaliciousFindings() = %+v, %v", got, err)
-		}
+		f107FaultListScan(t, dsn)
 	})
 
 	t.Run("F107 list preserves second row iteration PgError", func(t *testing.T) {
-		store := f106MaliciousReadShadow(t, dsn, "rows")
-		got, err := store.ListMaliciousFindings(context.Background(), "fault-source", 10)
-		if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: iterate malicious findings:") {
-			t.Fatalf("ListMaliciousFindings() = %+v, %v", got, err)
-		}
-		f106RequirePgError(t, err, "P6107", "f107 malicious rows marker")
+		f107FaultListIteration(t, dsn)
 	})
 
 	t.Run("F108 reverse counterpart delete failure preserves original malicious row and no audit", func(t *testing.T) {
-		store := f106ShadowStore(t, dsn, func(ctx context.Context, pool *pgxpool.Pool, schema string) {
-			f106MirrorRelations(t, ctx, pool, schema, "malicious_findings", "vulnerabilities", "vulnerability_sources", "affected_packages", "vulnerability_aliases", "vulnerability_references", "admin_audit_log")
-		})
-		ctx := context.Background()
-		if _, err := store.pool.Exec(ctx, `INSERT INTO malicious_findings(id,ecosystem,name,source,risk_type,severity,summary) VALUES('manual:f108-fault','npm','old','manual','malware','CRITICAL','old')`); err != nil {
-			t.Fatal(err)
-		}
-		assertRollbackState := func(stage string, expectReplacement bool) {
-			t.Helper()
-			var ecosystem, name, source, riskType, severity, summary string
-			var reverseActive bool
-			var reverseVulnerabilities int
-			if err := store.pool.QueryRow(ctx, `SELECT ecosystem,name,source,risk_type,severity,summary,removed_at IS NULL,
-				(SELECT count(*) FROM vulnerabilities WHERE id='manual:f108-fault')
-				FROM malicious_findings WHERE id='manual:f108-fault'`).Scan(&ecosystem, &name, &source, &riskType, &severity, &summary, &reverseActive, &reverseVulnerabilities); err != nil {
-				t.Fatalf("%s: read reverse original: %v", stage, err)
-			}
-			if ecosystem != "npm" || name != "old" || source != "manual" || riskType != "malware" || severity != "CRITICAL" || summary != "old" || !reverseActive || reverseVulnerabilities != 0 {
-				t.Fatalf("%s: reverse original changed: ecosystem=%q name=%q source=%q risk=%q severity=%q summary=%q active=%v vulnerabilities=%d", stage, ecosystem, name, source, riskType, severity, summary, reverseActive, reverseVulnerabilities)
-			}
-			var failedMalicious, failedVulnerabilities, failedSources, failedAffected, lockRows, audits int
-			if err := store.pool.QueryRow(ctx, `SELECT
-				(SELECT count(*) FROM malicious_findings WHERE id='manual:f108-malicious-fault'),
-				(SELECT count(*) FROM vulnerabilities WHERE id IN ('manual:f108-malicious-fault','manual:f108-vulnerability-fault')),
-				(SELECT count(*) FROM vulnerability_sources WHERE vulnerability_id IN ('manual:f108-malicious-fault','manual:f108-vulnerability-fault')),
-				(SELECT count(*) FROM affected_packages WHERE vulnerability_id IN ('manual:f108-malicious-fault','manual:f108-vulnerability-fault')),
-				((SELECT count(*) FROM malicious_findings WHERE id='manual:f108-lock-fault') + (SELECT count(*) FROM vulnerabilities WHERE id='manual:f108-lock-fault')),
-				(SELECT count(*) FROM admin_audit_log)`).Scan(&failedMalicious, &failedVulnerabilities, &failedSources, &failedAffected, &lockRows, &audits); err != nil {
-				t.Fatalf("%s: read failed-create state: %v", stage, err)
-			}
-			if failedMalicious != 0 || failedVulnerabilities != 0 || failedSources != 0 || failedAffected != 0 || lockRows != 0 || audits != 0 {
-				t.Fatalf("%s: leaked state malicious=%d vulnerabilities=%d sources=%d affected=%d lock=%d audits=%d", stage, failedMalicious, failedVulnerabilities, failedSources, failedAffected, lockRows, audits)
-			}
-			if !expectReplacement {
-				return
-			}
-			var replacementRows, oldPackages, newPackages, allPackages int
-			var replacementSeverity string
-			if err := store.pool.QueryRow(ctx, `SELECT
-				(SELECT count(*) FROM vulnerabilities WHERE id='manual:f108-replace-fault'),
-				COALESCE((SELECT severity FROM vulnerabilities WHERE id='manual:f108-replace-fault'),''),
-				(SELECT count(*) FROM affected_packages WHERE vulnerability_id='manual:f108-replace-fault' AND ecosystem='npm' AND name='old-pkg'),
-				(SELECT count(*) FROM affected_packages WHERE vulnerability_id='manual:f108-replace-fault' AND name='new-pkg'),
-				(SELECT count(*) FROM affected_packages WHERE vulnerability_id='manual:f108-replace-fault')`).Scan(&replacementRows, &replacementSeverity, &oldPackages, &newPackages, &allPackages); err != nil {
-				t.Fatalf("%s: read replacement state: %v", stage, err)
-			}
-			if replacementRows != 1 || replacementSeverity != "HIGH" || oldPackages != 1 || newPackages != 0 || allPackages != 1 {
-				t.Fatalf("%s: replacement state rows=%d severity=%q old=%d new=%d all=%d", stage, replacementRows, replacementSeverity, oldPackages, newPackages, allPackages)
-			}
-		}
-		assertRollbackState("baseline", false)
-		f106InstallTrigger(t, store.pool, "malicious_findings", "UPDATE", "f108_fail_counterpart", "P6108", "OLD.id = 'manual:f108-fault' AND NEW.removed_at IS NOT NULL")
-		plain := &db.ManualAdvisory{ID: "manual:f108-fault", FindingType: "vulnerability", Ecosystem: "npm", Name: "new", Severity: "LOW"}
-		if err := store.UpsertManualAdvisory(ctx, plain); err == nil {
-			t.Fatal("plain reverse unexpectedly succeeded")
-		} else {
-			f106RequirePgError(t, err, "P6108", "forced f108_fail_counterpart failure")
-		}
-		assertRollbackState("plain reverse failure", false)
-		err := store.UpsertManualAdvisoryWithAudit(ctx, plain, &db.AdminAuditEntry{Action: "f108_fault_reverse"})
-		f106RequirePgError(t, err, "P6108", "forced f108_fail_counterpart failure")
-		assertRollbackState("audited reverse failure", false)
-		f106InstallTrigger(t, store.pool, "malicious_findings", "INSERT", "f108_fail_malicious_insert", "P6110", "NEW.id = 'manual:f108-malicious-fault'")
-		err = store.UpsertManualAdvisoryWithAudit(ctx, &db.ManualAdvisory{ID: "manual:f108-malicious-fault", FindingType: "malicious", Ecosystem: "npm", Name: "bad", Severity: "HIGH", RiskType: "malware"}, &db.AdminAuditEntry{Action: "f108_fault_malicious"})
-		f106RequirePgError(t, err, "P6110", "forced f108_fail_malicious_insert failure")
-		assertRollbackState("malicious create failure", false)
-		f106InstallTrigger(t, store.pool, "vulnerabilities", "INSERT", "f108_fail_vulnerability_insert", "P6111", "NEW.id = 'manual:f108-vulnerability-fault'")
-		err = store.UpsertManualAdvisoryWithAudit(ctx, &db.ManualAdvisory{ID: "manual:f108-vulnerability-fault", FindingType: "vulnerability", Ecosystem: "npm", Name: "bad", Severity: "LOW"}, &db.AdminAuditEntry{Action: "f108_fault_vulnerability"})
-		f106RequirePgError(t, err, "P6111", "forced f108_fail_vulnerability_insert failure")
-		assertRollbackState("vulnerability create failure", false)
-		if err := store.UpsertManualAdvisory(ctx, &db.ManualAdvisory{ID: "manual:f108-replace-fault", FindingType: "vulnerability", Ecosystem: "npm", Name: "old-pkg", Severity: "HIGH", Summary: "same"}); err != nil {
-			t.Fatal(err)
-		}
-		assertRollbackState("replacement baseline", true)
-		f106InstallTrigger(t, store.pool, "vulnerabilities", "UPDATE", "f108_fail_replace_update", "P6112", "OLD.id = 'manual:f108-replace-fault' AND OLD.severity = 'HIGH' AND NEW.severity = 'LOW'")
-		err = store.UpsertManualAdvisoryWithAudit(ctx, &db.ManualAdvisory{ID: "manual:f108-replace-fault", FindingType: "vulnerability", Ecosystem: "npm", Name: "old-pkg", Severity: "LOW", Summary: "same"}, &db.AdminAuditEntry{Action: "f108_fault_replace"})
-		f106RequirePgError(t, err, "P6112", "forced f108_fail_replace_update failure")
-		assertRollbackState("replacement update failure", true)
-		f106InstallTrigger(t, store.pool, "affected_packages", "DELETE", "f108_fail_package_delete", "P6113", "OLD.vulnerability_id = 'manual:f108-replace-fault' AND OLD.name = 'old-pkg'")
-		err = store.UpsertManualAdvisoryWithAudit(ctx, &db.ManualAdvisory{ID: "manual:f108-replace-fault", FindingType: "vulnerability", Ecosystem: "npm", Name: "new-pkg", Severity: "HIGH", Summary: "same"}, &db.AdminAuditEntry{Action: "f108_fault_package"})
-		f106RequirePgError(t, err, "P6113", "forced f108_fail_package_delete failure")
-		assertRollbackState("replacement package failure", true)
-		external, err := pgxpool.New(ctx, dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		conn, err := external.Acquire(ctx)
-		if err != nil {
-			external.Close()
-			t.Fatal(err)
-		}
-		lockKey := manualAdvisoryLockKey("manual:f108-lock-fault")
-		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, lockKey); err != nil {
-			conn.Release()
-			external.Close()
-			t.Fatal(err)
-		}
-		blockedCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		err = store.UpsertManualAdvisory(blockedCtx, &db.ManualAdvisory{ID: "manual:f108-lock-fault", FindingType: "vulnerability", Ecosystem: "npm", Name: "lock", Severity: "LOW"})
-		cancel()
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("per-ID lock error = %v", err)
-		}
-		var unlocked bool
-		if err := conn.QueryRow(ctx, `SELECT pg_advisory_unlock($1)`, lockKey).Scan(&unlocked); err != nil || !unlocked {
-			t.Fatalf("unlock per-ID lock = %v, %v", unlocked, err)
-		}
-		conn.Release()
-		external.Close()
-		assertRollbackState("lock timeout and final", true)
+		f108FaultReverseCounterpartDelete(t, dsn)
 	})
 
 	t.Run("F108 manual list reports second row scan failure without partial rows", func(t *testing.T) {
-		store := f106ManualReadShadow(t, dsn, "scan")
-		got, err := store.ListManualAdvisoriesPage(context.Background(), 10, 0)
-		if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: scan manual advisory row:") {
-			t.Fatalf("ListManualAdvisoriesPage() = %+v, %v", got, err)
-		}
-		if got, err := store.GetManualAdvisory(context.Background(), "manual:bad"); got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: get manual advisory") {
-			t.Fatalf("GetManualAdvisory() = %+v, %v", got, err)
-		}
-		canceled, cancel := context.WithCancel(context.Background())
-		cancel()
-		if got, err := store.ListManualAdvisoriesPage(canceled, 10, 0); got != nil || !errors.Is(err, context.Canceled) {
-			t.Fatalf("ListManualAdvisoriesPage(canceled) = %+v, %v", got, err)
-		}
+		f108FaultManualListScan(t, dsn)
 	})
 
 	t.Run("F108 manual list preserves second row iteration PgError", func(t *testing.T) {
-		store := f106ManualReadShadow(t, dsn, "rows")
-		got, err := store.ListManualAdvisoriesPage(context.Background(), 10, 0)
-		if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: iterate manual advisories:") {
-			t.Fatalf("ListManualAdvisoriesPage() = %+v, %v", got, err)
-		}
-		f106RequirePgError(t, err, "P6109", "f108 manual rows marker")
+		f108FaultManualListIteration(t, dsn)
 	})
 }
 
@@ -562,3 +285,341 @@ func f106ManualReadShadow(t *testing.T, dsn, mode string) *Store {
 func quoteIdentifier(value string) string { return `"` + strings.ReplaceAll(value, `"`, `""`) + `"` }
 
 func quoteLiteral(value string) string { return `'` + strings.ReplaceAll(value, `'`, `''`) + `'` }
+
+func f106FaultPackageMapRollback(t *testing.T, dsn string) {
+	store := f106ShadowStore(t, dsn, func(ctx context.Context, pool *pgxpool.Pool, schema string) {
+		f106MirrorRelations(t, ctx, pool, schema, "lifecycle_products", "lifecycle_releases", "lifecycle_package_map", "lifecycle_sync_tombstones")
+	})
+	ctx := context.Background()
+	base := f106LifecycleProduct("fault-map", []string{"1"}, []db.LifecyclePackageMap{{Ecosystem: "npm", Name: "fault-map-old"}})
+	if _, err := store.ReplaceLifecycleProducts(ctx, []db.LifecycleProduct{base}); err != nil {
+		t.Fatal(err)
+	}
+	f106InstallTrigger(t, store.pool, "lifecycle_package_map", "INSERT", "f106_fail_late_map", "P6101", "NEW.name = 'fault-map-new'")
+	changed := f106LifecycleProduct("fault-map", []string{"1", "2"}, []db.LifecyclePackageMap{{Ecosystem: "npm", Name: "fault-map-old"}, {Ecosystem: "npm", Name: "fault-map-new"}})
+	_, err := store.ReplaceLifecycleProducts(ctx, []db.LifecycleProduct{changed})
+	f106RequirePgError(t, err, "P6101", "forced f106_fail_late_map failure")
+	var cycles, maps, tombstones int
+	if err := store.pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM lifecycle_releases WHERE product_slug='fault-map'),
+		(SELECT count(*) FROM lifecycle_package_map WHERE product_slug='fault-map'),
+		(SELECT count(*) FROM lifecycle_sync_tombstones WHERE product_slug='fault-map')`).Scan(&cycles, &maps, &tombstones); err != nil {
+		t.Fatal(err)
+	}
+	if cycles != 1 || maps != 1 || tombstones != 0 {
+		t.Fatalf("state after rollback cycles=%d maps=%d tombstones=%d", cycles, maps, tombstones)
+	}
+}
+
+func f106FaultStaleFinalDelete(t *testing.T, dsn string) {
+	store := f106ShadowStore(t, dsn, func(ctx context.Context, pool *pgxpool.Pool, schema string) {
+		f106MirrorRelations(t, ctx, pool, schema, "lifecycle_products", "lifecycle_releases", "lifecycle_package_map", "lifecycle_sync_tombstones")
+	})
+	ctx := context.Background()
+	base := f106LifecycleProduct("fault-stale", []string{"1"}, []db.LifecyclePackageMap{{Ecosystem: "npm", Name: "fault-stale"}})
+	if _, err := store.ReplaceLifecycleProducts(ctx, []db.LifecycleProduct{base}); err != nil {
+		t.Fatal(err)
+	}
+	baseline := f106SyncSnapshot(t, store, ctx)
+	f106InstallTrigger(t, store.pool, "lifecycle_products", "DELETE", "f106_fail_stale_delete", "P6102", "OLD.product_slug = 'fault-stale'")
+	_, err := store.ReplaceLifecycleProducts(ctx, nil)
+	f106RequirePgError(t, err, "P6102", "forced f106_fail_stale_delete failure")
+	var products, tombstones int
+	if err := store.pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM lifecycle_products WHERE product_slug='fault-stale'),
+		(SELECT count(*) FROM lifecycle_sync_tombstones WHERE product_slug='fault-stale')`).Scan(&products, &tombstones); err != nil {
+		t.Fatal(err)
+	}
+	delta := f106SyncDelta(t, store, ctx, baseline)
+	var relevant int
+	for _, item := range delta.Lifecycle {
+		if strings.Contains(item.ID, "fault-stale") {
+			relevant++
+		}
+	}
+	if products != 1 || tombstones != 0 || relevant != 0 || baseline.SyncedAt.IsZero() || baseline.SyncedXID == 0 || delta.SyncedAt.Before(baseline.SyncedAt) || delta.SyncedXID == 0 {
+		t.Fatalf("state products=%d tombstones=%d relevant delta=%d baseline=%s/%d delta=%s/%d", products, tombstones, relevant, baseline.SyncedAt, baseline.SyncedXID, delta.SyncedAt, delta.SyncedXID)
+	}
+}
+
+func f106FaultLifecycleScan(t *testing.T, dsn string) {
+	store := f106LifecycleReadShadow(t, dsn, false, true)
+	got, err := store.FindLifecycleFindingsBatch(context.Background(), []db.PackageQuery{{Ecosystem: "npm", Name: "good", Version: "1"}, {Ecosystem: "pypi", Name: "bad", Version: "1"}}, time.Now().UTC())
+	if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: scan lifecycle row:") {
+		t.Fatalf("FindLifecycleFindingsBatch() = %+v, %v", got, err)
+	}
+}
+
+func f106FaultLifecycleIteration(t *testing.T, dsn string) {
+	store := f106LifecycleReadShadow(t, dsn, true, false)
+	got, err := store.FindLifecycleFindingsBatch(context.Background(), []db.PackageQuery{{Ecosystem: "npm", Name: "good", Version: "1"}, {Ecosystem: "pypi", Name: "bad", Version: "1"}}, time.Now().UTC())
+	if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: iterate lifecycle rows:") {
+		t.Fatalf("FindLifecycleFindingsBatch() = %+v, %v", got, err)
+	}
+	f106RequirePgError(t, err, "P6106", "f106 lifecycle rows marker")
+}
+
+func f107FaultImportDeleteRollback(t *testing.T, dsn string) {
+	store := f106ShadowStore(t, dsn, func(ctx context.Context, pool *pgxpool.Pool, schema string) {
+		f106MirrorRelations(t, ctx, pool, schema, "malicious_findings", "feed_sync_status", "admin_audit_log")
+	})
+	ctx := context.Background()
+	if _, err := store.pool.Exec(ctx, `INSERT INTO malicious_findings(id,ecosystem,name,source,risk_type,severity,summary) VALUES
+		('fault-delete-first','npm','first','fault-feed','malware','HIGH',''),
+		('fault-delete-late','npm','late','fault-feed','malware','HIGH','')`); err != nil {
+		t.Fatal(err)
+	}
+	f106InstallTrigger(t, store.pool, "malicious_findings", "UPDATE", "f107_fail_late_delete", "P6103", "OLD.id = 'fault-delete-late' AND NEW.removed_at IS NOT NULL")
+	item := db.MaliciousFinding{ID: "fault-import-new", Ecosystem: "npm", Name: "new", Source: "fault-feed", RiskType: "malware", Severity: "HIGH"}
+	status := &db.FeedSyncStatus{FeedName: "fault-feed", LastSyncStatus: "success", EntriesSynced: 1, EntriesTotal: 1}
+	_, _, err := store.ImportMaliciousFeedWithAudit(ctx, "fault-feed", []db.MaliciousFinding{item}, []string{"fault-delete-first", "fault-delete-late"}, status, func(_, _ int) db.AdminAuditEntry { return db.AdminAuditEntry{Action: "fault_import"} })
+	f106RequirePgError(t, err, "P6103", "forced f107_fail_late_delete failure")
+	var active, inserted, statuses, audits int
+	if err := store.pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM malicious_findings WHERE id IN ('fault-delete-first','fault-delete-late') AND removed_at IS NULL),
+		(SELECT count(*) FROM malicious_findings WHERE id='fault-import-new'),
+		(SELECT count(*) FROM feed_sync_status),
+		(SELECT count(*) FROM admin_audit_log)`).Scan(&active, &inserted, &statuses, &audits); err != nil {
+		t.Fatal(err)
+	}
+	if active != 2 || inserted != 0 || statuses != 0 || audits != 0 {
+		t.Fatalf("rollback active=%d inserted=%d status=%d audit=%d", active, inserted, statuses, audits)
+	}
+}
+
+func f107FaultBulkDeleteAndPrune(t *testing.T, dsn string) {
+	store := f106ShadowStore(t, dsn, func(ctx context.Context, pool *pgxpool.Pool, schema string) {
+		f106MirrorRelations(t, ctx, pool, schema, "malicious_findings")
+	})
+	ctx := context.Background()
+	if _, err := store.pool.Exec(ctx, `INSERT INTO malicious_findings(id,ecosystem,name,source,risk_type,severity,summary,updated_at) VALUES
+		('fault-bulk','npm','bulk','fault-bulk','malware','HIGH','',now()-interval '2 hours'),
+		('fault-prune','npm','prune','fault-prune','malware','HIGH','',now()-interval '2 hours')`); err != nil {
+		t.Fatal(err)
+	}
+	f106InstallTrigger(t, store.pool, "malicious_findings", "UPDATE", "f107_fail_bulk_update", "P6104", "NEW.removed_at IS NOT NULL")
+	if err := store.DeleteMaliciousFinding(ctx, "fault-bulk"); err == nil {
+		t.Fatal("global delete unexpectedly succeeded")
+	} else {
+		f106RequirePgError(t, err, "P6104", "forced f107_fail_bulk_update failure")
+	}
+	if err := store.DeleteMaliciousFindingForSource(ctx, "fault-prune", "fault-prune"); err == nil {
+		t.Fatal("source delete unexpectedly succeeded")
+	} else {
+		f106RequirePgError(t, err, "P6104", "forced f107_fail_bulk_update failure")
+	}
+	if _, err := store.DeleteMaliciousFindingsNotInSource(ctx, "fault-bulk", []string{"not-present"}); err == nil {
+		t.Fatal("bulk delete unexpectedly succeeded")
+	} else {
+		f106RequirePgError(t, err, "P6104", "forced f107_fail_bulk_update failure")
+	}
+	if _, err := store.PruneMaliciousFindingsForSourceUpdatedBefore(ctx, "fault-prune", time.Now().UTC()); err == nil {
+		t.Fatal("prune unexpectedly succeeded")
+	} else {
+		f106RequirePgError(t, err, "P6104", "forced f107_fail_bulk_update failure")
+	}
+	var active int
+	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM malicious_findings WHERE id IN ('fault-bulk','fault-prune') AND removed_at IS NULL`).Scan(&active); err != nil || active != 2 {
+		t.Fatalf("active=%d err=%v", active, err)
+	}
+}
+
+func f107FaultSingleLookupScan(t *testing.T, dsn string) {
+	store := f106MaliciousReadShadow(t, dsn, "scan")
+	got, err := store.FindMalicious(context.Background(), "npm", "fault-read", "1")
+	if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: scan malicious row:") {
+		t.Fatalf("FindMalicious() = %+v, %v", got, err)
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got, err := store.FindMalicious(canceled, "npm", "fault-read", "1"); got != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("FindMalicious(canceled) = %+v, %v", got, err)
+	}
+}
+
+func f107FaultSingleLookupIteration(t *testing.T, dsn string) {
+	store := f106MaliciousReadShadow(t, dsn, "rows")
+	got, err := store.FindMalicious(context.Background(), "npm", "fault-read", "1")
+	if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: iterate malicious findings:") {
+		t.Fatalf("FindMalicious() = %+v, %v", got, err)
+	}
+	f106RequirePgError(t, err, "P6107", "f107 malicious rows marker")
+}
+
+func f107FaultBatchLookupScan(t *testing.T, dsn string) {
+	store := f106MaliciousReadShadow(t, dsn, "scan")
+	got, err := store.FindMaliciousBatch(context.Background(), []db.PackageQuery{{Ecosystem: "npm", Name: "fault-read", Version: "1"}})
+	if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: scan malicious batch row:") {
+		t.Fatalf("FindMaliciousBatch() = %+v, %v", got, err)
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got, err := store.FindMaliciousBatch(canceled, []db.PackageQuery{{Ecosystem: "npm", Name: "fault-read", Version: "1"}}); got != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("FindMaliciousBatch(canceled) = %+v, %v", got, err)
+	}
+}
+
+func f107FaultBatchLookupIteration(t *testing.T, dsn string) {
+	store := f106MaliciousReadShadow(t, dsn, "rows")
+	got, err := store.FindMaliciousBatch(context.Background(), []db.PackageQuery{{Ecosystem: "npm", Name: "fault-read", Version: "1"}})
+	if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: iterate malicious batch:") {
+		t.Fatalf("FindMaliciousBatch() = %+v, %v", got, err)
+	}
+	f106RequirePgError(t, err, "P6107", "f107 malicious rows marker")
+}
+
+func f107FaultListScan(t *testing.T, dsn string) {
+	store := f106MaliciousReadShadow(t, dsn, "scan")
+	got, err := store.ListMaliciousFindings(context.Background(), "fault-source", 10)
+	if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: scan malicious finding row:") {
+		t.Fatalf("ListMaliciousFindings() = %+v, %v", got, err)
+	}
+}
+
+func f107FaultListIteration(t *testing.T, dsn string) {
+	store := f106MaliciousReadShadow(t, dsn, "rows")
+	got, err := store.ListMaliciousFindings(context.Background(), "fault-source", 10)
+	if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: iterate malicious findings:") {
+		t.Fatalf("ListMaliciousFindings() = %+v, %v", got, err)
+	}
+	f106RequirePgError(t, err, "P6107", "f107 malicious rows marker")
+}
+
+func f108FaultReverseCounterpartDelete(t *testing.T, dsn string) {
+	store := f106ShadowStore(t, dsn, func(ctx context.Context, pool *pgxpool.Pool, schema string) {
+		f106MirrorRelations(t, ctx, pool, schema, "malicious_findings", "vulnerabilities", "vulnerability_sources", "affected_packages", "vulnerability_aliases", "vulnerability_references", "admin_audit_log")
+	})
+	ctx := context.Background()
+	if _, err := store.pool.Exec(ctx, `INSERT INTO malicious_findings(id,ecosystem,name,source,risk_type,severity,summary) VALUES('manual:f108-fault','npm','old','manual','malware','CRITICAL','old')`); err != nil {
+		t.Fatal(err)
+	}
+	f108AssertRollbackState(t, store, ctx, "baseline", false)
+	f106InstallTrigger(t, store.pool, "malicious_findings", "UPDATE", "f108_fail_counterpart", "P6108", "OLD.id = 'manual:f108-fault' AND NEW.removed_at IS NOT NULL")
+	plain := &db.ManualAdvisory{ID: "manual:f108-fault", FindingType: "vulnerability", Ecosystem: "npm", Name: "new", Severity: "LOW"}
+	if err := store.UpsertManualAdvisory(ctx, plain); err == nil {
+		t.Fatal("plain reverse unexpectedly succeeded")
+	} else {
+		f106RequirePgError(t, err, "P6108", "forced f108_fail_counterpart failure")
+	}
+	f108AssertRollbackState(t, store, ctx, "plain reverse failure", false)
+	err := store.UpsertManualAdvisoryWithAudit(ctx, plain, &db.AdminAuditEntry{Action: "f108_fault_reverse"})
+	f106RequirePgError(t, err, "P6108", "forced f108_fail_counterpart failure")
+	f108AssertRollbackState(t, store, ctx, "audited reverse failure", false)
+	f106InstallTrigger(t, store.pool, "malicious_findings", "INSERT", "f108_fail_malicious_insert", "P6110", "NEW.id = 'manual:f108-malicious-fault'")
+	err = store.UpsertManualAdvisoryWithAudit(ctx, &db.ManualAdvisory{ID: "manual:f108-malicious-fault", FindingType: "malicious", Ecosystem: "npm", Name: "bad", Severity: "HIGH", RiskType: "malware"}, &db.AdminAuditEntry{Action: "f108_fault_malicious"})
+	f106RequirePgError(t, err, "P6110", "forced f108_fail_malicious_insert failure")
+	f108AssertRollbackState(t, store, ctx, "malicious create failure", false)
+	f106InstallTrigger(t, store.pool, "vulnerabilities", "INSERT", "f108_fail_vulnerability_insert", "P6111", "NEW.id = 'manual:f108-vulnerability-fault'")
+	err = store.UpsertManualAdvisoryWithAudit(ctx, &db.ManualAdvisory{ID: "manual:f108-vulnerability-fault", FindingType: "vulnerability", Ecosystem: "npm", Name: "bad", Severity: "LOW"}, &db.AdminAuditEntry{Action: "f108_fault_vulnerability"})
+	f106RequirePgError(t, err, "P6111", "forced f108_fail_vulnerability_insert failure")
+	f108AssertRollbackState(t, store, ctx, "vulnerability create failure", false)
+	if err := store.UpsertManualAdvisory(ctx, &db.ManualAdvisory{ID: "manual:f108-replace-fault", FindingType: "vulnerability", Ecosystem: "npm", Name: "old-pkg", Severity: "HIGH", Summary: "same"}); err != nil {
+		t.Fatal(err)
+	}
+	f108AssertRollbackState(t, store, ctx, "replacement baseline", true)
+	f106InstallTrigger(t, store.pool, "vulnerabilities", "UPDATE", "f108_fail_replace_update", "P6112", "OLD.id = 'manual:f108-replace-fault' AND OLD.severity = 'HIGH' AND NEW.severity = 'LOW'")
+	err = store.UpsertManualAdvisoryWithAudit(ctx, &db.ManualAdvisory{ID: "manual:f108-replace-fault", FindingType: "vulnerability", Ecosystem: "npm", Name: "old-pkg", Severity: "LOW", Summary: "same"}, &db.AdminAuditEntry{Action: "f108_fault_replace"})
+	f106RequirePgError(t, err, "P6112", "forced f108_fail_replace_update failure")
+	f108AssertRollbackState(t, store, ctx, "replacement update failure", true)
+	f106InstallTrigger(t, store.pool, "affected_packages", "DELETE", "f108_fail_package_delete", "P6113", "OLD.vulnerability_id = 'manual:f108-replace-fault' AND OLD.name = 'old-pkg'")
+	err = store.UpsertManualAdvisoryWithAudit(ctx, &db.ManualAdvisory{ID: "manual:f108-replace-fault", FindingType: "vulnerability", Ecosystem: "npm", Name: "new-pkg", Severity: "HIGH", Summary: "same"}, &db.AdminAuditEntry{Action: "f108_fault_package"})
+	f106RequirePgError(t, err, "P6113", "forced f108_fail_package_delete failure")
+	f108AssertRollbackState(t, store, ctx, "replacement package failure", true)
+	external, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := external.Acquire(ctx)
+	if err != nil {
+		external.Close()
+		t.Fatal(err)
+	}
+	lockKey := manualAdvisoryLockKey("manual:f108-lock-fault")
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, lockKey); err != nil {
+		conn.Release()
+		external.Close()
+		t.Fatal(err)
+	}
+	blockedCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	err = store.UpsertManualAdvisory(blockedCtx, &db.ManualAdvisory{ID: "manual:f108-lock-fault", FindingType: "vulnerability", Ecosystem: "npm", Name: "lock", Severity: "LOW"})
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("per-ID lock error = %v", err)
+	}
+	var unlocked bool
+	if err := conn.QueryRow(ctx, `SELECT pg_advisory_unlock($1)`, lockKey).Scan(&unlocked); err != nil || !unlocked {
+		t.Fatalf("unlock per-ID lock = %v, %v", unlocked, err)
+	}
+	conn.Release()
+	external.Close()
+	f108AssertRollbackState(t, store, ctx, "lock timeout and final", true)
+}
+
+func f108FaultManualListScan(t *testing.T, dsn string) {
+	store := f106ManualReadShadow(t, dsn, "scan")
+	got, err := store.ListManualAdvisoriesPage(context.Background(), 10, 0)
+	if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: scan manual advisory row:") {
+		t.Fatalf("ListManualAdvisoriesPage() = %+v, %v", got, err)
+	}
+	if got, err := store.GetManualAdvisory(context.Background(), "manual:bad"); got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: get manual advisory") {
+		t.Fatalf("GetManualAdvisory() = %+v, %v", got, err)
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got, err := store.ListManualAdvisoriesPage(canceled, 10, 0); got != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("ListManualAdvisoriesPage(canceled) = %+v, %v", got, err)
+	}
+}
+
+func f108FaultManualListIteration(t *testing.T, dsn string) {
+	store := f106ManualReadShadow(t, dsn, "rows")
+	got, err := store.ListManualAdvisoriesPage(context.Background(), 10, 0)
+	if got != nil || err == nil || !strings.HasPrefix(err.Error(), "postgres: iterate manual advisories:") {
+		t.Fatalf("ListManualAdvisoriesPage() = %+v, %v", got, err)
+	}
+	f106RequirePgError(t, err, "P6109", "f108 manual rows marker")
+}
+
+func f108AssertRollbackState(t *testing.T, store *Store, ctx context.Context, stage string, expectReplacement bool) {
+	t.Helper()
+	var ecosystem, name, source, riskType, severity, summary string
+	var reverseActive bool
+	var reverseVulnerabilities int
+	if err := store.pool.QueryRow(ctx, `SELECT ecosystem,name,source,risk_type,severity,summary,removed_at IS NULL,
+			(SELECT count(*) FROM vulnerabilities WHERE id='manual:f108-fault')
+			FROM malicious_findings WHERE id='manual:f108-fault'`).Scan(&ecosystem, &name, &source, &riskType, &severity, &summary, &reverseActive, &reverseVulnerabilities); err != nil {
+		t.Fatalf("%s: read reverse original: %v", stage, err)
+	}
+	if ecosystem != "npm" || name != "old" || source != "manual" || riskType != "malware" || severity != "CRITICAL" || summary != "old" || !reverseActive || reverseVulnerabilities != 0 {
+		t.Fatalf("%s: reverse original changed: ecosystem=%q name=%q source=%q risk=%q severity=%q summary=%q active=%v vulnerabilities=%d", stage, ecosystem, name, source, riskType, severity, summary, reverseActive, reverseVulnerabilities)
+	}
+	var failedMalicious, failedVulnerabilities, failedSources, failedAffected, lockRows, audits int
+	if err := store.pool.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM malicious_findings WHERE id='manual:f108-malicious-fault'),
+			(SELECT count(*) FROM vulnerabilities WHERE id IN ('manual:f108-malicious-fault','manual:f108-vulnerability-fault')),
+			(SELECT count(*) FROM vulnerability_sources WHERE vulnerability_id IN ('manual:f108-malicious-fault','manual:f108-vulnerability-fault')),
+			(SELECT count(*) FROM affected_packages WHERE vulnerability_id IN ('manual:f108-malicious-fault','manual:f108-vulnerability-fault')),
+			((SELECT count(*) FROM malicious_findings WHERE id='manual:f108-lock-fault') + (SELECT count(*) FROM vulnerabilities WHERE id='manual:f108-lock-fault')),
+			(SELECT count(*) FROM admin_audit_log)`).Scan(&failedMalicious, &failedVulnerabilities, &failedSources, &failedAffected, &lockRows, &audits); err != nil {
+		t.Fatalf("%s: read failed-create state: %v", stage, err)
+	}
+	if failedMalicious != 0 || failedVulnerabilities != 0 || failedSources != 0 || failedAffected != 0 || lockRows != 0 || audits != 0 {
+		t.Fatalf("%s: leaked state malicious=%d vulnerabilities=%d sources=%d affected=%d lock=%d audits=%d", stage, failedMalicious, failedVulnerabilities, failedSources, failedAffected, lockRows, audits)
+	}
+	if !expectReplacement {
+		return
+	}
+	var replacementRows, oldPackages, newPackages, allPackages int
+	var replacementSeverity string
+	if err := store.pool.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM vulnerabilities WHERE id='manual:f108-replace-fault'),
+			COALESCE((SELECT severity FROM vulnerabilities WHERE id='manual:f108-replace-fault'),''),
+			(SELECT count(*) FROM affected_packages WHERE vulnerability_id='manual:f108-replace-fault' AND ecosystem='npm' AND name='old-pkg'),
+			(SELECT count(*) FROM affected_packages WHERE vulnerability_id='manual:f108-replace-fault' AND name='new-pkg'),
+			(SELECT count(*) FROM affected_packages WHERE vulnerability_id='manual:f108-replace-fault')`).Scan(&replacementRows, &replacementSeverity, &oldPackages, &newPackages, &allPackages); err != nil {
+		t.Fatalf("%s: read replacement state: %v", stage, err)
+	}
+	if replacementRows != 1 || replacementSeverity != "HIGH" || oldPackages != 1 || newPackages != 0 || allPackages != 1 {
+		t.Fatalf("%s: replacement state rows=%d severity=%q old=%d new=%d all=%d", stage, replacementRows, replacementSeverity, oldPackages, newPackages, allPackages)
+	}
+}
