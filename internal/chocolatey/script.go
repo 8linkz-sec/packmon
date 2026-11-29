@@ -267,44 +267,68 @@ func (s *scriptScanner) continues(line string) bool {
 // `<# ... #>` block comment. It reports the quote still open at the end of the
 // line and whether the line ends inside a `#` line comment or a block comment.
 func lineEndState(line string, quote byte, inBlock bool) (byte, bool, bool) {
-	inToken := quote != 0
+	state := lineEndScanState{quote: quote, inBlock: inBlock, inToken: quote != 0}
 	lastBrace := strings.LastIndexByte(line, '}')
 	for i := 0; i < len(line); i++ {
-		ch := line[i]
-		if !inBlock && quote == 0 {
+		if !state.inBlock && state.quote == 0 {
 			if end := bracedVariableEnd(line, i, lastBrace); end > 0 {
 				i = end - 1
-				inToken = true
+				state.inToken = true
 				continue
 			}
 		}
-		switch {
-		case inBlock:
-			if ch == '#' && i+1 < len(line) && line[i+1] == '>' {
-				inBlock = false
-				i++
-			}
-		case quote != 0:
-			if ch == quote {
-				quote = 0
-			} else {
-				inToken = true
-			}
-		case ch == '"' || ch == '\'':
-			quote = ch
-		case ch == '#' && !inToken:
+		var lineComment bool
+		i, lineComment = state.step(line, i)
+		if lineComment {
 			return 0, true, false
-		case ch == '<' && i+1 < len(line) && line[i+1] == '#':
-			inBlock = true
-			inToken = false
-			i++
-		case strings.IndexByte(" \t\r<>;|&(){}", ch) >= 0:
-			inToken = false
-		default:
-			inToken = true
 		}
 	}
-	return quote, false, inBlock
+	return state.quote, false, state.inBlock
+}
+
+type lineEndScanState struct {
+	quote   byte
+	inBlock bool
+	inToken bool
+}
+
+func (s *lineEndScanState) step(line string, i int) (int, bool) {
+	ch := line[i]
+	if s.inBlock {
+		if ch == '#' && i+1 < len(line) && line[i+1] == '>' {
+			s.inBlock = false
+			return i + 1, false
+		}
+		return i, false
+	}
+	if s.quote != 0 {
+		if ch == s.quote {
+			s.quote = 0
+		} else {
+			s.inToken = true
+		}
+		return i, false
+	}
+	return s.codeChar(line, i)
+}
+
+func (s *lineEndScanState) codeChar(line string, i int) (int, bool) {
+	ch := line[i]
+	switch {
+	case ch == '"' || ch == '\'':
+		s.quote = ch
+	case ch == '#' && !s.inToken:
+		return i, true
+	case ch == '<' && i+1 < len(line) && line[i+1] == '#':
+		s.inBlock = true
+		s.inToken = false
+		return i + 1, false
+	case strings.IndexByte(" \t\r<>;|&(){}", ch) >= 0:
+		s.inToken = false
+	default:
+		s.inToken = true
+	}
+	return i, false
 }
 
 // parseLine skips whole-line comments of the script's language (`#` in
@@ -533,36 +557,48 @@ func parseChocoTokens(tokens []scriptToken, batch bool) []installEntry {
 		if !ok {
 			continue
 		}
-		var ids []string
-		version := ""
-		j := argStart
-		for ; j < len(tokens); j++ {
-			if tokens[j].isSeparator() {
-				break
-			}
-			token := tokens[j].text
-			if isOptionToken(token) {
-				option, value, hasValue := splitOption(token, valueQuotes)
-				if !hasValue && chocoOptionsWithValue[option] && j+1 < len(tokens) && !tokens[j+1].isSeparator() {
-					j++
-					value = tokens[j].text
-					hasValue = true
-				}
-				if option == "version" && hasValue {
-					version = normalizeVersion(value)
-				}
-				continue
-			}
-			if id, ok := normalizePackageID(token); ok {
-				ids = append(ids, id)
-			}
-		}
-		for _, id := range ids {
-			entries = append(entries, installEntry{name: id, version: version})
-		}
+		parsed, j := parseChocoArgs(tokens, argStart, valueQuotes)
+		entries = append(entries, parsed...)
 		i = j - 1
 	}
 	return entries
+}
+
+func parseChocoArgs(tokens []scriptToken, start int, valueQuotes string) ([]installEntry, int) {
+	var ids []string
+	version := ""
+	j := start
+	for ; j < len(tokens); j++ {
+		if tokens[j].isSeparator() {
+			break
+		}
+		token := tokens[j].text
+		if isOptionToken(token) {
+			version, j = chocoOptionVersion(tokens, j, valueQuotes, version)
+			continue
+		}
+		if id, ok := normalizePackageID(token); ok {
+			ids = append(ids, id)
+		}
+	}
+	entries := make([]installEntry, 0, len(ids))
+	for _, id := range ids {
+		entries = append(entries, installEntry{name: id, version: version})
+	}
+	return entries, j
+}
+
+func chocoOptionVersion(tokens []scriptToken, i int, valueQuotes, version string) (string, int) {
+	option, value, hasValue := splitOption(tokens[i].text, valueQuotes)
+	if !hasValue && chocoOptionsWithValue[option] && i+1 < len(tokens) && !tokens[i+1].isSeparator() {
+		i++
+		value = tokens[i].text
+		hasValue = true
+	}
+	if option == "version" && hasValue {
+		version = normalizeVersion(value)
+	}
+	return version, i
 }
 
 // versionPattern accepts NuGet/SemVer style version literals; anything else
@@ -679,6 +715,10 @@ func powerShellRedirectionEnd(line string, i, lastBrace int) int {
 	if i < len(line) && (line[i] == '#' || line[i] == '@' && i+1 < len(line) && (line[i+1] == '"' || line[i+1] == '\'')) {
 		return i
 	}
+	return powerShellRedirectTargetEnd(line, i, lastBrace)
+}
+
+func powerShellRedirectTargetEnd(line string, i, lastBrace int) int {
 	quote := byte(0)
 	for ; i < len(line); i++ {
 		ch := line[i]
@@ -722,69 +762,100 @@ func bracedVariableEnd(line string, i, lastBrace int) int {
 // here-string that suppresses following lines until the matching `"@` / `'@`
 // terminator.
 func (s *scriptScanner) tokenize(line string) []scriptToken {
-	var tokens []scriptToken
-	var current strings.Builder
-	quoted := false
-	flush := func() {
-		if current.Len() > 0 {
-			tokens = append(tokens, scriptToken{text: current.String(), literal: quoted})
-			current.Reset()
-		}
-		quoted = false
-	}
-	quote := byte(0)
-	lastBrace := strings.LastIndexByte(line, '}')
+	state := powerShellTokenState{scanner: s, line: line, lastBrace: strings.LastIndexByte(line, '}')}
 	for i := 0; i < len(line); i++ {
-		ch := line[i]
-		switch {
-		case s.inBlockComment:
-			if ch == '#' && i+1 < len(line) && line[i+1] == '>' {
-				s.inBlockComment = false
-				i++
-			}
-		case quote != 0:
-			if ch == quote {
-				quote = 0
-			} else {
-				current.WriteByte(ch)
-			}
-		case ch == '"' || ch == '\'':
-			quote = ch
-			quoted = true
-		case ch == '@' && current.Len() == 0 && i+1 < len(line) && (line[i+1] == '"' || line[i+1] == '\'') &&
-			strings.TrimSpace(line[i+2:]) == "":
-			s.hereString = line[i+1]
-			flush()
-			return tokens
-		case ch == '#' && current.Len() == 0:
-			flush()
-			return tokens
-		case ch == '<' && i+1 < len(line) && line[i+1] == '#':
-			flush()
-			s.inBlockComment = true
-			i++
-		case isBlank(ch):
-			flush()
-		case ch == '<' || ch == '>':
-			if !quoted && isRedirectPrefix(current.String()) {
-				current.Reset()
-			}
-			flush()
-			i = powerShellRedirectionEnd(line, i, lastBrace) - 1
-		case ch == ';' || ch == '|' || ch == '&' || ch == '(' || ch == ')' || ch == '{' || ch == '}':
-			flush()
-			tokens = append(tokens, scriptToken{text: string(ch)})
-		default:
-			if end := bracedVariableEnd(line, i, lastBrace); end > 0 {
-				current.WriteString(line[i:end])
-				i = end - 1
-				continue
-			}
-			current.WriteByte(ch)
+		var done bool
+		i, done = state.scan(i)
+		if done {
+			return state.tokens
 		}
 	}
-	flush()
-	return tokens
+	state.flush()
+	return state.tokens
+}
+
+type powerShellTokenState struct {
+	scanner   *scriptScanner
+	line      string
+	tokens    []scriptToken
+	current   strings.Builder
+	quoted    bool
+	quote     byte
+	lastBrace int
+}
+
+func (s *powerShellTokenState) flush() {
+	if s.current.Len() > 0 {
+		s.tokens = append(s.tokens, scriptToken{text: s.current.String(), literal: s.quoted})
+		s.current.Reset()
+	}
+	s.quoted = false
+}
+
+func (s *powerShellTokenState) scan(i int) (int, bool) {
+	ch := s.line[i]
+	if s.scanner.inBlockComment {
+		if ch == '#' && i+1 < len(s.line) && s.line[i+1] == '>' {
+			s.scanner.inBlockComment = false
+			return i + 1, false
+		}
+		return i, false
+	}
+	if s.quote != 0 {
+		if ch == s.quote {
+			s.quote = 0
+		} else {
+			s.current.WriteByte(ch)
+		}
+		return i, false
+	}
+	return s.scanCode(i)
+}
+
+func (s *powerShellTokenState) scanCode(i int) (int, bool) {
+	ch := s.line[i]
+	switch {
+	case ch == '"' || ch == '\'':
+		s.quote = ch
+		s.quoted = true
+	case s.hereStringOpens(i):
+		s.scanner.hereString = s.line[i+1]
+		s.flush()
+		return i, true
+	case ch == '#' && s.current.Len() == 0:
+		s.flush()
+		return i, true
+	case ch == '<' && i+1 < len(s.line) && s.line[i+1] == '#':
+		s.flush()
+		s.scanner.inBlockComment = true
+		return i + 1, false
+	case isBlank(ch):
+		s.flush()
+	case ch == '<' || ch == '>':
+		return s.scanRedirection(i), false
+	case strings.IndexByte(";|&(){}", ch) >= 0:
+		s.flush()
+		s.tokens = append(s.tokens, scriptToken{text: string(ch)})
+	default:
+		if end := bracedVariableEnd(s.line, i, s.lastBrace); end > 0 {
+			s.current.WriteString(s.line[i:end])
+			return end - 1, false
+		}
+		s.current.WriteByte(ch)
+	}
+	return i, false
+}
+
+func (s *powerShellTokenState) hereStringOpens(i int) bool {
+	return s.line[i] == '@' && s.current.Len() == 0 && i+1 < len(s.line) && (s.line[i+1] == '"' || s.line[i+1] == '\'') && strings.TrimSpace(s.line[i+2:]) == ""
+}
+
+func (s *powerShellTokenState) scanRedirection(i int) int {
+	if !s.quoted && isRedirectPrefix(s.current.String()) {
+		s.current.Reset()
+	}
+	s.flush()
+	return powerShellRedirectionEnd(s.line, i, s.lastBrace) - 1
 }
 
 // tokenizeBatch splits a batch logical line into tokens with cmd.exe quoting
@@ -826,103 +897,139 @@ func (s *scriptScanner) tokenize(line string) []scriptToken {
 // separator. An empty `""` is an (empty) argument. Batch files have no inline
 // comments, block comments, or here-strings.
 func tokenizeBatch(line string, depth *int) []scriptToken {
-	var tokens []scriptToken
-	tracker := newCommandTracker(true)
-	emit := func(token scriptToken) {
-		tokens = append(tokens, token)
-		tracker.next(tokens, len(tokens)-1)
-	}
-	var current strings.Builder
-	quoted := false // the current word has quoted or escaped text
-	start := -1     // index in line where the current word starts, else -1
-	begin := func(at int) {
-		if start < 0 {
-			start = at
-		}
-	}
-	flush := func(end int) {
-		if current.Len() > 0 || quoted {
-			emit(scriptToken{text: current.String(), literal: true, raw: line[start:end]})
-			current.Reset()
-		}
-		quoted = false
-		start = -1
-	}
-	// appendText adds line[at] to the current word as plain text.
-	appendText := func(at int) {
-		begin(at)
-		current.WriteByte(line[at])
-	}
-	inQuote := false  // inside a cmd.exe double quote
-	argQuote := false // inside a double quote as choco.exe splits its arguments
+	state := batchTokenState{line: line, depth: depth, tracker: newCommandTracker(true), start: -1}
 	for i := 0; i < len(line); i++ {
-		ch := line[i]
-		switch {
-		case ch == '"':
-			begin(i)
-			inQuote = !inQuote
-			argQuote = !argQuote
-			quoted = true
-		case isBlank(ch) && !argQuote:
-			flush(i)
-		case inQuote || isBlank(ch):
-			// Quoted text and blanks inside an argument quote are plain text.
-			// This case must precede the special characters below, so it
-			// cannot merge with the default case.
-			appendText(i)
-		case ch == '^':
-			if i+1 >= len(line) {
-				continue
-			}
-			begin(i)
-			i++
-			switch next := line[i]; {
-			case next == '"':
-				argQuote = !argQuote
-				quoted = true
-			case isBlank(next) && !argQuote && !tracker.readsIfCondition():
-				flush(i - 1)
-			default:
-				current.WriteByte(next)
-				quoted = true
-			}
-		case ch == '%':
-			begin(i)
-			end := batchVariableEnd(line, i)
-			current.WriteString(line[i:end])
-			i = end - 1
-		case ch == '<' || ch == '>':
-			// Inside an escaped-quote group the redirection is removed from
-			// the middle of the argument, which goes on after it.
-			if !argQuote {
-				if !quoted && isRedirectPrefix(current.String()) {
-					current.Reset()
-				}
-				flush(i)
-			}
-			i = batchRedirectionEnd(line, i, *depth > 0) - 1
-		case ch == '(' && start >= 0 && !quoted && opensAfterWord(current.String(), tokens, &tracker):
-			flush(i)
-			fallthrough
-		case ch == '(' && start < 0 && tracker.opensBlock(), ch == ')' && *depth > 0:
-			flush(i)
-			argQuote = false
-			if ch == '(' {
-				*depth++
-			} else {
-				*depth--
-			}
-			emit(scriptToken{text: string(ch)})
-		case ch == '|' || ch == '&':
-			flush(i)
-			argQuote = false
-			emit(scriptToken{text: string(ch)})
-		default:
-			appendText(i)
-		}
+		i = state.scan(i)
 	}
-	flush(len(line))
-	return tokens
+	state.flush(len(line))
+	return state.tokens
+}
+
+type batchTokenState struct {
+	line     string
+	depth    *int
+	tokens   []scriptToken
+	tracker  commandTracker
+	current  strings.Builder
+	quoted   bool // The current word has quoted or escaped text.
+	start    int  // Index where the current word starts, or -1.
+	inQuote  bool // Inside a cmd.exe double quote.
+	argQuote bool // Inside a quote as choco.exe splits its arguments.
+}
+
+func (s *batchTokenState) emit(token scriptToken) {
+	s.tokens = append(s.tokens, token)
+	s.tracker.next(s.tokens, len(s.tokens)-1)
+}
+
+func (s *batchTokenState) begin(at int) {
+	if s.start < 0 {
+		s.start = at
+	}
+}
+
+func (s *batchTokenState) flush(end int) {
+	if s.current.Len() > 0 || s.quoted {
+		s.emit(scriptToken{text: s.current.String(), literal: true, raw: s.line[s.start:end]})
+		s.current.Reset()
+	}
+	s.quoted = false
+	s.start = -1
+}
+
+func (s *batchTokenState) appendText(at int) {
+	s.begin(at)
+	s.current.WriteByte(s.line[at])
+}
+
+func (s *batchTokenState) scan(i int) int {
+	ch := s.line[i]
+	switch {
+	case ch == '"':
+		s.begin(i)
+		s.inQuote = !s.inQuote
+		s.argQuote = !s.argQuote
+		s.quoted = true
+	case isBlank(ch) && !s.argQuote:
+		s.flush(i)
+	case s.inQuote || isBlank(ch):
+		// Quoted text and blanks inside an argument quote precede syntax.
+		s.appendText(i)
+	default:
+		return s.scanCode(i)
+	}
+	return i
+}
+
+func (s *batchTokenState) scanCode(i int) int {
+	ch := s.line[i]
+	switch {
+	case ch == '^':
+		return s.scanCaret(i)
+	case ch == '%':
+		s.begin(i)
+		end := batchVariableEnd(s.line, i)
+		s.current.WriteString(s.line[i:end])
+		return end - 1
+	case ch == '<' || ch == '>':
+		return s.scanRedirection(i)
+	case s.isBlockParen(i):
+		s.flush(i)
+		s.argQuote = false
+		if ch == '(' {
+			*s.depth++
+		} else {
+			*s.depth--
+		}
+		s.emit(scriptToken{text: string(ch)})
+	case ch == '|' || ch == '&':
+		s.flush(i)
+		s.argQuote = false
+		s.emit(scriptToken{text: string(ch)})
+	default:
+		s.appendText(i)
+	}
+	return i
+}
+
+func (s *batchTokenState) scanCaret(i int) int {
+	if i+1 >= len(s.line) {
+		return i
+	}
+	s.begin(i)
+	i++
+	switch next := s.line[i]; {
+	case next == '"':
+		s.argQuote = !s.argQuote
+		s.quoted = true
+	case isBlank(next) && !s.argQuote && !s.tracker.readsIfCondition():
+		s.flush(i - 1)
+	default:
+		s.current.WriteByte(next)
+		s.quoted = true
+	}
+	return i
+}
+
+func (s *batchTokenState) scanRedirection(i int) int {
+	// Inside an escaped-quote group the redirection is removed from the
+	// middle of the argument, which goes on after it.
+	if !s.argQuote {
+		if !s.quoted && isRedirectPrefix(s.current.String()) {
+			s.current.Reset()
+		}
+		s.flush(i)
+	}
+	return batchRedirectionEnd(s.line, i, *s.depth > 0) - 1
+}
+
+func (s *batchTokenState) isBlockParen(i int) bool {
+	ch := s.line[i]
+	if ch == '(' && s.start >= 0 && !s.quoted && opensAfterWord(s.current.String(), s.tokens, &s.tracker) {
+		s.flush(i)
+		return true
+	}
+	return ch == '(' && s.start < 0 && s.tracker.opensBlock() || ch == ')' && *s.depth > 0
 }
 
 // opensAfterWord reports whether a batch `(` written directly after word, an
@@ -1030,46 +1137,52 @@ var batchCompareOps = map[string]bool{"equ": true, "neq": true, "lss": true, "le
 // which tells commandTracker.opensBlock that a `(` there is still part of the
 // condition, as in `if (%1)==() ...`.
 func batchIfCommandStart(tokens []scriptToken, i int) (end int, complete bool) {
-	isWord := func(k int) bool { return k < len(tokens) && !tokens[k].isSeparator() }
-	keyword := func(k int) string { return strings.ToLower(tokens[k].raw) }
-	// operand returns the end of a condition whose last part, the operand
-	// at k, is optional in the token list.
-	operand := func(k int) (int, bool) {
-		if isWord(k) {
-			return k + 1, true
-		}
-		return k, false
-	}
 	j := i + 1
-	if isWord(j) && keyword(j) == "/i" {
+	if batchIfWord(tokens, j) && batchIfKeyword(tokens, j) == "/i" {
 		j++
 	}
-	if isWord(j) && keyword(j) == "not" {
+	if batchIfWord(tokens, j) && batchIfKeyword(tokens, j) == "not" {
 		j++
 	}
-	if !isWord(j) {
+	if !batchIfWord(tokens, j) {
 		return j, false
 	}
-	if batchIfConditions[keyword(j)] {
-		return operand(j + 1)
+	if batchIfConditions[batchIfKeyword(tokens, j)] {
+		return batchIfOperand(tokens, j+1)
 	}
 	if found, tail := unquotedEquals(tokens[j].raw); found {
 		if tail {
 			return j + 1, true
 		}
-		return operand(j + 1)
+		return batchIfOperand(tokens, j+1)
 	}
 	j++
-	if !isWord(j) {
+	if !batchIfWord(tokens, j) {
 		return j, false
 	}
-	if found, tail := unquotedEquals(tokens[j].raw); found || batchCompareOps[keyword(j)] {
+	if found, tail := unquotedEquals(tokens[j].raw); found || batchCompareOps[batchIfKeyword(tokens, j)] {
 		if tail {
 			return j + 1, true
 		}
-		return operand(j + 1)
+		return batchIfOperand(tokens, j+1)
 	}
 	return j, true
+}
+
+func batchIfWord(tokens []scriptToken, k int) bool {
+	return k < len(tokens) && !tokens[k].isSeparator()
+}
+
+func batchIfKeyword(tokens []scriptToken, k int) string {
+	return strings.ToLower(tokens[k].raw)
+}
+
+// batchIfOperand returns the end of a condition whose last operand is optional.
+func batchIfOperand(tokens []scriptToken, k int) (int, bool) {
+	if batchIfWord(tokens, k) {
+		return k + 1, true
+	}
+	return k, false
 }
 
 // unquotedEquals reports whether a raw batch word holds `==` outside double
