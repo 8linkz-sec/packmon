@@ -1656,223 +1656,43 @@ func TestAdminKeyCreateValidationPreservesSafeFormValues(t *testing.T) {
 	}
 }
 
+type keyMutationCase struct {
+	name            string
+	target          string
+	keyID           string
+	auditAction     string
+	successLocation string
+	call            func(*AdminHandler, http.ResponseWriter, *http.Request)
+	seed            func(*adminFlowStoreStub)
+	assertUnchanged func(*testing.T, *adminFlowStoreStub)
+	assertChanged   func(*testing.T, *adminFlowStoreStub)
+	auditDetails    map[string]string
+}
+
 func TestHandleKeyRevokeDeleteEnforceGuardsMutateStateAndAudit(t *testing.T) {
 	now := time.Date(2026, 6, 27, 9, 30, 0, 0, time.UTC)
 	revokedAt := now.Add(time.Hour)
 
-	type mutationCase struct {
-		name            string
-		target          string
-		keyID           string
-		auditAction     string
-		successLocation string
-		call            func(*AdminHandler, http.ResponseWriter, *http.Request)
-		seed            func(*adminFlowStoreStub)
-		assertUnchanged func(*testing.T, *adminFlowStoreStub)
-		assertChanged   func(*testing.T, *adminFlowStoreStub)
-		auditDetails    map[string]string
-	}
-
-	cases := []mutationCase{
-		{
-			name:            "revoke",
-			target:          "/admin/keys/revoke",
-			keyID:           "17",
-			auditAction:     "api_key_revoke",
-			successLocation: "/admin/keys?msg=Key+revoked",
-			call: func(h *AdminHandler, w http.ResponseWriter, r *http.Request) {
-				h.HandleKeyRevoke(w, r)
-			},
-			seed: func(store *adminFlowStoreStub) {
-				store.apiKeys = []db.APIKey{{
-					ID:        17,
-					Name:      "ci-revoke",
-					KeyHash:   "hash-revoke",
-					CreatedAt: now,
-				}}
-			},
-			assertUnchanged: func(t *testing.T, store *adminFlowStoreStub) {
-				t.Helper()
-				keys, err := store.ListAPIKeys(context.Background())
-				if err != nil {
-					t.Fatalf("ListAPIKeys() error = %v", err)
-				}
-				if len(keys) != 1 || keys[0].ID != 17 || keys[0].Name != "ci-revoke" || keys[0].RevokedAt != nil || keys[0].DeletedAt != nil {
-					t.Fatalf("keys after blocked revoke = %+v, want active key unchanged", keys)
-				}
-			},
-			assertChanged: func(t *testing.T, store *adminFlowStoreStub) {
-				t.Helper()
-				keys, err := store.ListAPIKeys(context.Background())
-				if err != nil {
-					t.Fatalf("ListAPIKeys() error = %v", err)
-				}
-				if len(keys) != 1 || keys[0].ID != 17 || keys[0].RevokedAt == nil || keys[0].DeletedAt != nil || keys[0].Name != "ci-revoke" {
-					t.Fatalf("keys after revoke = %+v, want revoked key with metadata retained", keys)
-				}
-			},
-			auditDetails: map[string]string{
-				"key_id":     "17",
-				"name":       "ci-revoke",
-				"created_at": now.Format(time.RFC3339),
-			},
-		},
-		{
-			name:            "delete",
-			target:          "/admin/keys/delete",
-			keyID:           "18",
-			auditAction:     "api_key_delete",
-			successLocation: "/admin/keys?msg=Key+deleted",
-			call: func(h *AdminHandler, w http.ResponseWriter, r *http.Request) {
-				h.HandleKeyDelete(w, r)
-			},
-			seed: func(store *adminFlowStoreStub) {
-				store.apiKeys = []db.APIKey{{
-					ID:        18,
-					Name:      "ci-delete",
-					KeyHash:   "hash-delete",
-					CreatedAt: now,
-					RevokedAt: &revokedAt,
-				}}
-			},
-			assertUnchanged: func(t *testing.T, store *adminFlowStoreStub) {
-				t.Helper()
-				keys, err := store.ListAPIKeys(context.Background())
-				if err != nil {
-					t.Fatalf("ListAPIKeys() error = %v", err)
-				}
-				if len(keys) != 1 || keys[0].ID != 18 || keys[0].Name != "ci-delete" || keys[0].KeyHash != "hash-delete" || keys[0].RevokedAt == nil || keys[0].DeletedAt != nil {
-					t.Fatalf("keys after blocked delete = %+v, want revoked key unchanged", keys)
-				}
-			},
-			assertChanged: func(t *testing.T, store *adminFlowStoreStub) {
-				t.Helper()
-				keys, err := store.ListAPIKeys(context.Background())
-				if err != nil {
-					t.Fatalf("ListAPIKeys() error = %v", err)
-				}
-				if len(keys) != 0 {
-					t.Fatalf("keys after delete = %+v, want permanent removal", keys)
-				}
-			},
-			auditDetails: map[string]string{
-				"key_id":     "18",
-				"name":       "ci-delete",
-				"created_at": now.Format(time.RFC3339),
-				"revoked_at": revokedAt.Format(time.RFC3339),
-			},
-		},
+	cases := []keyMutationCase{
+		keyRevokeMutationCase(now),
+		keyDeleteMutationCase(now, revokedAt),
 	}
 
 	for _, tt := range cases {
 		t.Run(tt.name+"/unauthenticated", func(t *testing.T) {
-			store := newAdminStoreStub()
-			tt.seed(store)
-			handler, _, _ := newAdminFlowHandler(t, store, adminFlowConfig())
-
-			req := httptest.NewRequest(http.MethodPost, tt.target, strings.NewReader(url.Values{"key_id": {tt.keyID}}.Encode()))
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			rec := httptest.NewRecorder()
-			tt.call(handler, rec, req)
-
-			if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/login" {
-				t.Fatalf("unauthenticated response = %d %q, want redirect to login", rec.Code, rec.Header().Get("Location"))
-			}
-			tt.assertUnchanged(t, store)
-			audit, err := store.ListAdminAuditLog(context.Background(), 10)
-			if err != nil {
-				t.Fatalf("ListAdminAuditLog() error = %v", err)
-			}
-			if len(audit) != 0 {
-				t.Fatalf("audit after unauthenticated %s = %+v, want none", tt.name, audit)
-			}
+			assertKeyMutationUnauthenticated(t, tt)
 		})
 
 		t.Run(tt.name+"/bad csrf", func(t *testing.T) {
-			store := newAdminStoreStub()
-			tt.seed(store)
-			handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
-			var logs bytes.Buffer
-			handler.logger = slog.New(slog.NewTextHandler(&logs, nil))
-
-			req, _ := authenticatedAdminRequest(t, sm, http.MethodPost, tt.target)
-			req.Body = io.NopCloser(strings.NewReader(url.Values{"key_id": {tt.keyID}}.Encode()))
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			rec := httptest.NewRecorder()
-			tt.call(handler, rec, req)
-
-			if rec.Code != http.StatusSeeOther {
-				t.Fatalf("bad CSRF response = %d, want 303", rec.Code)
-			}
-			if got := rec.Header().Get("Location"); !strings.HasPrefix(got, "/admin/keys?") || !strings.Contains(got, "err=") {
-				t.Fatalf("bad CSRF Location = %q, want keys error redirect", got)
-			}
-			tt.assertUnchanged(t, store)
-			audit, err := store.ListAdminAuditLog(context.Background(), 10)
-			if err != nil {
-				t.Fatalf("ListAdminAuditLog() error = %v", err)
-			}
-			if len(audit) != 1 || audit[0].Action != "admin_csrf_rejected" || adminFlowAuditContains(audit, tt.auditAction) {
-				t.Fatalf("audit after bad CSRF %s = %+v, want csrf rejection only", tt.name, audit)
-			}
-			assertAdminAuditDetails(t, audit[0], map[string]string{
-				"target_action": tt.auditAction,
-				"path":          tt.target,
-			})
-			logText := logs.String()
-			if !strings.Contains(logText, "admin CSRF validation failed") || !strings.Contains(logText, tt.auditAction) {
-				t.Fatalf("CSRF warning log = %q, want validation warning with target action %q", logText, tt.auditAction)
-			}
+			assertKeyMutationBadCSRF(t, tt)
 		})
 
 		t.Run(tt.name+"/bootstrap password", func(t *testing.T) {
-			store := newAdminStoreStub()
-			tt.seed(store)
-			store.adminAuth = &db.AdminAuth{PasswordHash: "bootstrap-hash", PasswordIsBootstrap: true, CreatedAt: now}
-			handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
-
-			req, _ := authenticatedAdminFormRequest(t, sm, tt.target, url.Values{"key_id": {tt.keyID}})
-			rec := httptest.NewRecorder()
-			tt.call(handler, rec, req)
-
-			if rec.Code != http.StatusSeeOther {
-				t.Fatalf("bootstrap response status = %d, want 303", rec.Code)
-			}
-			if got := rec.Header().Get("Location"); !strings.Contains(got, "bootstrap+password") {
-				t.Fatalf("bootstrap Location = %q, want rotation error", got)
-			}
-			tt.assertUnchanged(t, store)
-			audit, err := store.ListAdminAuditLog(context.Background(), 10)
-			if err != nil {
-				t.Fatalf("ListAdminAuditLog() error = %v", err)
-			}
-			if len(audit) != 1 || audit[0].Action != "bootstrap_rotation_required" || adminFlowAuditContains(audit, tt.auditAction) {
-				t.Fatalf("audit after bootstrap-blocked %s = %+v, want bootstrap warning only", tt.name, audit)
-			}
-			assertAdminAuditDetails(t, audit[0], map[string]string{"path": tt.target})
+			assertKeyMutationBootstrapBlocked(t, tt, now)
 		})
 
 		t.Run(tt.name+"/success", func(t *testing.T) {
-			store := newAdminStoreStub()
-			tt.seed(store)
-			handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
-
-			req, _ := authenticatedAdminFormRequest(t, sm, tt.target, url.Values{"key_id": {tt.keyID}})
-			rec := httptest.NewRecorder()
-			tt.call(handler, rec, req)
-
-			if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != tt.successLocation {
-				t.Fatalf("success response = %d %q, want %q", rec.Code, rec.Header().Get("Location"), tt.successLocation)
-			}
-			tt.assertChanged(t, store)
-			audit, err := store.ListAdminAuditLog(context.Background(), 10)
-			if err != nil {
-				t.Fatalf("ListAdminAuditLog() error = %v", err)
-			}
-			if len(audit) != 1 || audit[0].Action != tt.auditAction {
-				t.Fatalf("audit after successful %s = %+v, want %s", tt.name, audit, tt.auditAction)
-			}
-			assertAdminAuditDetails(t, audit[0], tt.auditDetails)
+			assertKeyMutationSuccess(t, tt)
 		})
 	}
 }
@@ -1943,41 +1763,7 @@ func TestHandleKeyCreateRequiresCurrentPasswordStepUp(t *testing.T) {
 		{name: "wrong current password", current: "wrong-password", wantAuditRows: 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			values := url.Values{
-				"name":            {"ci"},
-				"expires_in_days": {validAPIKeyExpiryFormValue()},
-			}
-			if tt.current != "" {
-				values.Set("current_password", tt.current)
-			}
-			req, sess := authenticatedAdminFormRequest(t, sm, "/admin/keys/create", values)
-			rec := httptest.NewRecorder()
-			handler.HandleKeyCreate(rec, req)
-
-			if rec.Code != http.StatusSeeOther {
-				t.Fatalf("HandleKeyCreate status = %d, want 303", rec.Code)
-			}
-			if got := rec.Header().Get("Location"); !strings.Contains(got, "Current+password+is+incorrect") {
-				t.Fatalf("HandleKeyCreate Location = %q, want current-password error", got)
-			}
-			if newKey := sm.GetFlash(sess.ID, "newkey"); newKey != "" {
-				t.Fatalf("newkey flash = %q, want empty after failed step-up", newKey)
-			}
-			keys, err := store.ListAPIKeys(context.Background())
-			if err != nil {
-				t.Fatalf("ListAPIKeys() error = %v", err)
-			}
-			if len(keys) != 0 {
-				t.Fatalf("keys after failed step-up = %+v, want none", keys)
-			}
-			audit, err := store.ListAdminAuditLog(context.Background(), tt.wantAuditRows)
-			if err != nil {
-				t.Fatalf("ListAdminAuditLog() error = %v", err)
-			}
-			if len(audit) != tt.wantAuditRows || audit[0].Action != "api_key_create_failed" {
-				t.Fatalf("audit after failed step-up = %+v, want latest api_key_create_failed", audit)
-			}
-			assertAdminAuditDetails(t, audit[0], map[string]string{"reason": "invalid current password"})
+			assertKeyCreateRejectedStepUp(t, store, handler, sm, tt.current, tt.wantAuditRows)
 		})
 	}
 
@@ -4016,5 +3802,252 @@ func assertAdminAuditDetails(t *testing.T, entry db.AdminAuditLogEntry, want map
 		if got[key] != wantValue {
 			t.Fatalf("audit detail %q = %q, want %q; all details=%v", key, got[key], wantValue, got)
 		}
+	}
+}
+
+func assertKeyCreateRejectedStepUp(t *testing.T, store *adminFlowStoreStub, handler *AdminHandler, sm *auth.SessionManager, current string, wantAuditRows int) {
+	t.Helper()
+	values := url.Values{
+		"name":            {"ci"},
+		"expires_in_days": {validAPIKeyExpiryFormValue()},
+	}
+	if current != "" {
+		values.Set("current_password", current)
+	}
+	req, sess := authenticatedAdminFormRequest(t, sm, "/admin/keys/create", values)
+	rec := httptest.NewRecorder()
+	handler.HandleKeyCreate(rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("HandleKeyCreate status = %d, want 303", rec.Code)
+	}
+	if got := rec.Header().Get("Location"); !strings.Contains(got, "Current+password+is+incorrect") {
+		t.Fatalf("HandleKeyCreate Location = %q, want current-password error", got)
+	}
+	if newKey := sm.GetFlash(sess.ID, "newkey"); newKey != "" {
+		t.Fatalf("newkey flash = %q, want empty after failed step-up", newKey)
+	}
+	keys, err := store.ListAPIKeys(context.Background())
+	if err != nil {
+		t.Fatalf("ListAPIKeys() error = %v", err)
+	}
+	if len(keys) != 0 {
+		t.Fatalf("keys after failed step-up = %+v, want none", keys)
+	}
+	audit, err := store.ListAdminAuditLog(context.Background(), wantAuditRows)
+	if err != nil {
+		t.Fatalf("ListAdminAuditLog() error = %v", err)
+	}
+	if len(audit) != wantAuditRows || audit[0].Action != "api_key_create_failed" {
+		t.Fatalf("audit after failed step-up = %+v, want latest api_key_create_failed", audit)
+	}
+	assertAdminAuditDetails(t, audit[0], map[string]string{"reason": "invalid current password"})
+}
+
+func assertKeyMutationUnauthenticated(t *testing.T, tc keyMutationCase) {
+	t.Helper()
+	store := newAdminStoreStub()
+	tc.seed(store)
+	handler, _, _ := newAdminFlowHandler(t, store, adminFlowConfig())
+
+	req := httptest.NewRequest(http.MethodPost, tc.target, strings.NewReader(url.Values{"key_id": {tc.keyID}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	tc.call(handler, rec, req)
+
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/login" {
+		t.Fatalf("unauthenticated response = %d %q, want redirect to login", rec.Code, rec.Header().Get("Location"))
+	}
+	tc.assertUnchanged(t, store)
+	audit, err := store.ListAdminAuditLog(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListAdminAuditLog() error = %v", err)
+	}
+	if len(audit) != 0 {
+		t.Fatalf("audit after unauthenticated %s = %+v, want none", tc.name, audit)
+	}
+}
+
+func assertKeyMutationBadCSRF(t *testing.T, tc keyMutationCase) {
+	t.Helper()
+	store := newAdminStoreStub()
+	tc.seed(store)
+	handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
+	var logs bytes.Buffer
+	handler.logger = slog.New(slog.NewTextHandler(&logs, nil))
+
+	req, _ := authenticatedAdminRequest(t, sm, http.MethodPost, tc.target)
+	req.Body = io.NopCloser(strings.NewReader(url.Values{"key_id": {tc.keyID}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	tc.call(handler, rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("bad CSRF response = %d, want 303", rec.Code)
+	}
+	if got := rec.Header().Get("Location"); !strings.HasPrefix(got, "/admin/keys?") || !strings.Contains(got, "err=") {
+		t.Fatalf("bad CSRF Location = %q, want keys error redirect", got)
+	}
+	tc.assertUnchanged(t, store)
+	audit, err := store.ListAdminAuditLog(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListAdminAuditLog() error = %v", err)
+	}
+	if len(audit) != 1 || audit[0].Action != "admin_csrf_rejected" || adminFlowAuditContains(audit, tc.auditAction) {
+		t.Fatalf("audit after bad CSRF %s = %+v, want csrf rejection only", tc.name, audit)
+	}
+	assertAdminAuditDetails(t, audit[0], map[string]string{
+		"target_action": tc.auditAction,
+		"path":          tc.target,
+	})
+	logText := logs.String()
+	if !strings.Contains(logText, "admin CSRF validation failed") || !strings.Contains(logText, tc.auditAction) {
+		t.Fatalf("CSRF warning log = %q, want validation warning with target action %q", logText, tc.auditAction)
+	}
+}
+
+func assertKeyMutationBootstrapBlocked(t *testing.T, tc keyMutationCase, now time.Time) {
+	t.Helper()
+	store := newAdminStoreStub()
+	tc.seed(store)
+	store.adminAuth = &db.AdminAuth{PasswordHash: "bootstrap-hash", PasswordIsBootstrap: true, CreatedAt: now}
+	handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
+
+	req, _ := authenticatedAdminFormRequest(t, sm, tc.target, url.Values{"key_id": {tc.keyID}})
+	rec := httptest.NewRecorder()
+	tc.call(handler, rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("bootstrap response status = %d, want 303", rec.Code)
+	}
+	if got := rec.Header().Get("Location"); !strings.Contains(got, "bootstrap+password") {
+		t.Fatalf("bootstrap Location = %q, want rotation error", got)
+	}
+	tc.assertUnchanged(t, store)
+	audit, err := store.ListAdminAuditLog(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListAdminAuditLog() error = %v", err)
+	}
+	if len(audit) != 1 || audit[0].Action != "bootstrap_rotation_required" || adminFlowAuditContains(audit, tc.auditAction) {
+		t.Fatalf("audit after bootstrap-blocked %s = %+v, want bootstrap warning only", tc.name, audit)
+	}
+	assertAdminAuditDetails(t, audit[0], map[string]string{"path": tc.target})
+}
+
+func assertKeyMutationSuccess(t *testing.T, tc keyMutationCase) {
+	t.Helper()
+	store := newAdminStoreStub()
+	tc.seed(store)
+	handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
+
+	req, _ := authenticatedAdminFormRequest(t, sm, tc.target, url.Values{"key_id": {tc.keyID}})
+	rec := httptest.NewRecorder()
+	tc.call(handler, rec, req)
+
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != tc.successLocation {
+		t.Fatalf("success response = %d %q, want %q", rec.Code, rec.Header().Get("Location"), tc.successLocation)
+	}
+	tc.assertChanged(t, store)
+	audit, err := store.ListAdminAuditLog(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListAdminAuditLog() error = %v", err)
+	}
+	if len(audit) != 1 || audit[0].Action != tc.auditAction {
+		t.Fatalf("audit after successful %s = %+v, want %s", tc.name, audit, tc.auditAction)
+	}
+	assertAdminAuditDetails(t, audit[0], tc.auditDetails)
+}
+
+func keyRevokeMutationCase(now time.Time) keyMutationCase {
+	return keyMutationCase{
+		name:            "revoke",
+		target:          "/admin/keys/revoke",
+		keyID:           "17",
+		auditAction:     "api_key_revoke",
+		successLocation: "/admin/keys?msg=Key+revoked",
+		call: func(h *AdminHandler, w http.ResponseWriter, r *http.Request) {
+			h.HandleKeyRevoke(w, r)
+		},
+		seed: func(store *adminFlowStoreStub) {
+			store.apiKeys = []db.APIKey{{
+				ID:        17,
+				Name:      "ci-revoke",
+				KeyHash:   "hash-revoke",
+				CreatedAt: now,
+			}}
+		},
+		assertUnchanged: func(t *testing.T, store *adminFlowStoreStub) {
+			t.Helper()
+			keys, err := store.ListAPIKeys(context.Background())
+			if err != nil {
+				t.Fatalf("ListAPIKeys() error = %v", err)
+			}
+			if len(keys) != 1 || keys[0].ID != 17 || keys[0].Name != "ci-revoke" || keys[0].RevokedAt != nil || keys[0].DeletedAt != nil {
+				t.Fatalf("keys after blocked revoke = %+v, want active key unchanged", keys)
+			}
+		},
+		assertChanged: func(t *testing.T, store *adminFlowStoreStub) {
+			t.Helper()
+			keys, err := store.ListAPIKeys(context.Background())
+			if err != nil {
+				t.Fatalf("ListAPIKeys() error = %v", err)
+			}
+			if len(keys) != 1 || keys[0].ID != 17 || keys[0].RevokedAt == nil || keys[0].DeletedAt != nil || keys[0].Name != "ci-revoke" {
+				t.Fatalf("keys after revoke = %+v, want revoked key with metadata retained", keys)
+			}
+		},
+		auditDetails: map[string]string{
+			"key_id":     "17",
+			"name":       "ci-revoke",
+			"created_at": now.Format(time.RFC3339),
+		},
+	}
+}
+
+func keyDeleteMutationCase(now, revokedAt time.Time) keyMutationCase {
+	return keyMutationCase{
+		name:            "delete",
+		target:          "/admin/keys/delete",
+		keyID:           "18",
+		auditAction:     "api_key_delete",
+		successLocation: "/admin/keys?msg=Key+deleted",
+		call: func(h *AdminHandler, w http.ResponseWriter, r *http.Request) {
+			h.HandleKeyDelete(w, r)
+		},
+		seed: func(store *adminFlowStoreStub) {
+			store.apiKeys = []db.APIKey{{
+				ID:        18,
+				Name:      "ci-delete",
+				KeyHash:   "hash-delete",
+				CreatedAt: now,
+				RevokedAt: &revokedAt,
+			}}
+		},
+		assertUnchanged: func(t *testing.T, store *adminFlowStoreStub) {
+			t.Helper()
+			keys, err := store.ListAPIKeys(context.Background())
+			if err != nil {
+				t.Fatalf("ListAPIKeys() error = %v", err)
+			}
+			if len(keys) != 1 || keys[0].ID != 18 || keys[0].Name != "ci-delete" || keys[0].KeyHash != "hash-delete" || keys[0].RevokedAt == nil || keys[0].DeletedAt != nil {
+				t.Fatalf("keys after blocked delete = %+v, want revoked key unchanged", keys)
+			}
+		},
+		assertChanged: func(t *testing.T, store *adminFlowStoreStub) {
+			t.Helper()
+			keys, err := store.ListAPIKeys(context.Background())
+			if err != nil {
+				t.Fatalf("ListAPIKeys() error = %v", err)
+			}
+			if len(keys) != 0 {
+				t.Fatalf("keys after delete = %+v, want permanent removal", keys)
+			}
+		},
+		auditDetails: map[string]string{
+			"key_id":     "18",
+			"name":       "ci-delete",
+			"created_at": now.Format(time.RFC3339),
+			"revoked_at": revokedAt.Format(time.RFC3339),
+		},
 	}
 }

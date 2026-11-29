@@ -135,49 +135,15 @@ func TestAdminWriteHandlersRejectUnauthenticatedAndBadCSRF(t *testing.T) {
 
 	for _, tt := range cases {
 		t.Run(tt.name+" unauthenticated", func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, tt.target, strings.NewReader(tt.values.Encode()))
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			rec := httptest.NewRecorder()
-			tt.call(rec, req)
-			if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/login" {
-				t.Fatalf("unauthenticated response = %d %q", rec.Code, rec.Header().Get("Location"))
-			}
+			assertAdminWriteUnauthenticated(t, tt.target, tt.values, tt.call)
 		})
 
 		t.Run(tt.name+" bad csrf", func(t *testing.T) {
-			req, _ := authenticatedAdminRequest(t, sm, http.MethodPost, tt.target)
-			req.Body = io.NopCloser(strings.NewReader(tt.values.Encode()))
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			rec := httptest.NewRecorder()
-			tt.call(rec, req)
-			if rec.Code != http.StatusSeeOther {
-				t.Fatalf("bad CSRF response = %d, want 303", rec.Code)
-			}
-			location := rec.Header().Get("Location")
-			if !strings.HasPrefix(location, tt.redirectPath+"?") || !strings.Contains(location, "err=") {
-				t.Fatalf("bad CSRF Location = %q, want %s with err flash", location, tt.redirectPath)
-			}
-			if strings.Contains(rec.Body.String(), "invalid CSRF token") {
-				t.Fatalf("bad CSRF rendered dead-end body: %q", rec.Body.String())
-			}
+			assertAdminWriteBadCSRF(t, sm, tt.target, tt.redirectPath, tt.values, tt.call)
 		})
 
 		t.Run(tt.name+" malformed form", func(t *testing.T) {
-			req, _ := authenticatedAdminRequest(t, sm, http.MethodPost, tt.target)
-			req.Body = io.NopCloser(strings.NewReader("%zz"))
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			rec := httptest.NewRecorder()
-			tt.call(rec, req)
-			if rec.Code != http.StatusSeeOther {
-				t.Fatalf("malformed form response = %d, want 303", rec.Code)
-			}
-			location := rec.Header().Get("Location")
-			if !strings.HasPrefix(location, tt.redirectPath+"?") || !strings.Contains(location, "err=") {
-				t.Fatalf("malformed form Location = %q, want %s with err flash", location, tt.redirectPath)
-			}
-			if strings.Contains(rec.Body.String(), "invalid form payload") {
-				t.Fatalf("malformed form rendered dead-end body: %q", rec.Body.String())
-			}
+			assertAdminWriteMalformedForm(t, sm, tt.target, tt.redirectPath, tt.call)
 		})
 	}
 }
@@ -715,5 +681,54 @@ func TestAuditLogUsesIndependentContext(t *testing.T) {
 
 	if err := handler.auditLog(req, "test_action", map[string]string{"ok": "true"}); err != nil {
 		t.Fatalf("auditLog() error = %v, want independent context", err)
+	}
+}
+
+func assertAdminWriteUnauthenticated(t *testing.T, target string, values url.Values, call func(http.ResponseWriter, *http.Request)) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(values.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	call(rec, req)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/login" {
+		t.Fatalf("unauthenticated response = %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func assertAdminWriteBadCSRF(t *testing.T, sm *auth.SessionManager, target, redirectPath string, values url.Values, call func(http.ResponseWriter, *http.Request)) {
+	t.Helper()
+	req, _ := authenticatedAdminRequest(t, sm, http.MethodPost, target)
+	req.Body = io.NopCloser(strings.NewReader(values.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	call(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("bad CSRF response = %d, want 303", rec.Code)
+	}
+	location := rec.Header().Get("Location")
+	if !strings.HasPrefix(location, redirectPath+"?") || !strings.Contains(location, "err=") {
+		t.Fatalf("bad CSRF Location = %q, want %s with err flash", location, redirectPath)
+	}
+	if strings.Contains(rec.Body.String(), "invalid CSRF token") {
+		t.Fatalf("bad CSRF rendered dead-end body: %q", rec.Body.String())
+	}
+}
+
+func assertAdminWriteMalformedForm(t *testing.T, sm *auth.SessionManager, target, redirectPath string, call func(http.ResponseWriter, *http.Request)) {
+	t.Helper()
+	req, _ := authenticatedAdminRequest(t, sm, http.MethodPost, target)
+	req.Body = io.NopCloser(strings.NewReader("%zz"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	call(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("malformed form response = %d, want 303", rec.Code)
+	}
+	location := rec.Header().Get("Location")
+	if !strings.HasPrefix(location, redirectPath+"?") || !strings.Contains(location, "err=") {
+		t.Fatalf("malformed form Location = %q, want %s with err flash", location, redirectPath)
+	}
+	if strings.Contains(rec.Body.String(), "invalid form payload") {
+		t.Fatalf("malformed form rendered dead-end body: %q", rec.Body.String())
 	}
 }

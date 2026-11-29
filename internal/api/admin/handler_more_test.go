@@ -366,131 +366,23 @@ func TestAdminFeedConfigResetRequiresConfirmation(t *testing.T) {
 
 func TestAdminFeedConfigSaveDoesNotPersistWithoutAuditOrApply(t *testing.T) {
 	t.Run("missing apply callback", func(t *testing.T) {
-		store := newAdminStoreStub()
-		handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
-		handler.SetFeedConfigApplyFunc(nil)
-		req, _ := authenticatedAdminFormRequest(t, sm, "/admin/feeds/save", url.Values{
-			"feed_name": {"osv"},
-			"enabled":   {"on"},
-			"mode":      {"self"},
-		})
-		rec := httptest.NewRecorder()
-		handler.HandleFeedConfigSave(rec, req)
-		if got := rec.Header().Get("Location"); !strings.Contains(got, "runtime+apply+is+unavailable") {
-			t.Fatalf("Location = %q, want missing runtime apply error", got)
-		}
-		if override, _ := store.GetFeedConfig(context.Background(), "osv"); override != nil {
-			t.Fatalf("override after missing apply callback = %+v, want nil", override)
-		}
-		audit, err := store.ListAdminAuditLog(context.Background(), 10)
-		if err != nil {
-			t.Fatalf("ListAdminAuditLog() error = %v", err)
-		}
-		if len(audit) != 0 {
-			t.Fatalf("audit after missing apply callback = %+v, want none", audit)
-		}
+		assertMissingFeedConfigApplyCallback(t)
 	})
 
 	t.Run("audit failure", func(t *testing.T) {
-		store := failingAuditStore{adminFlowStoreStub: newAdminStoreStub()}
-		handler, sm := newAdminHandlerForStore(t, store, adminFlowConfig())
-		req, _ := authenticatedAdminFormRequest(t, sm, "/admin/feeds/save", url.Values{
-			"feed_name": {"osv"},
-			"enabled":   {"on"},
-			"mode":      {"self"},
-		})
-		rec := httptest.NewRecorder()
-		handler.HandleFeedConfigSave(rec, req)
-		if got := rec.Header().Get("Location"); !strings.Contains(got, "Failed+to+record+audit+log") {
-			t.Fatalf("Location = %q, want audit failure", got)
-		}
-		if override, _ := store.GetFeedConfig(context.Background(), "osv"); override != nil {
-			t.Fatalf("override after audit failure = %+v, want nil", override)
-		}
+		assertFeedConfigAuditFailure(t)
 	})
 
 	t.Run("apply failure rolls back new override", func(t *testing.T) {
-		store := newAdminStoreStub()
-		handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
-		handler.SetFeedConfigApplyFunc(func(context.Context, config.FeedSettings) error {
-			return context.Canceled
-		})
-		req, _ := authenticatedAdminFormRequest(t, sm, "/admin/feeds/save", url.Values{
-			"feed_name": {"osv"},
-			"enabled":   {"on"},
-			"mode":      {"self"},
-		})
-		rec := httptest.NewRecorder()
-		handler.HandleFeedConfigSave(rec, req)
-		if got := rec.Header().Get("Location"); !strings.Contains(got, "applying+it+failed") {
-			t.Fatalf("Location = %q, want apply failure", got)
-		}
-		if override, _ := store.GetFeedConfig(context.Background(), "osv"); override != nil {
-			t.Fatalf("override after apply failure = %+v, want nil rollback", override)
-		}
-		audit, err := store.ListAdminAuditLog(context.Background(), 10)
-		if err != nil {
-			t.Fatalf("ListAdminAuditLog() error = %v", err)
-		}
-		if len(audit) != 0 {
-			t.Fatalf("audit after apply failure = %+v, want none", audit)
-		}
+		assertFeedConfigApplyRollback(t)
 	})
 
 	t.Run("missing reset callback", func(t *testing.T) {
-		store := newAdminStoreStub()
-		store.feedConfigs["vulncheck"] = db.FeedConfig{FeedName: "vulncheck", Enabled: true, Mode: "self", APIKey: "old-key"}
-		handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
-		handler.SetFeedConfigResetFunc(nil)
-		req, _ := authenticatedAdminFormRequest(t, sm, "/admin/feeds/reset", url.Values{
-			"feed_name":     {"vulncheck"},
-			"confirm_reset": {"on"},
-		})
-		rec := httptest.NewRecorder()
-		handler.HandleFeedConfigReset(rec, req)
-		if got := rec.Header().Get("Location"); !strings.Contains(got, "runtime+reset+is+unavailable") {
-			t.Fatalf("Location = %q, want missing runtime reset error", got)
-		}
-		override, _ := store.GetFeedConfig(context.Background(), "vulncheck")
-		if override == nil || override.APIKey != "old-key" {
-			t.Fatalf("override after missing reset callback = %+v, want unchanged old key", override)
-		}
-		audit, err := store.ListAdminAuditLog(context.Background(), 10)
-		if err != nil {
-			t.Fatalf("ListAdminAuditLog() error = %v", err)
-		}
-		if len(audit) != 0 {
-			t.Fatalf("audit after missing reset callback = %+v, want none", audit)
-		}
+		assertMissingFeedConfigResetCallback(t)
 	})
 
 	t.Run("reset apply failure restores override", func(t *testing.T) {
-		store := newAdminStoreStub()
-		store.feedConfigs["vulncheck"] = db.FeedConfig{FeedName: "vulncheck", Enabled: true, Mode: "self", APIKey: "old-key"}
-		handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
-		handler.SetFeedConfigResetFunc(func(context.Context, string) (config.FeedSettings, bool, error) {
-			return config.FeedSettings{}, false, context.Canceled
-		})
-		req, _ := authenticatedAdminFormRequest(t, sm, "/admin/feeds/reset", url.Values{
-			"feed_name":     {"vulncheck"},
-			"confirm_reset": {"on"},
-		})
-		rec := httptest.NewRecorder()
-		handler.HandleFeedConfigReset(rec, req)
-		if got := rec.Header().Get("Location"); !strings.Contains(got, "applying+it+failed") {
-			t.Fatalf("Location = %q, want reset apply failure", got)
-		}
-		override, _ := store.GetFeedConfig(context.Background(), "vulncheck")
-		if override == nil || override.APIKey != "old-key" {
-			t.Fatalf("override after reset rollback = %+v, want restored old key", override)
-		}
-		audit, err := store.ListAdminAuditLog(context.Background(), 10)
-		if err != nil {
-			t.Fatalf("ListAdminAuditLog() error = %v", err)
-		}
-		if len(audit) != 0 {
-			t.Fatalf("audit after reset apply failure = %+v, want none", audit)
-		}
+		assertFeedConfigResetApplyRollback(t)
 	})
 }
 
@@ -1505,5 +1397,138 @@ func TestAdminFeedConfigSaveKeepExistingKeyDoesNotRestoreKeyRotatedBetweenReads(
 	}
 	if len(audit) != 0 {
 		t.Fatalf("audit after stale save = %+v, want none", audit)
+	}
+}
+
+func assertMissingFeedConfigApplyCallback(t *testing.T) {
+	t.Helper()
+	store := newAdminStoreStub()
+	handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
+	handler.SetFeedConfigApplyFunc(nil)
+	req, _ := authenticatedAdminFormRequest(t, sm, "/admin/feeds/save", url.Values{
+		"feed_name": {"osv"},
+		"enabled":   {"on"},
+		"mode":      {"self"},
+	})
+	rec := httptest.NewRecorder()
+	handler.HandleFeedConfigSave(rec, req)
+	if got := rec.Header().Get("Location"); !strings.Contains(got, "runtime+apply+is+unavailable") {
+		t.Fatalf("Location = %q, want missing runtime apply error", got)
+	}
+	if override, _ := store.GetFeedConfig(context.Background(), "osv"); override != nil {
+		t.Fatalf("override after missing apply callback = %+v, want nil", override)
+	}
+	audit, err := store.ListAdminAuditLog(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListAdminAuditLog() error = %v", err)
+	}
+	if len(audit) != 0 {
+		t.Fatalf("audit after missing apply callback = %+v, want none", audit)
+	}
+}
+
+func assertFeedConfigAuditFailure(t *testing.T) {
+	t.Helper()
+	store := failingAuditStore{adminFlowStoreStub: newAdminStoreStub()}
+	handler, sm := newAdminHandlerForStore(t, store, adminFlowConfig())
+	req, _ := authenticatedAdminFormRequest(t, sm, "/admin/feeds/save", url.Values{
+		"feed_name": {"osv"},
+		"enabled":   {"on"},
+		"mode":      {"self"},
+	})
+	rec := httptest.NewRecorder()
+	handler.HandleFeedConfigSave(rec, req)
+	if got := rec.Header().Get("Location"); !strings.Contains(got, "Failed+to+record+audit+log") {
+		t.Fatalf("Location = %q, want audit failure", got)
+	}
+	if override, _ := store.GetFeedConfig(context.Background(), "osv"); override != nil {
+		t.Fatalf("override after audit failure = %+v, want nil", override)
+	}
+}
+
+func assertFeedConfigApplyRollback(t *testing.T) {
+	t.Helper()
+	store := newAdminStoreStub()
+	handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
+	handler.SetFeedConfigApplyFunc(func(context.Context, config.FeedSettings) error {
+		return context.Canceled
+	})
+	req, _ := authenticatedAdminFormRequest(t, sm, "/admin/feeds/save", url.Values{
+		"feed_name": {"osv"},
+		"enabled":   {"on"},
+		"mode":      {"self"},
+	})
+	rec := httptest.NewRecorder()
+	handler.HandleFeedConfigSave(rec, req)
+	if got := rec.Header().Get("Location"); !strings.Contains(got, "applying+it+failed") {
+		t.Fatalf("Location = %q, want apply failure", got)
+	}
+	if override, _ := store.GetFeedConfig(context.Background(), "osv"); override != nil {
+		t.Fatalf("override after apply failure = %+v, want nil rollback", override)
+	}
+	audit, err := store.ListAdminAuditLog(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListAdminAuditLog() error = %v", err)
+	}
+	if len(audit) != 0 {
+		t.Fatalf("audit after apply failure = %+v, want none", audit)
+	}
+}
+
+func assertMissingFeedConfigResetCallback(t *testing.T) {
+	t.Helper()
+	store := newAdminStoreStub()
+	store.feedConfigs["vulncheck"] = db.FeedConfig{FeedName: "vulncheck", Enabled: true, Mode: "self", APIKey: "old-key"}
+	handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
+	handler.SetFeedConfigResetFunc(nil)
+	req, _ := authenticatedAdminFormRequest(t, sm, "/admin/feeds/reset", url.Values{
+		"feed_name":     {"vulncheck"},
+		"confirm_reset": {"on"},
+	})
+	rec := httptest.NewRecorder()
+	handler.HandleFeedConfigReset(rec, req)
+	if got := rec.Header().Get("Location"); !strings.Contains(got, "runtime+reset+is+unavailable") {
+		t.Fatalf("Location = %q, want missing runtime reset error", got)
+	}
+	override, _ := store.GetFeedConfig(context.Background(), "vulncheck")
+	if override == nil || override.APIKey != "old-key" {
+		t.Fatalf("override after missing reset callback = %+v, want unchanged old key", override)
+	}
+	audit, err := store.ListAdminAuditLog(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListAdminAuditLog() error = %v", err)
+	}
+	if len(audit) != 0 {
+		t.Fatalf("audit after missing reset callback = %+v, want none", audit)
+	}
+}
+
+func assertFeedConfigResetApplyRollback(t *testing.T) {
+	t.Helper()
+	store := newAdminStoreStub()
+	store.feedConfigs["vulncheck"] = db.FeedConfig{FeedName: "vulncheck", Enabled: true, Mode: "self", APIKey: "old-key"}
+	handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
+	handler.SetFeedConfigResetFunc(func(context.Context, string) (config.FeedSettings, bool, error) {
+		return config.FeedSettings{}, false, context.Canceled
+	})
+	req, _ := authenticatedAdminFormRequest(t, sm, "/admin/feeds/reset", url.Values{
+		"feed_name":     {"vulncheck"},
+		"confirm_reset": {"on"},
+	})
+	rec := httptest.NewRecorder()
+	handler.HandleFeedConfigReset(rec, req)
+	if got := rec.Header().Get("Location"); !strings.Contains(got, "applying+it+failed") {
+		t.Fatalf("Location = %q, want reset apply failure", got)
+	}
+	override, _ := store.GetFeedConfig(context.Background(), "vulncheck")
+	if override == nil || override.APIKey != "old-key" {
+		t.Fatalf("override after reset rollback = %+v, want restored old key", override)
+	}
+	audit, err := store.ListAdminAuditLog(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListAdminAuditLog() error = %v", err)
+	}
+	if len(audit) != 0 {
+		t.Fatalf("audit after reset apply failure = %+v, want none", audit)
 	}
 }

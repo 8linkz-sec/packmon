@@ -213,73 +213,12 @@ func TestHandleFeedImportFallbackAuditFailurePreservesAppliedState(t *testing.T)
 
 	errAudit := errors.New("audit persistence unavailable")
 	store := &fallbackAuditFailureStore{auditErr: errAudit}
-	const (
-		importSecret  = "retry-secret"
-		requestBody   = `{"ignored":"request-body-marker"}`
-		requestMarker = "request-body-marker"
-	)
-	run := func(correlationID string) (*httptest.ResponseRecorder, string) {
-		t.Helper()
-		var logs bytes.Buffer
-		h := newLogCaptureFeedImportHandler(store, &logs)
-		h.ConfigureFeedImportSecret(importSecret, true)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/epss/import", strings.NewReader(requestBody))
-		req.SetPathValue("feed", "epss")
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(HeaderFeedImportSecret, importSecret)
-		req = withCorrelationID(req, correlationID)
-		rr := httptest.NewRecorder()
 
-		h.HandleImport(rr, req)
-
-		responseText := rr.Body.String()
-		if strings.Contains(responseText, importSecret) {
-			t.Fatal("client response leaked the configured import secret")
-		}
-		for name, values := range rr.Header() {
-			if strings.Contains(name, importSecret) {
-				t.Fatal("response header name leaked the configured import secret")
-			}
-			for _, value := range values {
-				if strings.Contains(value, importSecret) {
-					t.Fatal("response header value leaked the configured import secret")
-				}
-			}
-		}
-		logText := logs.String()
-		if strings.Contains(logText, importSecret) {
-			t.Fatal("request logs leaked the configured import secret")
-		}
-		if strings.Contains(responseText, requestMarker) {
-			t.Fatal("client response leaked request data")
-		}
-		if strings.Contains(logText, requestMarker) {
-			t.Fatal("logs leaked request body data")
-		}
-		if rr.Code != http.StatusInternalServerError {
-			t.Fatalf("status = %d, want 500: %s", rr.Code, responseText)
-		}
-		var body errorJSON
-		if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
-			t.Fatalf("decode error response: %v; body=%q", err, responseText)
-		}
-		if body.Error != "feed import audit failed" {
-			t.Fatalf("error = %q, want fixed audit diagnostic", body.Error)
-		}
-		if strings.Contains(responseText, errAudit.Error()) {
-			t.Fatal("client response leaked internal audit data")
-		}
-		if !strings.Contains(logText, "feed import audit failed") || !strings.Contains(logText, correlationID) || !strings.Contains(logText, errAudit.Error()) {
-			t.Fatalf("logs do not identify the failed audit and correlation ID: %s", logText)
-		}
-		return rr, logText
-	}
-
-	firstResponse, firstLogs := run("corr-fallback-audit-first")
+	firstResponse, firstLogs := assertFallbackAuditFailedImport(t, store, errAudit, "corr-fallback-audit-first")
 	if store.replaceCalls != 1 || store.statusCalls != 1 || store.auditCalls != 1 {
 		t.Fatalf("first attempt apply/status/audit calls = %d/%d/%d, want 1/1/1", store.replaceCalls, store.statusCalls, store.auditCalls)
 	}
-	secondResponse, secondLogs := run("corr-fallback-audit-second")
+	secondResponse, secondLogs := assertFallbackAuditFailedImport(t, store, errAudit, "corr-fallback-audit-second")
 	if store.replaceCalls != 2 || store.statusCalls != 2 || store.auditCalls != 2 {
 		t.Fatalf("retry apply/status/audit calls = %d/%d/%d, want 2/2/2", store.replaceCalls, store.statusCalls, store.auditCalls)
 	}
@@ -297,5 +236,72 @@ func TestHandleFeedImportFallbackAuditFailurePreservesAppliedState(t *testing.T)
 	}
 	if store.currentStatus == nil || store.currentStatus.FeedName != "epss" || store.currentStatus.LastSyncStatus != "success" || store.currentStatus.EntriesSynced != 1 || store.currentStatus.EntriesTotal != 1 {
 		t.Fatalf("feed status after retry = %+v, want one valid successful 1/1 current status", store.currentStatus)
+	}
+}
+
+func assertFallbackAuditFailedImport(t *testing.T, store *fallbackAuditFailureStore, errAudit error, correlationID string) (*httptest.ResponseRecorder, string) {
+	t.Helper()
+	const (
+		importSecret  = "retry-secret"
+		requestBody   = `{"ignored":"request-body-marker"}`
+		requestMarker = "request-body-marker"
+	)
+	var logs bytes.Buffer
+	h := newLogCaptureFeedImportHandler(store, &logs)
+	h.ConfigureFeedImportSecret(importSecret, true)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/epss/import", strings.NewReader(requestBody))
+	req.SetPathValue("feed", "epss")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(HeaderFeedImportSecret, importSecret)
+	req = withCorrelationID(req, correlationID)
+	rr := httptest.NewRecorder()
+
+	h.HandleImport(rr, req)
+
+	responseText := rr.Body.String()
+	if strings.Contains(responseText, importSecret) {
+		t.Fatal("client response leaked the configured import secret")
+	}
+	assertFallbackAuditHeadersRedacted(t, rr, importSecret)
+	logText := logs.String()
+	if strings.Contains(logText, importSecret) {
+		t.Fatal("request logs leaked the configured import secret")
+	}
+	if strings.Contains(responseText, requestMarker) {
+		t.Fatal("client response leaked request data")
+	}
+	if strings.Contains(logText, requestMarker) {
+		t.Fatal("logs leaked request body data")
+	}
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500: %s", rr.Code, responseText)
+	}
+	var body errorJSON
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode error response: %v; body=%q", err, responseText)
+	}
+	if body.Error != "feed import audit failed" {
+		t.Fatalf("error = %q, want fixed audit diagnostic", body.Error)
+	}
+	if strings.Contains(responseText, errAudit.Error()) {
+		t.Fatal("client response leaked internal audit data")
+	}
+	if !strings.Contains(logText, "feed import audit failed") || !strings.Contains(logText, correlationID) || !strings.Contains(logText, errAudit.Error()) {
+		t.Fatalf("logs do not identify the failed audit and correlation ID: %s", logText)
+	}
+	return rr, logText
+}
+
+func assertFallbackAuditHeadersRedacted(t *testing.T, rr *httptest.ResponseRecorder, importSecret string) {
+	t.Helper()
+	for name, values := range rr.Header() {
+		if strings.Contains(name, importSecret) {
+			t.Fatal("response header name leaked the configured import secret")
+		}
+		for _, value := range values {
+			if strings.Contains(value, importSecret) {
+				t.Fatal("response header value leaked the configured import secret")
+			}
+		}
 	}
 }
