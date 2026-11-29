@@ -46,19 +46,13 @@ func TestF215SystemSettingsWriteRoutesArgumentsAndFailures(t *testing.T) {
 	}
 	wantBaseArgs := []any{"HIGH", 121, 31, int64(90), int64(172800)}
 
-	t.Run("unrevisioned upsert succeeds with whole-second retention", func(t *testing.T) {
-		t.Parallel()
-		execer := &f215SystemSettingsExecer{tag: pgconn.NewCommandTag("INSERT 0 1")}
-		if err := upsertSystemSettingsTx(ctx, execer, settings); err != nil {
-			t.Fatalf("upsertSystemSettingsTx() error = %v", err)
-		}
-		if execer.calls != 1 || !strings.Contains(execer.query, "ON CONFLICT (id) DO UPDATE") {
-			t.Fatalf("Exec calls/query = %d/%q, want one unconditional upsert", execer.calls, execer.query)
-		}
-		if !reflect.DeepEqual(execer.args, wantBaseArgs) {
-			t.Fatalf("Exec args = %#v, want %#v", execer.args, wantBaseArgs)
-		}
-	})
+	assertF215UnrevisionedSettingsWrites(t, ctx, settings, wantBaseArgs)
+	assertF215RevisionedSettingsWrites(t, ctx, settings, wantBaseArgs)
+}
+
+func assertF215UnrevisionedSettingsWrites(t *testing.T, ctx context.Context, settings *db.SystemSettings, wantBaseArgs []any) {
+	t.Helper()
+	assertF215UnrevisionedUpsert(t, ctx, settings, wantBaseArgs)
 
 	t.Run("write without revision routes through unconditional upsert", func(t *testing.T) {
 		t.Parallel()
@@ -83,7 +77,10 @@ func TestF215SystemSettingsWriteRoutesArgumentsAndFailures(t *testing.T) {
 			t.Fatalf("Exec args = %#v, want %#v", execer.args, wantBaseArgs)
 		}
 	})
+}
 
+func assertF215RevisionedSettingsWrites(t *testing.T, ctx context.Context, settings *db.SystemSettings, wantBaseArgs []any) {
+	t.Helper()
 	t.Run("explicit absent revision uses insert-only statement", func(t *testing.T) {
 		t.Parallel()
 		zero := time.Time{}
@@ -112,21 +109,7 @@ func TestF215SystemSettingsWriteRoutesArgumentsAndFailures(t *testing.T) {
 		}
 	})
 
-	t.Run("matching revision is normalized to UTC", func(t *testing.T) {
-		t.Parallel()
-		zone := time.FixedZone("fixture", 3*60*60)
-		expected := time.Date(2026, 11, 3, 12, 30, 0, 123000000, zone)
-		input := *settings
-		input.ExpectedUpdatedAt = &expected
-		execer := &f215SystemSettingsExecer{tag: pgconn.NewCommandTag("UPDATE 1")}
-		if err := writeSystemSettingsAtRevisionTx(ctx, execer, &input); err != nil {
-			t.Fatalf("writeSystemSettingsAtRevisionTx() error = %v", err)
-		}
-		wantArgs := append(append([]any(nil), wantBaseArgs...), expected.UTC())
-		if execer.calls != 1 || !strings.Contains(execer.query, "updated_at = $6") || !reflect.DeepEqual(execer.args, wantArgs) {
-			t.Fatalf("revision Exec calls/query/args = %d/%q/%#v, want UTC revision %#v", execer.calls, execer.query, execer.args, wantArgs)
-		}
-	})
+	assertF215MatchingRevision(t, ctx, settings, wantBaseArgs)
 
 	t.Run("updated-at fallback routes through revision update", func(t *testing.T) {
 		t.Parallel()
@@ -140,6 +123,42 @@ func TestF215SystemSettingsWriteRoutesArgumentsAndFailures(t *testing.T) {
 		wantArgs := append(append([]any(nil), wantBaseArgs...), expected)
 		if !reflect.DeepEqual(execer.args, wantArgs) {
 			t.Fatalf("revision Exec args = %#v, want %#v", execer.args, wantArgs)
+		}
+	})
+}
+
+func assertF215UnrevisionedUpsert(t *testing.T, ctx context.Context, settings *db.SystemSettings, wantBaseArgs []any) {
+	t.Helper()
+	t.Run("unrevisioned upsert succeeds with whole-second retention", func(t *testing.T) {
+		t.Parallel()
+		execer := &f215SystemSettingsExecer{tag: pgconn.NewCommandTag("INSERT 0 1")}
+		if err := upsertSystemSettingsTx(ctx, execer, settings); err != nil {
+			t.Fatalf("upsertSystemSettingsTx() error = %v", err)
+		}
+		if execer.calls != 1 || !strings.Contains(execer.query, "ON CONFLICT (id) DO UPDATE") {
+			t.Fatalf("Exec calls/query = %d/%q, want one unconditional upsert", execer.calls, execer.query)
+		}
+		if !reflect.DeepEqual(execer.args, wantBaseArgs) {
+			t.Fatalf("Exec args = %#v, want %#v", execer.args, wantBaseArgs)
+		}
+	})
+}
+
+func assertF215MatchingRevision(t *testing.T, ctx context.Context, settings *db.SystemSettings, wantBaseArgs []any) {
+	t.Helper()
+	t.Run("matching revision is normalized to UTC", func(t *testing.T) {
+		t.Parallel()
+		zone := time.FixedZone("fixture", 3*60*60)
+		expected := time.Date(2026, 11, 3, 12, 30, 0, 123000000, zone)
+		input := *settings
+		input.ExpectedUpdatedAt = &expected
+		execer := &f215SystemSettingsExecer{tag: pgconn.NewCommandTag("UPDATE 1")}
+		if err := writeSystemSettingsAtRevisionTx(ctx, execer, &input); err != nil {
+			t.Fatalf("writeSystemSettingsAtRevisionTx() error = %v", err)
+		}
+		wantArgs := append(append([]any(nil), wantBaseArgs...), expected.UTC())
+		if execer.calls != 1 || !strings.Contains(execer.query, "updated_at = $6") || !reflect.DeepEqual(execer.args, wantArgs) {
+			t.Fatalf("revision Exec calls/query/args = %d/%q/%#v, want UTC revision %#v", execer.calls, execer.query, execer.args, wantArgs)
 		}
 	})
 }

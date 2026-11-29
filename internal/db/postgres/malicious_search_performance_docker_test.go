@@ -164,27 +164,31 @@ func assertMaliciousSearchPlan(t *testing.T, store *Store, ctx context.Context, 
 		violations      []string
 	)
 	walkExplainPlan(envelopes[0].Plan, func(node explainPlanNode) {
-		if node.RelationName == "malicious_findings" && node.NodeType == "Seq Scan" {
-			violations = append(violations, "sequential scan on malicious_findings")
-		}
-		if node.IndexName == wantIndex {
-			usedWantedIndex = true
-			if wantIndexOnly && node.NodeType != "Index Only Scan" {
-				violations = append(violations, fmt.Sprintf("%s used as %s instead of Index Only Scan", wantIndex, node.NodeType))
-			}
-			if wantIndexOnly && node.HeapFetches != 0 {
-				violations = append(violations, fmt.Sprintf("%s heap fetches = %d, want 0 after VACUUM", wantIndex, node.HeapFetches))
-			}
-		}
-		if node.TempReadBlocks != 0 || node.TempWrittenBlocks != 0 {
-			violations = append(violations, fmt.Sprintf("%s temp blocks read=%d written=%d", node.NodeType, node.TempReadBlocks, node.TempWrittenBlocks))
-		}
+		inspectMaliciousSearchPlanNode(node, wantIndex, wantIndexOnly, &usedWantedIndex, &violations)
 	})
 	if !usedWantedIndex {
 		violations = append(violations, "expected index not used: "+wantIndex)
 	}
 	if len(violations) != 0 {
 		t.Fatalf("%s malicious search plan contract failed: %s\nplan=%s", name, strings.Join(violations, "; "), raw)
+	}
+}
+
+func inspectMaliciousSearchPlanNode(node explainPlanNode, wantIndex string, wantIndexOnly bool, usedWantedIndex *bool, violations *[]string) {
+	if node.RelationName == "malicious_findings" && node.NodeType == "Seq Scan" {
+		*violations = append(*violations, "sequential scan on malicious_findings")
+	}
+	if node.IndexName == wantIndex {
+		*usedWantedIndex = true
+		if wantIndexOnly && node.NodeType != "Index Only Scan" {
+			*violations = append(*violations, fmt.Sprintf("%s used as %s instead of Index Only Scan", wantIndex, node.NodeType))
+		}
+		if wantIndexOnly && node.HeapFetches != 0 {
+			*violations = append(*violations, fmt.Sprintf("%s heap fetches = %d, want 0 after VACUUM", wantIndex, node.HeapFetches))
+		}
+	}
+	if node.TempReadBlocks != 0 || node.TempWrittenBlocks != 0 {
+		*violations = append(*violations, fmt.Sprintf("%s temp blocks read=%d written=%d", node.NodeType, node.TempReadBlocks, node.TempWrittenBlocks))
 	}
 }
 
