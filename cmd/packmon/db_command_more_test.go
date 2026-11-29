@@ -141,6 +141,12 @@ func TestDBInfoAndExportCommandsUseLocalDatabase(t *testing.T) {
 		t.Fatalf("close seed store: %v", err)
 	}
 
+	assertLocalDBInfoCommand(t, dbPath)
+	assertLocalDBExportCommand(t)
+}
+
+func assertLocalDBInfoCommand(t *testing.T, dbPath string) {
+	t.Helper()
 	infoCmd := newDBInfoCmd()
 	infoCmd.SetArgs([]string{"--json"})
 	infoOutput := captureStdout(t, func() {
@@ -175,7 +181,10 @@ func TestDBInfoAndExportCommandsUseLocalDatabase(t *testing.T) {
 			t.Fatalf("db info text missing %q:\n%s", want, textOutput)
 		}
 	}
+}
 
+func assertLocalDBExportCommand(t *testing.T) {
+	t.Helper()
 	exportPath := filepath.Join(t.TempDir(), "export.json")
 	if err := os.WriteFile(exportPath, []byte("old export"), 0o644); err != nil { // #nosec G306 -- test seeds an intentionally broad file to verify export tightens permissions.
 		t.Fatalf("seed broad export file: %v", err)
@@ -1027,15 +1036,17 @@ func assertFlagDBSyncSettings(t *testing.T, settings dbSyncSettings) {
 	}
 }
 
+type dbSyncMalformedFlagCase struct {
+	name         string
+	wrongFlag    string
+	wrongType    string
+	setChanged   bool
+	changedValue string
+	wantError    string
+}
+
 func TestResolveDBSyncSettingsPropagatesFlagReaderErrors(t *testing.T) {
-	tests := []struct {
-		name         string
-		wrongFlag    string
-		wrongType    string
-		setChanged   bool
-		changedValue string
-		wantError    string
-	}{
+	tests := []dbSyncMalformedFlagCase{
 		{name: "source", wrongFlag: "source", wrongType: "bool", wantError: "get string value of flag of type bool"},
 		{name: "server", wrongFlag: "server", wrongType: "bool", setChanged: true, changedValue: "true", wantError: "get string value of flag of type bool"},
 		{name: "cacert", wrongFlag: "cacert", wrongType: "bool", setChanged: true, changedValue: "true", wantError: "get string value of flag of type bool"},
@@ -1046,75 +1057,88 @@ func TestResolveDBSyncSettingsPropagatesFlagReaderErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			for _, key := range []string{
-				"PACKMON_SERVER", "PACKMON_API_KEY", "PACKMON_CA_CERT", "PACKMON_CA_CERT_FILE",
-				"PACKMON_INSECURE_ALLOW_HTTP", "PACKMON_ECOSYSTEMS", "PACKMON_TIMEOUT", "PACKMON_ALLOW_SECRET_FLAGS",
-			} {
-				t.Setenv(key, "")
-			}
-			isolateLatestRegistryEnvironment(t)
-
-			cmd := &cobra.Command{}
-			flags := cmd.Flags()
-			addString := func(name, value string) {
-				if tt.wrongFlag == name && tt.wrongType == "bool" {
-					flags.Bool(name, false, "")
-					return
-				}
-				if tt.wrongFlag == name && tt.wrongType == "string" {
-					flags.String(name, value, "")
-					return
-				}
-				flags.String(name, value, "")
-			}
-			addBool := func(name string, value bool) {
-				if tt.wrongFlag == name && tt.wrongType == "string" {
-					flags.String(name, "false", "")
-					return
-				}
-				flags.Bool(name, value, "")
-			}
-			addInt := func(name string, value int) {
-				if tt.wrongFlag == name && tt.wrongType == "string" {
-					flags.String(name, strconv.Itoa(value), "")
-					return
-				}
-				flags.Int(name, value, "")
-			}
-
-			addString("source", "server")
-			addString("server", "https://flag.example")
-			addString("api-key", "")
-			addString("cacert", "")
-			addBool("insecure-allow-http", false)
-			addString("ecosystems", "")
-			addInt("timeout", 60)
-			addBool("full", false)
-			if tt.setChanged {
-				if err := flags.Set(tt.wrongFlag, tt.changedValue); err != nil {
-					t.Fatalf("mark malformed --%s changed: %v", tt.wrongFlag, err)
-				}
-				if !flags.Changed(tt.wrongFlag) {
-					t.Fatalf("--%s Changed = false, want true", tt.wrongFlag)
-				}
-			}
-
-			settings, err := resolveDBSyncSettings(cmd, &cliConfig{
-				Server: "https://config.example",
-				DB:     cliDBConfig{SyncSource: "server"},
-			})
-			if err == nil {
-				t.Fatalf("resolveDBSyncSettings() = %+v, nil; want --%s type error", settings, tt.wrongFlag)
-			}
-			if settings.serverURL != "" || settings.apiKey != "" || settings.caCertFile != "" ||
-				settings.allowInsecureHTTP || len(settings.ecosystems) != 0 || settings.full || settings.timeout != 0 {
-				t.Fatalf("resolveDBSyncSettings() returned partial settings after --%s error: %+v", tt.wrongFlag, settings)
-			}
-			if !strings.Contains(err.Error(), tt.wantError) {
-				t.Fatalf("resolveDBSyncSettings() error = %v for --%s, want substring %q", err, tt.wrongFlag, tt.wantError)
-			}
+			assertDBSyncMalformedFlagCase(t, tt)
 		})
 	}
+}
+
+func assertDBSyncMalformedFlagCase(t *testing.T, tt dbSyncMalformedFlagCase) {
+	t.Helper()
+	for _, key := range []string{
+		"PACKMON_SERVER", "PACKMON_API_KEY", "PACKMON_CA_CERT", "PACKMON_CA_CERT_FILE",
+		"PACKMON_INSECURE_ALLOW_HTTP", "PACKMON_ECOSYSTEMS", "PACKMON_TIMEOUT", "PACKMON_ALLOW_SECRET_FLAGS",
+	} {
+		t.Setenv(key, "")
+	}
+	isolateLatestRegistryEnvironment(t)
+
+	cmd := newMalformedDBSyncCommand(t, tt)
+	settings, err := resolveDBSyncSettings(cmd, &cliConfig{
+		Server: "https://config.example",
+		DB:     cliDBConfig{SyncSource: "server"},
+	})
+	if err == nil {
+		t.Fatalf("resolveDBSyncSettings() = %+v, nil; want --%s type error", settings, tt.wrongFlag)
+	}
+	if settings.serverURL != "" || settings.apiKey != "" || settings.caCertFile != "" ||
+		settings.allowInsecureHTTP || len(settings.ecosystems) != 0 || settings.full || settings.timeout != 0 {
+		t.Fatalf("resolveDBSyncSettings() returned partial settings after --%s error: %+v", tt.wrongFlag, settings)
+	}
+	if !strings.Contains(err.Error(), tt.wantError) {
+		t.Fatalf("resolveDBSyncSettings() error = %v for --%s, want substring %q", err, tt.wrongFlag, tt.wantError)
+	}
+}
+
+func newMalformedDBSyncCommand(t *testing.T, tt dbSyncMalformedFlagCase) *cobra.Command {
+	t.Helper()
+	cmd := &cobra.Command{}
+	flags := cmd.Flags()
+
+	addBool := func(name string, value bool) {
+		if tt.wrongFlag == name && tt.wrongType == "string" {
+			flags.String(name, "false", "")
+			return
+		}
+		flags.Bool(name, value, "")
+	}
+	addInt := func(name string, value int) {
+		if tt.wrongFlag == name && tt.wrongType == "string" {
+			flags.String(name, strconv.Itoa(value), "")
+			return
+		}
+		flags.Int(name, value, "")
+	}
+
+	addMalformedDBSyncStringFlag(cmd, tt, "source", "server")
+	addMalformedDBSyncStringFlag(cmd, tt, "server", "https://flag.example")
+	addMalformedDBSyncStringFlag(cmd, tt, "api-key", "")
+	addMalformedDBSyncStringFlag(cmd, tt, "cacert", "")
+	addBool("insecure-allow-http", false)
+	addMalformedDBSyncStringFlag(cmd, tt, "ecosystems", "")
+	addInt("timeout", 60)
+	addBool("full", false)
+	if tt.setChanged {
+		if err := flags.Set(tt.wrongFlag, tt.changedValue); err != nil {
+			t.Fatalf("mark malformed --%s changed: %v", tt.wrongFlag, err)
+		}
+		if !flags.Changed(tt.wrongFlag) {
+			t.Fatalf("--%s Changed = false, want true", tt.wrongFlag)
+		}
+	}
+
+	return cmd
+}
+
+func addMalformedDBSyncStringFlag(cmd *cobra.Command, tt dbSyncMalformedFlagCase, name, value string) {
+	if tt.wrongFlag == name && tt.wrongType == "bool" {
+		cmd.Flags().Bool(name, false, "")
+		return
+	}
+	if tt.wrongFlag == name && tt.wrongType == "string" {
+		cmd.Flags().String(name, value, "")
+		return
+	}
+	cmd.Flags().String(name, value, "")
 }
 
 func TestResolveDBSyncSettingsRejectsAPIKeyFlagByDefault(t *testing.T) {

@@ -125,6 +125,16 @@ func TestPackmonServerMainHelperProcess(t *testing.T) {
 	}
 }
 
+type migrateBranchCase struct {
+	name        string
+	runErr      error
+	version     uint
+	dirty       bool
+	versionErr  error
+	wantErrPart string
+	wantVersion bool
+}
+
 func TestRunMigrateBranches(t *testing.T) {
 	originalRun := runDatabaseMigrationsContext
 	originalVersion := readDatabaseMigrationVersionContext
@@ -146,15 +156,7 @@ func TestRunMigrateBranches(t *testing.T) {
 	runErr := errors.New("run failed")
 	versionErr := errors.New("version failed")
 
-	tests := []struct {
-		name        string
-		runErr      error
-		version     uint
-		dirty       bool
-		versionErr  error
-		wantErrPart string
-		wantVersion bool
-	}{
+	tests := []migrateBranchCase{
 		{
 			name:        "migration run error",
 			runErr:      runErr,
@@ -182,46 +184,56 @@ func TestRunMigrateBranches(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var (
-				runDSN     string
-				versionDSN string
-			)
-			runDatabaseMigrationsContext = func(ctx context.Context, dsn string, opts migrations.RunOptions) error {
-				if _, ok := ctx.Deadline(); ok {
-					t.Fatal("migration context has a deadline; only setup is bounded by the connect timeout")
-				}
-				if opts.SetupTimeout <= 0 {
-					t.Fatalf("migration setup timeout = %s, want the connect timeout", opts.SetupTimeout)
-				}
-				runDSN = dsn
-				return tt.runErr
-			}
-			readDatabaseMigrationVersionContext = func(ctx context.Context, dsn string) (uint, bool, error) {
-				if _, ok := ctx.Deadline(); !ok {
-					t.Fatal("version context has no deadline")
-				}
-				versionDSN = dsn
-				return tt.version, tt.dirty, tt.versionErr
-			}
-
-			err := runMigrate()
-			if tt.wantErrPart == "" {
-				if err != nil {
-					t.Fatalf("runMigrate() error = %v", err)
-				}
-			} else if err == nil || !strings.Contains(err.Error(), tt.wantErrPart) {
-				t.Fatalf("runMigrate() error = %v, want containing %q", err, tt.wantErrPart)
-			}
-			if runDSN == "" {
-				t.Fatal("runDatabaseMigrations was not called")
-			}
-			if tt.wantVersion && versionDSN != runDSN {
-				t.Fatalf("version DSN = %q, want run DSN %q", versionDSN, runDSN)
-			}
-			if !tt.wantVersion && versionDSN != "" {
-				t.Fatalf("readDatabaseMigrationVersion called after run failure with DSN %q", versionDSN)
-			}
+			assertMigrateBranch(t, tt)
 		})
+	}
+}
+
+func assertMigrateBranch(t *testing.T, tt migrateBranchCase) {
+	t.Helper()
+	var runDSN, versionDSN string
+	configureMigrateBranchStubs(t, tt, &runDSN, &versionDSN)
+	assertMigrateBranchResult(t, tt, runMigrate(), runDSN, versionDSN)
+}
+
+func configureMigrateBranchStubs(t *testing.T, tt migrateBranchCase, runDSN, versionDSN *string) {
+	t.Helper()
+	runDatabaseMigrationsContext = func(ctx context.Context, dsn string, opts migrations.RunOptions) error {
+		if _, ok := ctx.Deadline(); ok {
+			t.Fatal("migration context has a deadline; only setup is bounded by the connect timeout")
+		}
+		if opts.SetupTimeout <= 0 {
+			t.Fatalf("migration setup timeout = %s, want the connect timeout", opts.SetupTimeout)
+		}
+		*runDSN = dsn
+		return tt.runErr
+	}
+	readDatabaseMigrationVersionContext = func(ctx context.Context, dsn string) (uint, bool, error) {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Fatal("version context has no deadline")
+		}
+		*versionDSN = dsn
+		return tt.version, tt.dirty, tt.versionErr
+	}
+}
+
+func assertMigrateBranchResult(t *testing.T, tt migrateBranchCase, err error, runDSN, versionDSN string) {
+	t.Helper()
+	if tt.wantErrPart == "" {
+		if err != nil {
+			t.Fatalf("runMigrate() error = %v", err)
+		}
+	} else if err == nil || !strings.Contains(err.Error(), tt.wantErrPart) {
+		t.Fatalf("runMigrate() error = %v, want containing %q", err, tt.wantErrPart)
+	}
+	if runDSN == "" {
+		t.Fatal("runDatabaseMigrations was not called")
+	}
+	if tt.wantVersion && versionDSN != runDSN {
+		t.Fatalf("version DSN = %q, want run DSN %q", versionDSN, runDSN)
+	}
+	if !tt.wantVersion && versionDSN != "" {
+		t.Fatalf("readDatabaseMigrationVersion called after run failure with DSN %q", versionDSN)
 	}
 }
 

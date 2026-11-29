@@ -175,6 +175,11 @@ func TestAdminFeedsSaveAndResetFormsUseSubmitLocks(t *testing.T) {
 		feedEnd++
 	}
 	feedSection := body[feedStart : feedStart+feedEnd]
+	assertFeedSubmitLockForms(t, feedSection)
+}
+
+func assertFeedSubmitLockForms(t *testing.T, feedSection string) {
+	t.Helper()
 	for _, tc := range []struct {
 		name   string
 		action string
@@ -496,6 +501,16 @@ func TestAdminKeysExpiryHelpIsProgrammaticallyAssociated(t *testing.T) {
 	}
 
 	selectIDStart := strings.Index(body, `id="key-expires-in"`)
+	assertKeyExpirySelectHelp(t, body, selectIDStart)
+	assertKeyCustomExpiryHelp(t, body)
+	assertKeyNameInputHelp(t, body)
+	if !strings.Contains(body, `name="current_password"`) || !strings.Contains(body, `autocomplete="current-password"`) {
+		t.Fatalf("GET /admin/keys body missing current password step-up field\nbody=%s", body)
+	}
+}
+
+func assertKeyExpirySelectHelp(t *testing.T, body string, selectIDStart int) {
+	t.Helper()
 	if selectIDStart < 0 {
 		t.Fatalf("GET /admin/keys body missing expiry select\nbody=%s", body)
 	}
@@ -510,7 +525,10 @@ func TestAdminKeysExpiryHelpIsProgrammaticallyAssociated(t *testing.T) {
 	if !strings.Contains(selectTag, `name="expires_in_days"`) {
 		t.Fatalf("GET /admin/keys expiry select = %s, want name=expires_in_days", selectTag)
 	}
+}
 
+func assertKeyCustomExpiryHelp(t *testing.T, body string) {
+	t.Helper()
 	customIDStart := strings.Index(body, `id="key-expires-custom"`)
 	if customIDStart < 0 {
 		t.Fatalf("GET /admin/keys body missing custom-days input\nbody=%s", body)
@@ -523,7 +541,10 @@ func TestAdminKeysExpiryHelpIsProgrammaticallyAssociated(t *testing.T) {
 	if !strings.Contains(customTag, `type="number"`) {
 		t.Fatalf("GET /admin/keys custom input = %s, want type=number", customTag)
 	}
+}
 
+func assertKeyNameInputHelp(t *testing.T, body string) {
+	t.Helper()
 	nameIDStart := strings.Index(body, `id="key-name"`)
 	if nameIDStart < 0 {
 		t.Fatalf("GET /admin/keys body missing key name input\nbody=%s", body)
@@ -545,9 +566,6 @@ func TestAdminKeysExpiryHelpIsProgrammaticallyAssociated(t *testing.T) {
 		if !strings.Contains(nameInput, want) {
 			t.Fatalf("GET /admin/keys key name input = %s, want %s", nameInput, want)
 		}
-	}
-	if !strings.Contains(body, `name="current_password"`) || !strings.Contains(body, `autocomplete="current-password"`) {
-		t.Fatalf("GET /admin/keys body missing current password step-up field\nbody=%s", body)
 	}
 }
 
@@ -806,28 +824,33 @@ func TestAdminWritePagesShowBootstrapRecoveryAndSuppressWriteControls(t *testing
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := newAuthenticatedAdminRequest(t, sm, http.MethodGet, tc.target)
-			rec := httptest.NewRecorder()
-			tc.call(rec, req)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("GET %s status = %d, want 200; body=%s", tc.target, rec.Code, rec.Body.String())
-			}
-			body := rec.Body.String()
-			for _, want := range append([]string{
-				"Bootstrap password still active",
-				`href="/admin/settings"`,
-				"Change admin password",
-			}, tc.want...) {
-				if !strings.Contains(body, want) {
-					t.Fatalf("GET %s body missing %q\nbody=%s", tc.target, want, body)
-				}
-			}
-			for _, notWant := range tc.notWant {
-				if strings.Contains(body, notWant) {
-					t.Fatalf("GET %s body contains enabled bootstrap-blocked control %q\nbody=%s", tc.target, notWant, body)
-				}
-			}
+			assertBootstrapWritePage(t, sm, tc.target, tc.call, tc.want, tc.notWant)
 		})
+	}
+}
+
+func assertBootstrapWritePage(t *testing.T, sm *auth.SessionManager, target string, call func(http.ResponseWriter, *http.Request), want, notWant []string) {
+	t.Helper()
+	req := newAuthenticatedAdminRequest(t, sm, http.MethodGet, target)
+	rec := httptest.NewRecorder()
+	call(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s status = %d, want 200; body=%s", target, rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, item := range append([]string{
+		"Bootstrap password still active",
+		`href="/admin/settings"`,
+		"Change admin password",
+	}, want...) {
+		if !strings.Contains(body, item) {
+			t.Fatalf("GET %s body missing %q\nbody=%s", target, item, body)
+		}
+	}
+	for _, item := range notWant {
+		if strings.Contains(body, item) {
+			t.Fatalf("GET %s body contains enabled bootstrap-blocked control %q\nbody=%s", target, item, body)
+		}
 	}
 }
 
@@ -1207,19 +1230,24 @@ func TestAdminInteractiveRowControlsHaveAccessibleNamesAndTouchTargets(t *testin
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := newAuthenticatedAdminRequest(t, sm, http.MethodGet, tc.target)
-			rec := httptest.NewRecorder()
-			tc.call(rec, req)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("GET %s status = %d, want 200; body=%s", tc.target, rec.Code, rec.Body.String())
-			}
-			body := rec.Body.String()
-			for _, want := range tc.want {
-				if !strings.Contains(body, want) {
-					t.Fatalf("GET %s body missing %q\nbody=%s", tc.target, want, body)
-				}
-			}
+			assertAdminLabeledControls(t, sm, tc.target, tc.call, tc.want)
 		})
+	}
+}
+
+func assertAdminLabeledControls(t *testing.T, sm *auth.SessionManager, target string, call func(http.ResponseWriter, *http.Request), want []string) {
+	t.Helper()
+	req := newAuthenticatedAdminRequest(t, sm, http.MethodGet, target)
+	rec := httptest.NewRecorder()
+	call(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s status = %d, want 200; body=%s", target, rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, item := range want {
+		if !strings.Contains(body, item) {
+			t.Fatalf("GET %s body missing %q\nbody=%s", target, item, body)
+		}
 	}
 }
 
@@ -1234,32 +1262,7 @@ func TestAdminFeedAndQueueControlsHaveProgrammaticLabels(t *testing.T) {
 		t.Fatalf("UpsertFeedConfig() error = %v", err)
 	}
 
-	for _, job := range []*db.RefreshJob{
-		{Ecosystem: "npm", Name: "left-pad", Source: "socket", Priority: db.RefreshPriorityNormal},
-		{Ecosystem: "npm", Name: "express", Source: "socket", Priority: db.RefreshPriorityKnownFinding, Status: "paused"},
-		{Ecosystem: "npm", Name: "broken", Source: "socket", Priority: 4, Status: "error", Error: "upstream timeout"},
-	} {
-		created, _, err := store.EnqueueRefresh(context.Background(), job)
-		if err != nil {
-			t.Fatalf("EnqueueRefresh(%s) error = %v", job.Name, err)
-		}
-		if !created {
-			t.Fatalf("EnqueueRefresh(%s) created = false, want true", job.Name)
-		}
-	}
-	jobs, err := store.ListQueueJobs(context.Background(), "", 10)
-	if err != nil {
-		t.Fatalf("ListQueueJobs() error = %v", err)
-	}
-	jobIDByName := map[string]int{}
-	for _, job := range jobs {
-		jobIDByName[job.Name] = job.ID
-	}
-	for _, name := range []string{"left-pad", "express", "broken"} {
-		if jobIDByName[name] == 0 {
-			t.Fatalf("ListQueueJobs() missing %s: %+v", name, jobs)
-		}
-	}
+	jobIDByName := seedLabeledQueueJobs(t, store)
 
 	handler, sm := newAdminTestHandler(t, store, testAdminConfig())
 	for _, tc := range []struct {
@@ -1316,6 +1319,38 @@ func TestAdminFeedAndQueueControlsHaveProgrammaticLabels(t *testing.T) {
 			}
 		})
 	}
+}
+
+func seedLabeledQueueJobs(t *testing.T, store *noopStore) map[string]int {
+	t.Helper()
+	for _, job := range []*db.RefreshJob{
+		{Ecosystem: "npm", Name: "left-pad", Source: "socket", Priority: db.RefreshPriorityNormal},
+		{Ecosystem: "npm", Name: "express", Source: "socket", Priority: db.RefreshPriorityKnownFinding, Status: "paused"},
+		{Ecosystem: "npm", Name: "broken", Source: "socket", Priority: 4, Status: "error", Error: "upstream timeout"},
+	} {
+		created, _, err := store.EnqueueRefresh(context.Background(), job)
+		if err != nil {
+			t.Fatalf("EnqueueRefresh(%s) error = %v", job.Name, err)
+		}
+		if !created {
+			t.Fatalf("EnqueueRefresh(%s) created = false, want true", job.Name)
+		}
+	}
+	jobs, err := store.ListQueueJobs(context.Background(), "", 10)
+	if err != nil {
+		t.Fatalf("ListQueueJobs() error = %v", err)
+	}
+	jobIDByName := map[string]int{}
+	for _, job := range jobs {
+		jobIDByName[job.Name] = job.ID
+	}
+	for _, name := range []string{"left-pad", "express", "broken"} {
+		if jobIDByName[name] == 0 {
+			t.Fatalf("ListQueueJobs() missing %s: %+v", name, jobs)
+		}
+	}
+
+	return jobIDByName
 }
 
 func TestAdminPrintSnapshotsSuppressMutationControls(t *testing.T) {
@@ -1718,7 +1753,11 @@ func TestAdminQueueBulkActionsShowCountsAndDisableEmptyDestructiveActions(t *tes
 			t.Fatalf("GET /admin/queue body missing destructive summary for %q\nbody=%s", ariaLabel, body)
 		}
 	}
+	assertEmptyQueueHasNoDestructiveActions(t)
+}
 
+func assertEmptyQueueHasNoDestructiveActions(t *testing.T) {
+	t.Helper()
 	emptyStore := newNoopStore()
 	emptyHandler, emptySM := newAdminTestHandler(t, emptyStore, testAdminConfig())
 	emptyReq := newAuthenticatedAdminRequest(t, emptySM, http.MethodGet, "/admin/queue")
@@ -2168,26 +2207,31 @@ func TestAdminRowActionsHaveMobileReachableLists(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := newAuthenticatedAdminRequest(t, sm, http.MethodGet, tc.target)
-			rec := httptest.NewRecorder()
-			tc.call(rec, req)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("GET %s status = %d, want 200; body=%s", tc.target, rec.Code, rec.Body.String())
-			}
-			body := rec.Body.String()
-			section := htmlSection(body, fmt.Sprintf(`data-admin-mobile-actions="%s"`, tc.marker), fmt.Sprintf(`data-admin-desktop-table="%s"`, tc.marker))
-			if section == "" {
-				t.Fatalf("GET %s body missing mobile actions section %q\nbody=%s", tc.target, tc.marker, body)
-			}
-			if !strings.Contains(section, `md:hidden`) {
-				t.Fatalf("GET %s mobile actions section is not mobile-only\nsection=%s", tc.target, section)
-			}
-			for _, want := range tc.want {
-				if !strings.Contains(section, want) {
-					t.Fatalf("GET %s mobile actions section missing %q\nsection=%s", tc.target, want, section)
-				}
-			}
+			assertAdminMobileActions(t, sm, tc.target, tc.call, tc.marker, tc.want)
 		})
+	}
+}
+
+func assertAdminMobileActions(t *testing.T, sm *auth.SessionManager, target string, call func(http.ResponseWriter, *http.Request), marker string, want []string) {
+	t.Helper()
+	req := newAuthenticatedAdminRequest(t, sm, http.MethodGet, target)
+	rec := httptest.NewRecorder()
+	call(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s status = %d, want 200; body=%s", target, rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	section := htmlSection(body, fmt.Sprintf(`data-admin-mobile-actions="%s"`, marker), fmt.Sprintf(`data-admin-desktop-table="%s"`, marker))
+	if section == "" {
+		t.Fatalf("GET %s body missing mobile actions section %q\nbody=%s", target, marker, body)
+	}
+	if !strings.Contains(section, `md:hidden`) {
+		t.Fatalf("GET %s mobile actions section is not mobile-only\nsection=%s", target, section)
+	}
+	for _, item := range want {
+		if !strings.Contains(section, item) {
+			t.Fatalf("GET %s mobile actions section missing %q\nsection=%s", target, item, section)
+		}
 	}
 }
 
@@ -2292,38 +2336,8 @@ func TestQueueAdminActionsManagePriorityPauseResumeRetryAndClear(t *testing.T) {
 		t.Fatalf("priority = %d, want 0", jobs[0].Priority)
 	}
 
-	rec = httptest.NewRecorder()
-	handler.HandleQueuePause(rec, newAuthenticatedAdminFormRequest(t, sm, "/admin/queue/pause", url.Values{
-		"job_id": {strconv.Itoa(jobID)},
-	}))
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("POST /admin/queue/pause status = %d, want 303", rec.Code)
-	}
-	stats, _ := store.QueueStats(context.Background())
-	if stats.Paused != 1 {
-		t.Fatalf("QueueStats().Paused = %d, want 1", stats.Paused)
-	}
+	assertQueuePauseAndResume(t, store, handler, sm, jobID)
 	dequeued, err := store.DequeueRefresh(context.Background(), "socket")
-	if err != nil {
-		t.Fatalf("DequeueRefresh() error = %v", err)
-	}
-	if dequeued != nil {
-		t.Fatalf("DequeueRefresh() returned paused job %+v, want nil", *dequeued)
-	}
-
-	rec = httptest.NewRecorder()
-	handler.HandleQueueResume(rec, newAuthenticatedAdminFormRequest(t, sm, "/admin/queue/resume", url.Values{
-		"job_id": {strconv.Itoa(jobID)},
-	}))
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("POST /admin/queue/resume status = %d, want 303", rec.Code)
-	}
-	jobs, _ = store.ListQueueJobs(context.Background(), "", 10)
-	if jobs[0].Status != "pending" {
-		t.Fatalf("status after resume = %q, want pending", jobs[0].Status)
-	}
-
-	dequeued, err = store.DequeueRefresh(context.Background(), "socket")
 	if err != nil {
 		t.Fatalf("DequeueRefresh() error = %v", err)
 	}
@@ -2358,6 +2372,11 @@ func TestQueueAdminActionsManagePriorityPauseResumeRetryAndClear(t *testing.T) {
 		t.Fatalf("jobs after clear = %+v, want empty queue", jobs)
 	}
 
+	assertQueueActionAudit(t, store)
+}
+
+func assertQueueActionAudit(t *testing.T, store *noopStore) {
+	t.Helper()
 	audit, err := store.ListAdminAuditLog(context.Background(), 10)
 	if err != nil {
 		t.Fatalf("ListAdminAuditLog() error = %v", err)
@@ -2366,6 +2385,40 @@ func TestQueueAdminActionsManagePriorityPauseResumeRetryAndClear(t *testing.T) {
 		if !auditContainsAction(audit, want) {
 			t.Fatalf("audit log missing %q: %+v", want, audit)
 		}
+	}
+}
+
+func assertQueuePauseAndResume(t *testing.T, store *noopStore, handler *admin.AdminHandler, sm *auth.SessionManager, jobID int) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	handler.HandleQueuePause(rec, newAuthenticatedAdminFormRequest(t, sm, "/admin/queue/pause", url.Values{
+		"job_id": {strconv.Itoa(jobID)},
+	}))
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST /admin/queue/pause status = %d, want 303", rec.Code)
+	}
+	stats, _ := store.QueueStats(context.Background())
+	if stats.Paused != 1 {
+		t.Fatalf("QueueStats().Paused = %d, want 1", stats.Paused)
+	}
+	dequeued, err := store.DequeueRefresh(context.Background(), "socket")
+	if err != nil {
+		t.Fatalf("DequeueRefresh() error = %v", err)
+	}
+	if dequeued != nil {
+		t.Fatalf("DequeueRefresh() returned paused job %+v, want nil", *dequeued)
+	}
+
+	rec = httptest.NewRecorder()
+	handler.HandleQueueResume(rec, newAuthenticatedAdminFormRequest(t, sm, "/admin/queue/resume", url.Values{
+		"job_id": {strconv.Itoa(jobID)},
+	}))
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST /admin/queue/resume status = %d, want 303", rec.Code)
+	}
+	jobs, _ := store.ListQueueJobs(context.Background(), "", 10)
+	if jobs[0].Status != "pending" {
+		t.Fatalf("status after resume = %q, want pending", jobs[0].Status)
 	}
 }
 
@@ -2521,36 +2574,38 @@ func TestHandleAdvisoryCreateRejectsInvalidInput(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			store := newNoopStore()
-			handler, sm := newAdminTestHandler(t, store, testAdminConfig())
-			req := newAuthenticatedAdminFormRequest(t, sm, "/admin/advisories/create", tc.form)
-			rec := httptest.NewRecorder()
-
-			handler.HandleAdvisoryCreate(rec, req)
-
-			if rec.Code != http.StatusBadRequest {
-				t.Fatalf("POST /admin/advisories/create status = %d, want 400; location=%q body=%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
-			}
-			if location := rec.Header().Get("Location"); location != "" {
-				t.Fatalf("POST /admin/advisories/create redirected on validation error: %q", location)
-			}
-			if body := rec.Body.String(); !strings.Contains(body, tc.wantErr) {
-				t.Fatalf("POST /admin/advisories/create body missing validation error %q\nbody=%s", tc.wantErr, body)
-			}
-
-			// Invalid input must not be persisted in either backing table.
-			vulns, err := store.ListManualAdvisories(context.Background(), 10)
-			if err != nil {
-				t.Fatalf("ListManualAdvisories() error = %v", err)
-			}
-			mal, err := store.ListMaliciousFindings(context.Background(), "manual", 10)
-			if err != nil {
-				t.Fatalf("ListMaliciousFindings() error = %v", err)
-			}
-			if len(vulns)+len(mal) != 0 {
-				t.Fatalf("invalid advisory was persisted: manual=%d malicious=%d", len(vulns), len(mal))
-			}
+			assertInvalidAdvisoryCreate(t, tc.form, tc.wantErr)
 		})
+	}
+}
+
+func assertInvalidAdvisoryCreate(t *testing.T, form url.Values, wantErr string) {
+	t.Helper()
+	store := newNoopStore()
+	handler, sm := newAdminTestHandler(t, store, testAdminConfig())
+	req := newAuthenticatedAdminFormRequest(t, sm, "/admin/advisories/create", form)
+	rec := httptest.NewRecorder()
+	handler.HandleAdvisoryCreate(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /admin/advisories/create status = %d, want 400; location=%q body=%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	if location := rec.Header().Get("Location"); location != "" {
+		t.Fatalf("POST /admin/advisories/create redirected on validation error: %q", location)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, wantErr) {
+		t.Fatalf("POST /admin/advisories/create body missing validation error %q\nbody=%s", wantErr, body)
+	}
+	// Invalid input must not be persisted in either backing table.
+	vulns, err := store.ListManualAdvisories(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListManualAdvisories() error = %v", err)
+	}
+	mal, err := store.ListMaliciousFindings(context.Background(), "manual", 10)
+	if err != nil {
+		t.Fatalf("ListMaliciousFindings() error = %v", err)
+	}
+	if len(vulns)+len(mal) != 0 {
+		t.Fatalf("invalid advisory was persisted: manual=%d malicious=%d", len(vulns), len(mal))
 	}
 }
 
