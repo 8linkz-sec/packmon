@@ -107,48 +107,10 @@ func (jw *JUnitWriter) buildJUnit(result *domain.ScanResult) junitTestsuites {
 		totalErrors   int
 	)
 
-	// Findings suite. With no findings, emit a single passing case so CI shows a
-	// green scan; otherwise one case per finding for fine granularity. Only
-	// findings that block the Packmon gate are emitted as JUnit failures.
-	if len(result.Findings) == 0 {
-		suites = append(suites, junitTestsuite{
-			Name:     "packmon",
-			Tests:    1,
-			Failures: 0,
-			Time:     durationStr,
-			Cases: []junitTestcase{
-				{
-					Name:      fmt.Sprintf("scan (%s)", plural.Count(result.PackagesScanned, "package", "packages")),
-					Classname: "packmon",
-					Time:      durationStr,
-				},
-			},
-		})
-		totalTests++
-	} else {
-		cases := make([]junitTestcase, 0, len(result.Findings))
-		failures := 0
-		for _, f := range result.Findings {
-			failing := result.FindingsBlocking && domain.FindingBlocks(f, result.BlockThreshold)
-			if failing {
-				failures++
-			}
-			cases = append(cases, jw.buildTestcase(f, failing))
-		}
-		if result.FindingsBlocking && failures == 0 && len(cases) > 0 {
-			cases[0] = jw.buildTestcase(result.Findings[0], true)
-			failures = 1
-		}
-		suites = append(suites, junitTestsuite{
-			Name:     "packmon",
-			Tests:    len(cases),
-			Failures: failures,
-			Time:     durationStr,
-			Cases:    cases,
-		})
-		totalTests += len(cases)
-		totalFailures += failures
-	}
+	findings := jw.buildFindingsSuite(result, durationStr)
+	suites = append(suites, findings)
+	totalTests += findings.Tests
+	totalFailures += findings.Failures
 
 	// Surface partial parse errors as a dedicated errored suite so consumers
 	// reading only the JUnit artifact still see that part of the dependency
@@ -227,6 +189,35 @@ func (jw *JUnitWriter) buildJUnit(result *domain.ScanResult) junitTestsuites {
 		Time:       durationStr,
 		Testsuites: suites,
 	}
+}
+
+// buildFindingsSuite emits one passing case for an empty scan and one case
+// per finding otherwise. Only findings that block the gate are failures.
+func (jw *JUnitWriter) buildFindingsSuite(result *domain.ScanResult, durationStr string) junitTestsuite {
+	if len(result.Findings) == 0 {
+		return junitTestsuite{
+			Name: "packmon", Tests: 1, Time: durationStr,
+			Cases: []junitTestcase{{
+				Name:      fmt.Sprintf("scan (%s)", plural.Count(result.PackagesScanned, "package", "packages")),
+				Classname: "packmon",
+				Time:      durationStr,
+			}},
+		}
+	}
+	cases := make([]junitTestcase, 0, len(result.Findings))
+	failures := 0
+	for _, f := range result.Findings {
+		failing := result.FindingsBlocking && domain.FindingBlocks(f, result.BlockThreshold)
+		if failing {
+			failures++
+		}
+		cases = append(cases, jw.buildTestcase(f, failing))
+	}
+	if result.FindingsBlocking && failures == 0 && len(cases) > 0 {
+		cases[0] = jw.buildTestcase(result.Findings[0], true)
+		failures = 1
+	}
+	return junitTestsuite{Name: "packmon", Tests: len(cases), Failures: failures, Time: durationStr, Cases: cases}
 }
 
 func (jw *JUnitWriter) buildTestcase(f domain.Finding, failing bool) junitTestcase {

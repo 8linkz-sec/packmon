@@ -453,7 +453,13 @@ func TestPackageCollectionIndexRebuildsAfterDevFilter(t *testing.T) {
 
 func TestPackageCollectorHelperBranches(t *testing.T) {
 	t.Parallel()
+	assertSBOMInputError(t)
+	assertSkippedComponentFormatting(t)
+	assertPackageCollectorFilterAndMerge(t)
+}
 
+func assertSBOMInputError(t *testing.T) {
+	t.Helper()
 	baseErr := errors.New("open failed")
 	inputErr := &sbomInputError{err: baseErr}
 	if inputErr.Error() != "open failed" {
@@ -462,7 +468,10 @@ func TestPackageCollectorHelperBranches(t *testing.T) {
 	if !errors.Is(inputErr, baseErr) {
 		t.Fatal("sbomInputError should unwrap base error")
 	}
+}
 
+func assertSkippedComponentFormatting(t *testing.T) {
+	t.Helper()
 	for _, item := range []struct {
 		component string
 		reason    string
@@ -484,7 +493,10 @@ func TestPackageCollectorHelperBranches(t *testing.T) {
 			t.Fatalf("formatSBOMSkippedComponent() leaked raw reason coordinate: %q", got)
 		}
 	}
+}
 
+func assertPackageCollectorFilterAndMerge(t *testing.T) {
+	t.Helper()
 	filter := ecosystemFilter([]string{" npm ", "", "Go"})
 	if !filter.allows(domain.EcosystemNPM) || !filter.allows(domain.EcosystemGo) {
 		t.Fatalf("filter should allow npm and go: %#v", filter)

@@ -93,21 +93,7 @@ func TestHTMLSectionBuildersComposeSummaryFindingsAndMetadata(t *testing.T) {
 	}
 
 	summary := buildReportSummary("my-service", domain.SeverityHigh, result)
-	if summary.Title != "my-service" || summary.Mode != "local" || summary.Packages != 142 {
-		t.Fatalf("summary identity = title %q mode %q packages %d", summary.Title, summary.Mode, summary.Packages)
-	}
-	if summary.ScannedAt != "2026-05-30 10:00 UTC" || summary.Duration != "1.5s" {
-		t.Fatalf("summary timing = scanned_at %q duration %q", summary.ScannedAt, summary.Duration)
-	}
-	if summary.FindingsTotal != len(findings) || summary.Blocking != 3 || summary.Clean {
-		t.Fatalf("summary counts = total %d blocking %d clean %v", summary.FindingsTotal, summary.Blocking, summary.Clean)
-	}
-	if badgeCount(summary.Severity, "Critical") != 3 || badgeCount(summary.Severity, "Medium") != 2 || badgeCount(summary.Severity, "Unknown") != 1 {
-		t.Fatalf("severity badges = %+v", summary.Severity)
-	}
-	if len(summary.Warnings) != 1 || !strings.Contains(summary.Warnings[0], "Local database last synced 3 days ago") {
-		t.Fatalf("warnings = %+v, want stale local DB warning", summary.Warnings)
-	}
+	assertHTMLSectionSummary(t, summary, len(findings))
 
 	sections := buildReportSections(result.Findings)
 	wantTitles := []string{"Malicious", "Supply-Chain / EOL", "Vulnerabilities", "Lifecycle Findings"}
@@ -129,6 +115,25 @@ func TestHTMLSectionBuildersComposeSummaryFindingsAndMetadata(t *testing.T) {
 		if !containsString(metadata, want) {
 			t.Fatalf("metadata = %+v, missing %q", metadata, want)
 		}
+	}
+}
+
+func assertHTMLSectionSummary(t *testing.T, summary htmlReport, findingsCount int) {
+	t.Helper()
+	if summary.Title != "my-service" || summary.Mode != "local" || summary.Packages != 142 {
+		t.Fatalf("summary identity = title %q mode %q packages %d", summary.Title, summary.Mode, summary.Packages)
+	}
+	if summary.ScannedAt != "2026-05-30 10:00 UTC" || summary.Duration != "1.5s" {
+		t.Fatalf("summary timing = scanned_at %q duration %q", summary.ScannedAt, summary.Duration)
+	}
+	if summary.FindingsTotal != findingsCount || summary.Blocking != 3 || summary.Clean {
+		t.Fatalf("summary counts = total %d blocking %d clean %v", summary.FindingsTotal, summary.Blocking, summary.Clean)
+	}
+	if badgeCount(summary.Severity, "Critical") != 3 || badgeCount(summary.Severity, "Medium") != 2 || badgeCount(summary.Severity, "Unknown") != 1 {
+		t.Fatalf("severity badges = %+v", summary.Severity)
+	}
+	if len(summary.Warnings) != 1 || !strings.Contains(summary.Warnings[0], "Local database last synced 3 days ago") {
+		t.Fatalf("warnings = %+v, want stale local DB warning", summary.Warnings)
 	}
 }
 
@@ -249,27 +254,31 @@ func TestHTMLReportLocaleScriptUsesValidDateTimeFormatOptions(t *testing.T) {
 		t.Fatalf("found %d parsable Intl.DateTimeFormat option objects, want every call parsed", len(calls))
 	}
 	for _, call := range calls {
-		options := map[string]bool{}
-		for _, entry := range strings.Split(call[1], ",") {
-			key, _, ok := strings.Cut(entry, ":")
-			if !ok {
-				t.Fatalf("unparsable DateTimeFormat option %q in {%s}", entry, call[1])
-			}
-			options[strings.TrimSpace(key)] = true
+		assertIntlDateTimeOptions(t, call[1])
+	}
+}
+
+func assertIntlDateTimeOptions(t *testing.T, raw string) {
+	t.Helper()
+	options := map[string]bool{}
+	for _, entry := range strings.Split(raw, ",") {
+		key, _, ok := strings.Cut(entry, ":")
+		if !ok {
+			t.Fatalf("unparsable DateTimeFormat option %q in {%s}", entry, raw)
 		}
-		if options["dateStyle"] || options["timeStyle"] {
-			for key := range options {
-				if key != "dateStyle" && key != "timeStyle" {
-					t.Fatalf("DateTimeFormat options {%s} combine dateStyle/timeStyle with %q; conforming engines throw", call[1], key)
-				}
+		options[strings.TrimSpace(key)] = true
+	}
+	if options["dateStyle"] || options["timeStyle"] {
+		for key := range options {
+			if key != "dateStyle" && key != "timeStyle" {
+				t.Fatalf("DateTimeFormat options {%s} combine dateStyle/timeStyle with %q; conforming engines throw", raw, key)
 			}
 		}
-		// The localized text must keep what the UTC fallback shows: date,
-		// time to the minute, and the time zone.
-		for _, want := range []string{"year", "month", "day", "hour", "minute", "timeZoneName"} {
-			if !options[want] {
-				t.Fatalf("DateTimeFormat options {%s} miss %q", call[1], want)
-			}
+	}
+	// Localized text must keep the UTC fallback's date, time, and time zone.
+	for _, want := range []string{"year", "month", "day", "hour", "minute", "timeZoneName"} {
+		if !options[want] {
+			t.Fatalf("DateTimeFormat options {%s} miss %q", raw, want)
 		}
 	}
 }

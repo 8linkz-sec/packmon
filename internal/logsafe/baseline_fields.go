@@ -8,7 +8,7 @@ import "strings"
 // redactSecretsAndPaths redacts the union of both, so an extension that reads
 // ambiguous text differently (a quote that closes a string rather than opening
 // a value) can only add redaction: anything the baseline hides stays hidden.
-// Keep this file unchanged unless a change only adds redaction. It shares
+// Keep this baseline behavior unchanged unless a change only adds redaction. It shares
 // helpers with the extended scan (scanQuotedValue, scanStructuredValue,
 // skipSeparatorSpace, the key-name helpers); TestBaselineRedactionMatchesGolden
 // pins the baseline's outputs, so a change to a shared helper that changes the
@@ -70,12 +70,7 @@ func baselineSecretSpans(msg string, quotedKeys bool) []span {
 			i = keyEnd
 			continue
 		}
-		var valueEnd int
-		if quotedKeys {
-			valueEnd = baselineScanQuotedKeyValue(msg, valueStart, quote)
-		} else {
-			valueEnd = baselineScanAssignmentValue(msg, valueStart, baselineEnclosingQuote(msg, i))
-		}
+		valueEnd := baselineSecretValueEnd(msg, i, valueStart, quote, quotedKeys)
 		if valueEnd == valueStart {
 			i = keyEnd
 			continue
@@ -86,33 +81,49 @@ func baselineSecretSpans(msg string, quotedKeys bool) []span {
 	return spans
 }
 
+func baselineSecretValueEnd(msg string, keyStart, valueStart int, quote keyQuote, quotedKeys bool) int {
+	if quotedKeys {
+		return baselineScanQuotedKeyValue(msg, valueStart, quote)
+	}
+	return baselineScanAssignmentValue(msg, valueStart, baselineEnclosingQuote(msg, keyStart))
+}
+
 // baselineSecretKeySeparator is secretKeySeparator without URL-encoded
 // separators.
 func baselineSecretKeySeparator(msg string, start, end int, quotedKeys bool) (int, keyQuote, bool) {
 	var quote keyQuote
 	i := end
 	if quotedKeys {
-		if start == 0 || !isQuote(msg[start-1]) {
+		var ok bool
+		i, quote, ok = baselineQuotedKeyClose(msg, start, end)
+		if !ok {
 			return 0, quote, false
 		}
-		open := start - 1
-		for open > 0 && msg[open-1] == '\\' {
-			open--
-		}
-		quote = keyQuote{char: msg[start-1], level: start - 1 - open}
-		for i < len(msg) && msg[i] == '\\' {
-			i++
-		}
-		if i == len(msg) || msg[i] != quote.char || i-end != quote.level {
-			return 0, quote, false
-		}
-		i++
 	}
 	i = skipSeparatorSpace(msg, i, quote.level > 0)
 	if i == len(msg) || (msg[i] != ':' && msg[i] != '=') {
 		return 0, quote, false
 	}
 	return skipSeparatorSpace(msg, i+1, quote.level > 0), quote, true
+}
+
+func baselineQuotedKeyClose(msg string, start, end int) (int, keyQuote, bool) {
+	if start == 0 || !isQuote(msg[start-1]) {
+		return 0, keyQuote{}, false
+	}
+	open := start - 1
+	for open > 0 && msg[open-1] == '\\' {
+		open--
+	}
+	quote := keyQuote{char: msg[start-1], level: start - 1 - open}
+	i := end
+	for i < len(msg) && msg[i] == '\\' {
+		i++
+	}
+	if i == len(msg) || msg[i] != quote.char || i-end != quote.level {
+		return 0, quote, false
+	}
+	return i + 1, quote, true
 }
 
 // baselineScanQuotedKeyValue returns the end of the value of a quoted secret

@@ -302,9 +302,25 @@ func (c *PackageCollection) filterDev() {
 }
 
 func (c *PackageCollection) filterStaleGoSumVersions() {
+	selected, selectedNames := selectedGoPackageVersions(c.Entries)
+	if len(selectedNames) == 0 {
+		return
+	}
+
+	out := c.Entries[:0]
+	for _, entry := range c.Entries {
+		if !staleGoSumVersion(entry, selected, selectedNames) {
+			out = append(out, entry)
+		}
+	}
+	c.Entries = out
+	c.rebuildIndex()
+}
+
+func selectedGoPackageVersions(entries []CollectedPackage) (map[string]struct{}, map[string]struct{}) {
 	selected := make(map[string]struct{})
 	selectedNames := make(map[string]struct{})
-	for _, entry := range c.Entries {
+	for _, entry := range entries {
 		pkg := entry.Package
 		if pkg.Ecosystem != domain.EcosystemGo || isGoSumSource(entry.SourceFile) {
 			continue
@@ -313,24 +329,19 @@ func (c *PackageCollection) filterStaleGoSumVersions() {
 		selected[key] = struct{}{}
 		selectedNames[pkg.Name] = struct{}{}
 	}
-	if len(selectedNames) == 0 {
-		return
-	}
+	return selected, selectedNames
+}
 
-	out := c.Entries[:0]
-	for _, entry := range c.Entries {
-		pkg := entry.Package
-		if pkg.Ecosystem == domain.EcosystemGo && isGoSumSource(entry.SourceFile) {
-			if _, hasSelectedName := selectedNames[pkg.Name]; hasSelectedName {
-				if _, selectedVersion := selected[pkg.Name+"@"+pkg.Version]; !selectedVersion {
-					continue
-				}
-			}
-		}
-		out = append(out, entry)
+func staleGoSumVersion(entry CollectedPackage, selected, selectedNames map[string]struct{}) bool {
+	pkg := entry.Package
+	if pkg.Ecosystem != domain.EcosystemGo || !isGoSumSource(entry.SourceFile) {
+		return false
 	}
-	c.Entries = out
-	c.rebuildIndex()
+	if _, hasSelectedName := selectedNames[pkg.Name]; !hasSelectedName {
+		return false
+	}
+	_, selectedVersion := selected[pkg.Name+"@"+pkg.Version]
+	return !selectedVersion
 }
 
 func isGoSumSource(sourceFile string) bool {
