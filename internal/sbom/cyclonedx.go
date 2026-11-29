@@ -216,25 +216,38 @@ func validateCycloneDXWorkLimits(componentCount int, rootRef string, dependencie
 	if len(dependencies) > maxCycloneDXDependencyEntries {
 		return fmt.Errorf("CycloneDX dependency entry count %d exceeds maximum of %d", len(dependencies), maxCycloneDXDependencyEntries)
 	}
+	return validateCycloneDXDependencyEdges(strings.TrimSpace(rootRef), dependencies)
+}
 
-	rootRef = strings.TrimSpace(rootRef)
-	edgeCount := 0
-	rootDependencyCount := 0
+func validateCycloneDXDependencyEdges(rootRef string, dependencies []cyclonedxDependency) error {
+	counts := cycloneDXEdgeCounts{}
 	for _, dep := range dependencies {
-		ref := strings.TrimSpace(dep.Ref)
-		for _, childRef := range dep.DependsOn {
-			if strings.TrimSpace(childRef) == "" {
-				continue
-			}
-			edgeCount++
-			if edgeCount > maxCycloneDXDependencyEdges {
-				return fmt.Errorf("CycloneDX dependency edge count exceeds maximum of %d", maxCycloneDXDependencyEdges)
-			}
-			if rootRef != "" && ref == rootRef {
-				rootDependencyCount++
-				if rootDependencyCount > maxCycloneDXRootDependencies {
-					return fmt.Errorf("CycloneDX root dependency count exceeds maximum of %d", maxCycloneDXRootDependencies)
-				}
+		if err := counts.add(dep, rootRef); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type cycloneDXEdgeCounts struct {
+	edges int
+	root  int
+}
+
+func (c *cycloneDXEdgeCounts) add(dep cyclonedxDependency, rootRef string) error {
+	ref := strings.TrimSpace(dep.Ref)
+	for _, childRef := range dep.DependsOn {
+		if strings.TrimSpace(childRef) == "" {
+			continue
+		}
+		c.edges++
+		if c.edges > maxCycloneDXDependencyEdges {
+			return fmt.Errorf("CycloneDX dependency edge count exceeds maximum of %d", maxCycloneDXDependencyEdges)
+		}
+		if rootRef != "" && ref == rootRef {
+			c.root++
+			if c.root > maxCycloneDXRootDependencies {
+				return fmt.Errorf("CycloneDX root dependency count exceeds maximum of %d", maxCycloneDXRootDependencies)
 			}
 		}
 	}
@@ -347,17 +360,11 @@ func (b *cycloneDXViaBudget) addState() error {
 
 func attachCycloneDXRootVia(packages []Package, refToIndex map[string]int, edges map[string][]string, rootRef string) error {
 	viaByRef := make(map[string]map[cycloneDXViaRoot]struct{})
-	queue := make([]string, 0)
 	budget := &cycloneDXViaBudget{}
 
-	for _, root := range cycloneDXDirectViaRoots(packages, refToIndex, edges[rootRef]) {
-		for _, childRef := range edges[root.directRef] {
-			if changed, err := addCycloneDXViaRoot(viaByRef, childRef, root, budget); err != nil {
-				return err
-			} else if changed {
-				queue = append(queue, childRef)
-			}
-		}
+	queue, err := seedCycloneDXViaRoots(packages, refToIndex, edges, rootRef, viaByRef, budget)
+	if err != nil {
+		return err
 	}
 
 	for len(queue) > 0 {
@@ -383,6 +390,22 @@ func attachCycloneDXRootVia(packages []Package, refToIndex map[string]int, edges
 		pkg.Via = domain.MergePackageStringSet(pkg.Via, cycloneDXViaRootValues(roots))
 	}
 	return nil
+}
+
+func seedCycloneDXViaRoots(packages []Package, refToIndex map[string]int, edges map[string][]string, rootRef string, viaByRef map[string]map[cycloneDXViaRoot]struct{}, budget *cycloneDXViaBudget) ([]string, error) {
+	var queue []string
+	for _, root := range cycloneDXDirectViaRoots(packages, refToIndex, edges[rootRef]) {
+		for _, childRef := range edges[root.directRef] {
+			changed, err := addCycloneDXViaRoot(viaByRef, childRef, root, budget)
+			if err != nil {
+				return nil, err
+			}
+			if changed {
+				queue = append(queue, childRef)
+			}
+		}
+	}
+	return queue, nil
 }
 
 func cycloneDXDirectViaRoots(packages []Package, refToIndex map[string]int, directRefs []string) []cycloneDXViaRoot {

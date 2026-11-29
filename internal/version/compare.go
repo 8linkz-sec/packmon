@@ -79,16 +79,14 @@ func VersionAffected(version, versionRangesJSON, versionsJSON, ecosystem string)
 	// Check explicit versions list.
 	var hasVersions bool
 	if versJSON != "" && versJSON != "null" {
-		var versions []string
-		if err := json.Unmarshal([]byte(versJSON), &versions); err != nil {
+		matched, present, err := matchExplicitVersions(version, versJSON, ecosystem)
+		if err != nil {
 			return true, err
 		}
-		for _, candidate := range versions {
-			if versionsEqual(version, candidate, ecosystem) {
-				return true, nil
-			}
+		if matched {
+			return true, nil
 		}
-		hasVersions = len(versions) > 0
+		hasVersions = present
 	}
 
 	// If we had actual ranges or explicit versions to check and none
@@ -100,6 +98,19 @@ func VersionAffected(version, versionRangesJSON, versionsJSON, ecosystem string)
 	// Neither ranges nor versions provided any data to evaluate.
 	// Conservatively return true (fail-safe: cannot determine safety).
 	return true, nil
+}
+
+func matchExplicitVersions(version, versionsJSON, ecosystem string) (matched, present bool, err error) {
+	var versions []string
+	if err := json.Unmarshal([]byte(versionsJSON), &versions); err != nil {
+		return false, false, err
+	}
+	for _, candidate := range versions {
+		if versionsEqual(version, candidate, ecosystem) {
+			return true, true, nil
+		}
+	}
+	return false, len(versions) > 0, nil
 }
 
 // ExtractFixedVersion returns the lowest fixed version found across all
@@ -256,38 +267,37 @@ func matchRanges(version, rangesJSON, ecosystem string) (affected bool, evaluate
 		}
 
 		evaluated++
-		if skipRangeComparisonForVersion(version, rangeType, ecosystem) {
-			continue
-		}
-
-		cmp := func(a, b string) int {
-			return Compare(a, b, rangeType, ecosystem)
-		}
-
-		introduced := ""
-		hadIntroduced := false
-		for _, event := range item.Events {
-			if event.Introduced != "" {
-				introduced = normalizeIntroduced(event.Introduced)
-				hadIntroduced = true
-			}
-			if event.Fixed == "" && event.LastAffected == "" && event.Limit == "" {
-				continue
-			}
-			if versionInRange(version, introduced, event.Fixed, event.LastAffected, cmp) {
-				return true, evaluated, nil
-			}
-			introduced = ""
-			hadIntroduced = false
-		}
-		// Open-ended: introduced with no fixed/lastAffected means
-		// everything >= introduced is affected.
-		if hadIntroduced && (introduced == "" || cmp(version, introduced) >= 0) {
+		if rangeContainsVersion(version, item, ecosystem) {
 			return true, evaluated, nil
 		}
 	}
 
 	return false, evaluated, nil
+}
+
+func rangeContainsVersion(version string, item osvRange, ecosystem string) bool {
+	if skipRangeComparisonForVersion(version, item.Type, ecosystem) {
+		return false
+	}
+	cmp := func(a, b string) int { return Compare(a, b, item.Type, ecosystem) }
+	introduced := ""
+	hadIntroduced := false
+	for _, event := range item.Events {
+		if event.Introduced != "" {
+			introduced = normalizeIntroduced(event.Introduced)
+			hadIntroduced = true
+		}
+		if event.Fixed == "" && event.LastAffected == "" && event.Limit == "" {
+			continue
+		}
+		if versionInRange(version, introduced, event.Fixed, event.LastAffected, cmp) {
+			return true
+		}
+		introduced = ""
+		hadIntroduced = false
+	}
+	// An introduced event without a closure remains open-ended.
+	return hadIntroduced && (introduced == "" || cmp(version, introduced) >= 0)
 }
 
 func skipRangeComparisonForVersion(version, rangeType, ecosystem string) bool {
@@ -498,29 +508,34 @@ func comparePrereleaseIdentifiers(a, b string) int {
 			return 1
 		}
 
-		sa, sb := partsA[i], partsB[i]
-		isNumA, numA := isNumeric(sa)
-		isNumB, numB := isNumeric(sb)
+		if result := comparePrereleasePart(partsA[i], partsB[i]); result != 0 {
+			return result
+		}
+	}
+	return 0
+}
 
-		switch {
-		case isNumA && isNumB:
-			if numA < numB {
-				return -1
-			}
-			if numA > numB {
-				return 1
-			}
-		case isNumA:
-			return -1 // numeric < string
-		case isNumB:
+func comparePrereleasePart(a, b string) int {
+	isNumA, numA := isNumeric(a)
+	isNumB, numB := isNumeric(b)
+	switch {
+	case isNumA && isNumB:
+		if numA < numB {
+			return -1
+		}
+		if numA > numB {
 			return 1
-		default:
-			if sa < sb {
-				return -1
-			}
-			if sa > sb {
-				return 1
-			}
+		}
+	case isNumA:
+		return -1 // numeric < string
+	case isNumB:
+		return 1
+	default:
+		if a < b {
+			return -1
+		}
+		if a > b {
+			return 1
 		}
 	}
 	return 0

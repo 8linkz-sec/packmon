@@ -162,16 +162,19 @@ func collectNoopVulnerabilitySearch(results map[noopPackageSearchKey]*db.Package
 				continue
 			}
 			seenPackages[k] = struct{}{}
-
-			result := noopPackageSearchResult(results, k)
-			result.FindingsCount++
-			result.VulnerabilityCount++
-			result.VulnerabilityIDs = noopMergeCSV(result.VulnerabilityIDs, vuln.ID)
-			result.FindingTypes = noopMergeCSV(result.FindingTypes, "vulnerability")
-			for _, source := range noopVulnerabilitySources(vuln) {
-				result.Sources = noopMergeCSV(result.Sources, source)
-			}
+			addNoopVulnerabilitySearchResult(results, k, vuln)
 		}
+	}
+}
+
+func addNoopVulnerabilitySearchResult(results map[noopPackageSearchKey]*db.PackageSearchResult, key noopPackageSearchKey, vuln db.Vulnerability) {
+	result := noopPackageSearchResult(results, key)
+	result.FindingsCount++
+	result.VulnerabilityCount++
+	result.VulnerabilityIDs = noopMergeCSV(result.VulnerabilityIDs, vuln.ID)
+	result.FindingTypes = noopMergeCSV(result.FindingTypes, "vulnerability")
+	for _, source := range noopVulnerabilitySources(vuln) {
+		result.Sources = noopMergeCSV(result.Sources, source)
 	}
 }
 

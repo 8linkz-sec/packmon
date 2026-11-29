@@ -162,18 +162,7 @@ func (s *Store) ListManualAdvisoriesPage(_ context.Context, limit, offset int) (
 		if !vulnerabilityHasManualSource(vuln) {
 			continue
 		}
-		for _, pkg := range vuln.AffectedPackages {
-			out = append(out, db.ManualAdvisory{
-				ID:          vuln.ID,
-				FindingType: "vulnerability",
-				Ecosystem:   pkg.Ecosystem,
-				Name:        pkg.Name,
-				Severity:    vuln.Severity,
-				RiskType:    "",
-				Summary:     vuln.Summary,
-				Description: vuln.Details,
-			})
-		}
+		out = appendManualVulnerabilityRows(out, vuln)
 	}
 
 	slices.SortFunc(out, func(a, b db.ManualAdvisory) int {
@@ -196,6 +185,17 @@ func (s *Store) ListManualAdvisoriesPage(_ context.Context, limit, offset int) (
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+func appendManualVulnerabilityRows(out []db.ManualAdvisory, vuln db.Vulnerability) []db.ManualAdvisory {
+	for _, pkg := range vuln.AffectedPackages {
+		out = append(out, db.ManualAdvisory{
+			ID: vuln.ID, FindingType: "vulnerability", Ecosystem: pkg.Ecosystem,
+			Name: pkg.Name, Severity: vuln.Severity, RiskType: "",
+			Summary: vuln.Summary, Description: vuln.Details,
+		})
+	}
+	return out
 }
 
 func vulnerabilityHasManualSource(vuln db.Vulnerability) bool {

@@ -32,35 +32,34 @@ func ExtractFixedVersionFor(installed, versionRangesJSON, ecosystem string) stri
 	}
 
 	for _, item := range ranges {
-		rangeType := item.Type
-		// GIT ranges carry commit identifiers, not comparable versions.
-		if strings.EqualFold(rangeType, "GIT") {
-			continue
-		}
-		if skipRangeComparisonForVersion(installed, rangeType, ecosystem) {
-			continue
-		}
-
-		cmp := func(a, b string) int {
-			return Compare(a, b, rangeType, ecosystem)
-		}
-
-		introduced := ""
-		for _, event := range item.Events {
-			if event.Introduced != "" {
-				introduced = normalizeIntroduced(event.Introduced)
-			}
-			if event.Fixed == "" && event.LastAffected == "" && event.Limit == "" {
-				continue
-			}
-			if versionInRange(installed, introduced, event.Fixed, event.LastAffected, cmp) && event.Fixed != "" {
-				return event.Fixed
-			}
-			introduced = ""
+		if fixed := fixedVersionForRange(installed, item, ecosystem); fixed != "" {
+			return fixed
 		}
 	}
 
 	return fallback
+}
+
+func fixedVersionForRange(installed string, item osvRange, ecosystem string) string {
+	// GIT ranges carry commit identifiers, not comparable versions.
+	if strings.EqualFold(item.Type, "GIT") || skipRangeComparisonForVersion(installed, item.Type, ecosystem) {
+		return ""
+	}
+	cmp := func(a, b string) int { return Compare(a, b, item.Type, ecosystem) }
+	introduced := ""
+	for _, event := range item.Events {
+		if event.Introduced != "" {
+			introduced = normalizeIntroduced(event.Introduced)
+		}
+		if event.Fixed == "" && event.LastAffected == "" && event.Limit == "" {
+			continue
+		}
+		if versionInRange(installed, introduced, event.Fixed, event.LastAffected, cmp) && event.Fixed != "" {
+			return event.Fixed
+		}
+		introduced = ""
+	}
+	return ""
 }
 
 // ExtractFixedVersionConstraintFor formats the version-aware fix as an inclusive

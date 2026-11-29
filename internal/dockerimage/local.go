@@ -41,16 +41,7 @@ func (i LocalInspector) Digests(ctx context.Context, refs []Ref) map[string]stri
 	if runner == nil {
 		runner = execInspectRunner{}
 	}
-	inspectRefs := make([]string, 0, len(refs))
-	refByTag := make(map[string]Ref, len(refs))
-	for _, ref := range refs {
-		if ref.Registry == "" || strings.HasPrefix(ref.Name, "local/") {
-			continue
-		}
-		displayRef := LocalDigestKey(ref)
-		refByTag[displayRef] = ref
-		inspectRefs = append(inspectRefs, displayRef)
-	}
+	inspectRefs, refByTag := inspectableRefs(refs)
 	if len(inspectRefs) == 0 {
 		return nil
 	}
@@ -75,16 +66,36 @@ func (i LocalInspector) Digests(ctx context.Context, refs []Ref) map[string]stri
 			if !ok {
 				continue
 			}
-			for _, repoDigest := range image.RepoDigests {
-				name, digest, ok := strings.Cut(repoDigest, "@")
-				if ok && normalizeLocalRepoName(name) == matched.Name {
-					digests[key] = digest
-					break
-				}
+			if digest, ok := matchingRepoDigest(image.RepoDigests, matched.Name); ok {
+				digests[key] = digest
 			}
 		}
 	}
 	return digests
+}
+
+func inspectableRefs(refs []Ref) ([]string, map[string]Ref) {
+	inspectRefs := make([]string, 0, len(refs))
+	refByTag := make(map[string]Ref, len(refs))
+	for _, ref := range refs {
+		if ref.Registry == "" || strings.HasPrefix(ref.Name, "local/") {
+			continue
+		}
+		displayRef := LocalDigestKey(ref)
+		refByTag[displayRef] = ref
+		inspectRefs = append(inspectRefs, displayRef)
+	}
+	return inspectRefs, refByTag
+}
+
+func matchingRepoDigest(repoDigests []string, name string) (string, bool) {
+	for _, repoDigest := range repoDigests {
+		repoName, digest, ok := strings.Cut(repoDigest, "@")
+		if ok && normalizeLocalRepoName(repoName) == name {
+			return digest, true
+		}
+	}
+	return "", false
 }
 
 // LocalDigestKey is the key of a reference in the map Digests returns: the

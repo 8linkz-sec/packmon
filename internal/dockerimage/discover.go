@@ -42,49 +42,62 @@ func DiscoverFilesWithWarnings(root string, maxDepth int) ([]File, []string, err
 		return nil, nil, &fs.PathError{Op: "walk", Path: absRoot, Err: fs.ErrInvalid}
 	}
 
-	rootDepth := strings.Count(filepath.ToSlash(absRoot), "/")
-	var files []File
-	var warnings []string
-	err = walkDockerInventoryDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			warnings = append(warnings, dockerInventoryWalkWarning(absRoot, path, walkErr))
-			if d != nil && d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
+	walk := &dockerInventoryWalk{
+		root: absRoot, rootDepth: strings.Count(filepath.ToSlash(absRoot), "/"), maxDepth: maxDepth,
+	}
+	err = walkDockerInventoryDir(absRoot, walk.visit)
+	return walk.files, walk.warnings, err
+}
+
+type dockerInventoryWalk struct {
+	root      string
+	rootDepth int
+	maxDepth  int
+	files     []File
+	warnings  []string
+}
+
+func (w *dockerInventoryWalk) visit(path string, d fs.DirEntry, walkErr error) error {
+	if walkErr != nil {
+		w.warnings = append(w.warnings, dockerInventoryWalkWarning(w.root, path, walkErr))
+		if d != nil && d.IsDir() {
+			return fs.SkipDir
 		}
-		if d.IsDir() {
-			name := d.Name()
-			if name != "." && name != ".github" && strings.HasPrefix(name, ".") {
-				return fs.SkipDir
-			}
-			if name == "node_modules" || name == "vendor" || name == "__pycache__" {
-				return fs.SkipDir
-			}
-			depth := strings.Count(filepath.ToSlash(path), "/") - rootDepth
-			if depth > maxDepth {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		kind, ok := classifyFile(filepath.Base(path))
-		if !ok {
-			return nil
-		}
-		rel, relErr := filepath.Rel(absRoot, path)
-		if relErr != nil {
-			warnings = append(warnings, dockerInventoryWalkWarning(absRoot, path, relErr))
-			return nil
-		}
-		relPath, relErr := cleanDockerInventoryRelPath(rel)
-		if relErr != nil {
-			warnings = append(warnings, relErr.Error())
-			return nil
-		}
-		files = append(files, File{Path: path, RelPath: filepath.ToSlash(relPath), Kind: kind})
 		return nil
-	})
-	return files, warnings, err
+	}
+	if d.IsDir() {
+		return w.visitDir(path, d.Name())
+	}
+	kind, ok := classifyFile(filepath.Base(path))
+	if !ok {
+		return nil
+	}
+	rel, err := filepath.Rel(w.root, path)
+	if err != nil {
+		w.warnings = append(w.warnings, dockerInventoryWalkWarning(w.root, path, err))
+		return nil
+	}
+	relPath, err := cleanDockerInventoryRelPath(rel)
+	if err != nil {
+		w.warnings = append(w.warnings, err.Error())
+		return nil
+	}
+	w.files = append(w.files, File{Path: path, RelPath: filepath.ToSlash(relPath), Kind: kind})
+	return nil
+}
+
+func (w *dockerInventoryWalk) visitDir(path, name string) error {
+	if name != "." && name != ".github" && strings.HasPrefix(name, ".") {
+		return fs.SkipDir
+	}
+	if name == "node_modules" || name == "vendor" || name == "__pycache__" {
+		return fs.SkipDir
+	}
+	depth := strings.Count(filepath.ToSlash(path), "/") - w.rootDepth
+	if depth > w.maxDepth {
+		return fs.SkipDir
+	}
+	return nil
 }
 
 func cleanDockerInventoryRelPath(rel string) (string, error) {
