@@ -391,6 +391,13 @@ func TestHandleDashboard_ReturnsOK(t *testing.T) {
 	}
 
 	body := rec.Body.String()
+	assertDashboardNavigation(t, body)
+	assertDashboardAdvisoryTable(t, body, longSummary)
+	assertDashboardLayout(t, body)
+}
+
+func assertDashboardNavigation(t *testing.T, body string) {
+	t.Helper()
 	if !strings.Contains(body, "Dashboard") {
 		t.Fatal("Dashboard response does not contain expected heading")
 	}
@@ -431,6 +438,10 @@ func TestHandleDashboard_ReturnsOK(t *testing.T) {
 	if !strings.Contains(body, "border-danger") {
 		t.Fatal("Dashboard response does not style malicious package count as a risk KPI")
 	}
+}
+
+func assertDashboardAdvisoryTable(t *testing.T, body, longSummary string) {
+	t.Helper()
 	if !strings.Contains(body, "Published") {
 		t.Fatal("Dashboard response does not contain the published column heading")
 	}
@@ -474,6 +485,10 @@ func TestHandleDashboard_ReturnsOK(t *testing.T) {
 	if strings.Contains(body, "Affected: &gt;= 1.2.0") {
 		t.Fatal("Dashboard still renders the inline affected-version label")
 	}
+}
+
+func assertDashboardLayout(t *testing.T, body string) {
+	t.Helper()
 	if !strings.Contains(body, "<!DOCTYPE html>") {
 		t.Fatal("Dashboard response does not contain full HTML layout")
 	}
@@ -537,6 +552,16 @@ func TestHandleDashboardDoesNotExposeUnknownSeverityFacet(t *testing.T) {
 	}
 }
 
+type dashboardSearchLinkCase struct {
+	name                 string
+	href                 string
+	wantSeverity         string
+	wantFinding          string
+	wantResult           string
+	wantSummary          string
+	notOnPublicDashboard bool
+}
+
 func TestDashboardSearchLinksLandOnFilteredSearchResults(t *testing.T) {
 	dashboardRec := httptest.NewRecorder()
 	HandleDashboard(&mockStore{}, testRenderer(), discardLogger())(dashboardRec, httptest.NewRequest(http.MethodGet, "/", nil))
@@ -546,15 +571,7 @@ func TestDashboardSearchLinksLandOnFilteredSearchResults(t *testing.T) {
 	dashboardBody := dashboardRec.Body.String()
 
 	// notOnPublicDashboard marks drill-downs that only the admin dashboard links to.
-	tests := []struct {
-		name                 string
-		href                 string
-		wantSeverity         string
-		wantFinding          string
-		wantResult           string
-		wantSummary          string
-		notOnPublicDashboard bool
-	}{
+	tests := []dashboardSearchLinkCase{
 		{
 			name:        "vulnerability KPI",
 			href:        "/search?finding=vulnerability",
@@ -616,44 +633,53 @@ func TestDashboardSearchLinksLandOnFilteredSearchResults(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			switch {
-			case tt.notOnPublicDashboard:
-				if strings.Contains(dashboardBody, `href="`+tt.href+`"`) {
-					t.Fatalf("public dashboard links operator-only drill-down %q:\n%s", tt.href, dashboardBody)
-				}
-			case !strings.Contains(dashboardBody, `href="`+tt.href+`"`):
-				t.Fatalf("Dashboard missing drill-down link %q:\n%s", tt.href, dashboardBody)
-			}
-
-			searchStore := &mockStore{}
-			searchRec := httptest.NewRecorder()
-			HandleSearch(searchStore, testRenderer(), discardLogger())(searchRec, httptest.NewRequest(http.MethodGet, tt.href, nil))
-			if searchRec.Code != http.StatusOK {
-				t.Fatalf("Search landing status = %d, want %d", searchRec.Code, http.StatusOK)
-			}
-			if searchStore.searchCalls != 1 {
-				t.Fatalf("SearchPackages calls = %d, want 1", searchStore.searchCalls)
-			}
-			if searchStore.lastSearch.Query != "" || searchStore.lastSearch.Severity != tt.wantSeverity || searchStore.lastSearch.FindingType != tt.wantFinding {
-				t.Fatalf("SearchPackages params = %+v, want empty query, severity %q, finding %q", searchStore.lastSearch, tt.wantSeverity, tt.wantFinding)
-			}
-			if searchStore.lastSearch.Limit != searchResultLimit+1 {
-				t.Fatalf("SearchPackages limit = %d, want %d", searchStore.lastSearch.Limit, searchResultLimit+1)
-			}
-
-			body := searchRec.Body.String()
-			for _, want := range []string{`id="search-status"`, `aria-live="off"`, `1 package search result`, tt.wantResult, tt.wantSummary} {
-				if !strings.Contains(body, want) {
-					t.Fatalf("Search landing missing %q:\n%s", want, body)
-				}
-			}
-			if strings.Contains(body, `role="status" aria-live="polite"`) {
-				t.Fatalf("Search landing should not announce result counts during live search:\n%s", body)
-			}
-			if strings.Contains(body, "Enter at least 2 characters") {
-				t.Fatalf("Search landing rendered filter-only admission block:\n%s", body)
-			}
+			assertDashboardSearchLink(t, dashboardBody, tt)
 		})
+	}
+}
+
+func assertDashboardSearchLink(t *testing.T, dashboardBody string, tt dashboardSearchLinkCase) {
+	t.Helper()
+	switch {
+	case tt.notOnPublicDashboard:
+		if strings.Contains(dashboardBody, `href="`+tt.href+`"`) {
+			t.Fatalf("public dashboard links operator-only drill-down %q:\n%s", tt.href, dashboardBody)
+		}
+	case !strings.Contains(dashboardBody, `href="`+tt.href+`"`):
+		t.Fatalf("Dashboard missing drill-down link %q:\n%s", tt.href, dashboardBody)
+	}
+
+	searchStore := &mockStore{}
+	searchRec := httptest.NewRecorder()
+	HandleSearch(searchStore, testRenderer(), discardLogger())(searchRec, httptest.NewRequest(http.MethodGet, tt.href, nil))
+	if searchRec.Code != http.StatusOK {
+		t.Fatalf("Search landing status = %d, want %d", searchRec.Code, http.StatusOK)
+	}
+	if searchStore.searchCalls != 1 {
+		t.Fatalf("SearchPackages calls = %d, want 1", searchStore.searchCalls)
+	}
+	if searchStore.lastSearch.Query != "" || searchStore.lastSearch.Severity != tt.wantSeverity || searchStore.lastSearch.FindingType != tt.wantFinding {
+		t.Fatalf("SearchPackages params = %+v, want empty query, severity %q, finding %q", searchStore.lastSearch, tt.wantSeverity, tt.wantFinding)
+	}
+	if searchStore.lastSearch.Limit != searchResultLimit+1 {
+		t.Fatalf("SearchPackages limit = %d, want %d", searchStore.lastSearch.Limit, searchResultLimit+1)
+	}
+
+	assertSearchLandingBody(t, searchRec.Body.String(), tt)
+}
+
+func assertSearchLandingBody(t *testing.T, body string, tt dashboardSearchLinkCase) {
+	t.Helper()
+	for _, want := range []string{`id="search-status"`, `aria-live="off"`, `1 package search result`, tt.wantResult, tt.wantSummary} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("Search landing missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, `role="status" aria-live="polite"`) {
+		t.Fatalf("Search landing should not announce result counts during live search:\n%s", body)
+	}
+	if strings.Contains(body, "Enter at least 2 characters") {
+		t.Fatalf("Search landing rendered filter-only admission block:\n%s", body)
 	}
 }
 
@@ -2310,6 +2336,12 @@ func TestHandlePackage_ReturnsOK(t *testing.T) {
 	}
 
 	body := rec.Body.String()
+	assertPackageResourceLinks(t, body)
+	assertPackageDetails(t, body)
+}
+
+func assertPackageResourceLinks(t *testing.T, body string) {
+	t.Helper()
 	if !strings.Contains(body, "Resources") {
 		t.Fatal("Package response does not contain the resources column")
 	}
@@ -2347,6 +2379,10 @@ func TestHandlePackage_ReturnsOK(t *testing.T) {
 			t.Fatalf("Package response still uses raw external link glyph %q:\n%s", blocked, body)
 		}
 	}
+}
+
+func assertPackageDetails(t *testing.T, body string) {
+	t.Helper()
 	if !strings.Contains(body, "Example advisory title that should remain fully visible in the package table") {
 		t.Fatal("Package response does not contain the full advisory title")
 	}
@@ -2558,17 +2594,19 @@ func TestSharedLayoutRendersVersionedStaticAssetURLs(t *testing.T) {
 	}
 }
 
+type layoutScriptCase struct {
+	name              string
+	template          string
+	data              any
+	wantHTMX          bool
+	wantHelper        bool
+	wantHelperControl string
+}
+
 func TestSharedLayoutLoadsScriptsOnlyForPagesWithMatchingBehavior(t *testing.T) {
 	renderer := testRenderer()
 
-	tests := []struct {
-		name              string
-		template          string
-		data              any
-		wantHTMX          bool
-		wantHelper        bool
-		wantHelperControl string
-	}{
+	tests := []layoutScriptCase{
 		{
 			name:     "privacy static page",
 			template: "privacy.html",
@@ -2611,37 +2649,47 @@ func TestSharedLayoutLoadsScriptsOnlyForPagesWithMatchingBehavior(t *testing.T) 
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var out strings.Builder
-			if err := renderer.Render(&out, tt.template, tt.data); err != nil {
-				t.Fatalf("Render(%s) error = %v", tt.template, err)
-			}
-			body := out.String()
-
-			if gotHTMX := strings.Contains(body, `/static/htmx.min.js?v=`); gotHTMX != tt.wantHTMX {
-				t.Fatalf("htmx script present = %v, want %v for %s:\n%s", gotHTMX, tt.wantHTMX, tt.template, body)
-			}
-			for _, helperAsset := range []string{"auto-refresh.js", "form-actions.js", "htmx-regions.js"} {
-				if gotHelper := strings.Contains(body, `/static/`+helperAsset+`?v=`); gotHelper != tt.wantHelper {
-					t.Fatalf("%s present = %v, want %v for %s:\n%s", helperAsset, gotHelper, tt.wantHelper, tt.template, body)
-				}
-			}
-			if tt.wantHTMX {
-				versionedStaticAssetURL(t, body, "htmx.min.js")
-				if !strings.Contains(body, `<meta name="htmx-config"`) {
-					t.Fatalf("htmx page missing CSP-safe htmx config:\n%s", body)
-				}
-			} else if strings.Contains(body, `<meta name="htmx-config"`) {
-				t.Fatalf("non-htmx page rendered htmx config:\n%s", body)
-			}
-			if tt.wantHelper {
-				for _, helperAsset := range []string{"auto-refresh.js", "form-actions.js", "htmx-regions.js"} {
-					versionedStaticAssetURL(t, body, helperAsset)
-				}
-				if !strings.Contains(body, tt.wantHelperControl) {
-					t.Fatalf("test fixture did not render expected helper hook %q:\n%s", tt.wantHelperControl, body)
-				}
-			}
+			assertLayoutScripts(t, renderer, tt)
 		})
+	}
+}
+
+func assertLayoutScripts(t *testing.T, renderer *Renderer, tt layoutScriptCase) {
+	t.Helper()
+	var out strings.Builder
+	if err := renderer.Render(&out, tt.template, tt.data); err != nil {
+		t.Fatalf("Render(%s) error = %v", tt.template, err)
+	}
+	body := out.String()
+
+	if gotHTMX := strings.Contains(body, `/static/htmx.min.js?v=`); gotHTMX != tt.wantHTMX {
+		t.Fatalf("htmx script present = %v, want %v for %s:\n%s", gotHTMX, tt.wantHTMX, tt.template, body)
+	}
+	for _, helperAsset := range []string{"auto-refresh.js", "form-actions.js", "htmx-regions.js"} {
+		if gotHelper := strings.Contains(body, `/static/`+helperAsset+`?v=`); gotHelper != tt.wantHelper {
+			t.Fatalf("%s present = %v, want %v for %s:\n%s", helperAsset, gotHelper, tt.wantHelper, tt.template, body)
+		}
+	}
+	assertLayoutScriptMetadata(t, body, tt)
+}
+
+func assertLayoutScriptMetadata(t *testing.T, body string, tt layoutScriptCase) {
+	t.Helper()
+	if tt.wantHTMX {
+		versionedStaticAssetURL(t, body, "htmx.min.js")
+		if !strings.Contains(body, `<meta name="htmx-config"`) {
+			t.Fatalf("htmx page missing CSP-safe htmx config:\n%s", body)
+		}
+	} else if strings.Contains(body, `<meta name="htmx-config"`) {
+		t.Fatalf("non-htmx page rendered htmx config:\n%s", body)
+	}
+	if tt.wantHelper {
+		for _, helperAsset := range []string{"auto-refresh.js", "form-actions.js", "htmx-regions.js"} {
+			versionedStaticAssetURL(t, body, helperAsset)
+		}
+		if !strings.Contains(body, tt.wantHelperControl) {
+			t.Fatalf("test fixture did not render expected helper hook %q:\n%s", tt.wantHelperControl, body)
+		}
 	}
 }
 

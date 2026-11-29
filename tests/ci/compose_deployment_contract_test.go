@@ -258,39 +258,48 @@ func TestDockerComposeBackupServiceContract(t *testing.T) {
 	for _, name := range []string{"docker-compose.yml", "docker-compose.server.yml"} {
 		name := name
 		t.Run(name, func(t *testing.T) {
-			compose := readComposeContract(t, name)
-			backup := requireComposeService(t, compose, "packmon-backup")
-			postgres := requireComposeService(t, compose, "postgres")
-			server := requireComposeService(t, compose, "packmon-server")
-			if !reflect.DeepEqual(backup.Profiles, []string{"manual"}) || backup.Image != postgres.Image || !strings.Contains(backup.Image, "@sha256:") {
-				t.Fatalf("backup profile/image = %#v %q, postgres %q", backup.Profiles, backup.Image, postgres.Image)
-			}
-			wantPGEnv := []string{"PGDATABASE", "PGHOST", "PGPASSWORD", "PGPORT", "PGUSER"}
-			gotPGEnv := make([]string, 0, len(backup.Environment))
-			for key := range backup.Environment {
-				gotPGEnv = append(gotPGEnv, key)
-			}
-			slices.Sort(gotPGEnv)
-			if !reflect.DeepEqual(gotPGEnv, wantPGEnv) {
-				t.Fatalf("backup environment keys = %#v", gotPGEnv)
-			}
-			if len(backup.Volumes) != 1 || !strings.HasSuffix(backup.Volumes[0], ":/backups/packmon") {
-				t.Fatalf("backup volumes = %#v", backup.Volumes)
-			}
-			command := composeCommandText(t, backup.Command)
-			markers := []string{"install -d -m 0700", "pg_dump --format=custom", "pg_restore --list", "find /backups/packmon"}
-			last := -1
-			for _, marker := range markers {
-				at := strings.Index(command, marker)
-				if at <= last {
-					t.Fatalf("backup command marker %q missing or out of order: %q", marker, command)
-				}
-				last = at
-			}
-			if _, ok := server.DependsOn["packmon-backup"]; ok {
-				t.Fatal("server must not depend on backup")
-			}
+			assertComposeBackupService(t, name)
 		})
+	}
+}
+
+func assertComposeBackupService(t *testing.T, name string) {
+	t.Helper()
+	compose := readComposeContract(t, name)
+	backup := requireComposeService(t, compose, "packmon-backup")
+	postgres := requireComposeService(t, compose, "postgres")
+	server := requireComposeService(t, compose, "packmon-server")
+	if !reflect.DeepEqual(backup.Profiles, []string{"manual"}) || backup.Image != postgres.Image || !strings.Contains(backup.Image, "@sha256:") {
+		t.Fatalf("backup profile/image = %#v %q, postgres %q", backup.Profiles, backup.Image, postgres.Image)
+	}
+	wantPGEnv := []string{"PGDATABASE", "PGHOST", "PGPASSWORD", "PGPORT", "PGUSER"}
+	gotPGEnv := make([]string, 0, len(backup.Environment))
+	for key := range backup.Environment {
+		gotPGEnv = append(gotPGEnv, key)
+	}
+	slices.Sort(gotPGEnv)
+	if !reflect.DeepEqual(gotPGEnv, wantPGEnv) {
+		t.Fatalf("backup environment keys = %#v", gotPGEnv)
+	}
+	if len(backup.Volumes) != 1 || !strings.HasSuffix(backup.Volumes[0], ":/backups/packmon") {
+		t.Fatalf("backup volumes = %#v", backup.Volumes)
+	}
+	assertComposeBackupCommand(t, composeCommandText(t, backup.Command))
+	if _, ok := server.DependsOn["packmon-backup"]; ok {
+		t.Fatal("server must not depend on backup")
+	}
+}
+
+func assertComposeBackupCommand(t *testing.T, command string) {
+	t.Helper()
+	markers := []string{"install -d -m 0700", "pg_dump --format=custom", "pg_restore --list", "find /backups/packmon"}
+	last := -1
+	for _, marker := range markers {
+		at := strings.Index(command, marker)
+		if at <= last {
+			t.Fatalf("backup command marker %q missing or out of order: %q", marker, command)
+		}
+		last = at
 	}
 }
 
@@ -522,19 +531,7 @@ func TestDockerComposeRetentionDefaultsMatchDocumentedDefaults(t *testing.T) {
 		"PACKMON_AUDIT_RETENTION_INTERVAL":       "24h",
 	}
 	for _, name := range []string{"docker-compose.yml", "docker-compose.server.yml", "docker-compose.override.yml"} {
-		compose := readComposeContract(t, name)
-		for serviceName, service := range compose.Services {
-			for key, value := range service.Environment {
-				wantDefault, ok := documented[key]
-				if !ok {
-					continue
-				}
-				want := "${" + key + ":-" + wantDefault + "}"
-				if value != want && value != wantDefault {
-					t.Fatalf("%s %s %s = %q, want documented default %q", name, serviceName, key, value, want)
-				}
-			}
-		}
+		assertComposeRetentionDefaults(t, name, documented)
 	}
 	// The local base file spells the defaults out; keep the two
 	// metadata-retention entries present so the check above has teeth.
@@ -542,6 +539,23 @@ func TestDockerComposeRetentionDefaultsMatchDocumentedDefaults(t *testing.T) {
 	for _, key := range []string{"PACKMON_SCAN_LOG_RETENTION", "PACKMON_ADMIN_AUDIT_LOG_RETENTION"} {
 		if _, ok := base.Services["packmon-server"].Environment[key]; !ok {
 			t.Fatalf("docker-compose.yml packmon-server must set %s", key)
+		}
+	}
+}
+
+func assertComposeRetentionDefaults(t *testing.T, name string, documented map[string]string) {
+	t.Helper()
+	compose := readComposeContract(t, name)
+	for serviceName, service := range compose.Services {
+		for key, value := range service.Environment {
+			wantDefault, ok := documented[key]
+			if !ok {
+				continue
+			}
+			want := "${" + key + ":-" + wantDefault + "}"
+			if value != want && value != wantDefault {
+				t.Fatalf("%s %s %s = %q, want documented default %q", name, serviceName, key, value, want)
+			}
 		}
 	}
 }
@@ -555,31 +569,20 @@ func TestDockerignoreMirrorsGitignore(t *testing.T) {
 
 	gitignore := repoFile(t, ".gitignore")
 	dockerignore := repoFile(t, ".dockerignore")
-	normalize := func(pattern string) string {
-		return strings.TrimSuffix(strings.TrimPrefix(pattern, "/"), "/")
-	}
 	var dockerPatterns []string
 	for _, line := range strings.Split(dockerignore, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		dockerPatterns = append(dockerPatterns, normalize(line))
-	}
-	covered := func(pattern string) bool {
-		for _, docker := range dockerPatterns {
-			if docker == pattern || docker == "**/"+pattern || strings.HasPrefix(pattern, docker+"/") {
-				return true
-			}
-		}
-		return false
+		dockerPatterns = append(dockerPatterns, normalizeIgnorePattern(line))
 	}
 	for _, line := range strings.Split(gitignore, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if !covered(normalize(line)) {
+		if !dockerignoreCoversPattern(dockerPatterns, normalizeIgnorePattern(line)) {
 			t.Fatalf(".dockerignore does not exclude git-ignored pattern %q", line)
 		}
 	}
@@ -589,6 +592,19 @@ func TestDockerignoreMirrorsGitignore(t *testing.T) {
 	if !dockerignoreContains(dockerignore, "**/AGENTS.md") {
 		t.Fatal(".dockerignore must exclude AGENTS.md at every depth via **/AGENTS.md")
 	}
+}
+
+func normalizeIgnorePattern(pattern string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(pattern, "/"), "/")
+}
+
+func dockerignoreCoversPattern(dockerPatterns []string, pattern string) bool {
+	for _, docker := range dockerPatterns {
+		if docker == pattern || docker == "**/"+pattern || strings.HasPrefix(pattern, docker+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // TestInitSecretsRunsAsCheckoutOwner pins the native-Linux bootstrap fix:
@@ -639,6 +655,11 @@ func TestInitSecretsRunsAsCheckoutOwner(t *testing.T) {
 	})
 
 	// Every runtime stage's effective (last) USER instruction stays packmon.
+	assertRuntimeStagesUsePackmon(t)
+}
+
+func assertRuntimeStagesUsePackmon(t *testing.T) {
+	t.Helper()
 	for name, stage := range dockerfileRuntimeStages(t, repoFile(t, "Dockerfile")) {
 		lastUser := ""
 		for _, line := range shellCommandLines(stage) {

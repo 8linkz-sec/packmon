@@ -136,6 +136,12 @@ func TestF383RendererHelperBoundaries(t *testing.T) {
 		t.Fatal("default layout closures did not preserve their false/hidden defaults")
 	}
 
+	assertF383AssetsAndLabels(t)
+	assertF383AlertsAndAdvisories(t)
+}
+
+func assertF383AssetsAndLabels(t *testing.T) {
+	t.Helper()
 	assets := newStaticAssetVersions(fstest.MapFS{})
 	if got := assets.URL("../private"); got != "../private" {
 		t.Fatalf("URL(invalid path) = %q, want original path", got)
@@ -173,7 +179,10 @@ func TestF383RendererHelperBoundaries(t *testing.T) {
 	if got := readableTokenLabel("---"); got != "Unknown" {
 		t.Fatalf("readableTokenLabel(separators) = %q", got)
 	}
+}
 
+func assertF383AlertsAndAdvisories(t *testing.T) {
+	t.Helper()
 	success := adminAlertViewFor(map[string]any{"Variant": "success", "Dismissible": true})
 	if !success.Success || !success.Dismissible || success.ContainerClass != "pm-alert-success" {
 		t.Fatalf("success alert = %+v", success)

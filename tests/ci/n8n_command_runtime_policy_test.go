@@ -34,7 +34,12 @@ func TestN8NCommandRuntimePolicyContract(t *testing.T) {
 	if contract.Image != wantN8NCommandImage {
 		t.Fatalf("command runtime image = %q, want reviewed image %q", contract.Image, wantN8NCommandImage)
 	}
+	assertN8NCommandWorkflows(t)
+	assertN8NCommandRuntimeDocuments(t, contract)
+}
 
+func assertN8NCommandWorkflows(t *testing.T) {
+	t.Helper()
 	workflowPaths, err := filepath.Glob(filepath.Join("..", "..", "deploy", "n8n", "*.json"))
 	if err != nil {
 		t.Fatalf("glob n8n workflows: %v", err)
@@ -68,7 +73,10 @@ func TestN8NCommandRuntimePolicyContract(t *testing.T) {
 	if strings.Join(commandWorkflows, "\x00") != strings.Join(wantCommandWorkflows, "\x00") {
 		t.Fatalf("Execute Command workflows = %v, want exactly %v", commandWorkflows, wantCommandWorkflows)
 	}
+}
 
+func assertN8NCommandRuntimeDocuments(t *testing.T, contract n8nCommandRuntimeContract) {
+	t.Helper()
 	readme := normalizedN8NContractDocument(t, filepath.Join("..", "..", "deploy", "n8n", "README.md"))
 	for _, want := range []string{
 		contract.Image,
@@ -209,29 +217,12 @@ func consumeUniqueN8NJSONValue(decoder *json.Decoder) error {
 	}
 	switch delimiter {
 	case '{':
-		seen := make(map[string]struct{})
-		for decoder.More() {
-			keyToken, tokenErr := decoder.Token()
-			if tokenErr != nil {
-				return tokenErr
-			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return fmt.Errorf("object key has type %T, want string", keyToken)
-			}
-			if _, duplicate := seen[key]; duplicate {
-				return fmt.Errorf("duplicate JSON key %q", key)
-			}
-			seen[key] = struct{}{}
-			if err := consumeUniqueN8NJSONValue(decoder); err != nil {
-				return err
-			}
+		if err := consumeUniqueN8NJSONObject(decoder); err != nil {
+			return err
 		}
 	case '[':
-		for decoder.More() {
-			if err := consumeUniqueN8NJSONValue(decoder); err != nil {
-				return err
-			}
+		if err := consumeUniqueN8NJSONArray(decoder); err != nil {
+			return err
 		}
 	default:
 		return fmt.Errorf("unexpected JSON delimiter %q", delimiter)
@@ -243,6 +234,37 @@ func consumeUniqueN8NJSONValue(decoder *json.Decoder) error {
 	closingDelimiter, ok := closing.(json.Delim)
 	if !ok || (delimiter == '{' && closingDelimiter != '}') || (delimiter == '[' && closingDelimiter != ']') {
 		return fmt.Errorf("mismatched JSON delimiters %q and %v", delimiter, closing)
+	}
+	return nil
+}
+
+func consumeUniqueN8NJSONObject(decoder *json.Decoder) error {
+	seen := make(map[string]struct{})
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return fmt.Errorf("object key has type %T, want string", keyToken)
+		}
+		if _, duplicate := seen[key]; duplicate {
+			return fmt.Errorf("duplicate JSON key %q", key)
+		}
+		seen[key] = struct{}{}
+		if err := consumeUniqueN8NJSONValue(decoder); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func consumeUniqueN8NJSONArray(decoder *json.Decoder) error {
+	for decoder.More() {
+		if err := consumeUniqueN8NJSONValue(decoder); err != nil {
+			return err
+		}
 	}
 	return nil
 }

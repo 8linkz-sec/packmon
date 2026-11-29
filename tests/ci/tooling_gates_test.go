@@ -115,7 +115,13 @@ func TestWebAssetAndOpenAPILintScriptsArePinned(t *testing.T) {
 	if err := json.Unmarshal([]byte(readRepoFile(t, "package.json")), &pkg); err != nil {
 		t.Fatalf("parse package.json: %v", err)
 	}
+	assertWebLintScripts(t, pkg.Scripts)
+	assertWebLintDependencyPins(t, pkg.DevDependencies)
+	assertWebLintConfigMarkers(t)
+}
 
+func assertWebLintScripts(t *testing.T, scripts map[string]string) {
+	t.Helper()
 	scriptMarkers := map[string][]string{
 		// tailwind.config.js was removed: Tailwind v4 keeps design tokens in
 		// tailwind.input.css (@theme). theme-init.js took its place in the lint set.
@@ -138,7 +144,7 @@ func TestWebAssetAndOpenAPILintScriptsArePinned(t *testing.T) {
 		},
 	}
 	for scriptName, markers := range scriptMarkers {
-		script, ok := pkg.Scripts[scriptName]
+		script, ok := scripts[scriptName]
 		if !ok {
 			t.Fatalf("package.json missing script %q", scriptName)
 		}
@@ -148,14 +154,17 @@ func TestWebAssetAndOpenAPILintScriptsArePinned(t *testing.T) {
 			}
 		}
 	}
+}
 
+func assertWebLintDependencyPins(t *testing.T, dependencies map[string]string) {
+	t.Helper()
 	for name, wantVersion := range map[string]string{
 		"@eslint/js":   "10.0.1",
 		"@redocly/cli": "2.80.0",
 		"eslint":       "10.15.0",
 		"stylelint":    "18.0.0",
 	} {
-		if got := pkg.DevDependencies[name]; got != wantVersion {
+		if got := dependencies[name]; got != wantVersion {
 			t.Fatalf("package.json devDependency %s = %q, want %q", name, got, wantVersion)
 		}
 	}
@@ -169,16 +178,19 @@ func TestWebAssetAndOpenAPILintScriptsArePinned(t *testing.T) {
 		t.Fatalf("parse package-lock.json: %v", err)
 	}
 	for name, wantVersion := range map[string]string{
-		"node_modules/@eslint/js":   pkg.DevDependencies["@eslint/js"],
-		"node_modules/@redocly/cli": pkg.DevDependencies["@redocly/cli"],
-		"node_modules/eslint":       pkg.DevDependencies["eslint"],
-		"node_modules/stylelint":    pkg.DevDependencies["stylelint"],
+		"node_modules/@eslint/js":   dependencies["@eslint/js"],
+		"node_modules/@redocly/cli": dependencies["@redocly/cli"],
+		"node_modules/eslint":       dependencies["eslint"],
+		"node_modules/stylelint":    dependencies["stylelint"],
 	} {
 		if got := packageLock.Packages[name].Version; got != wantVersion {
 			t.Fatalf("package-lock.json %s version = %q, want %q", name, got, wantVersion)
 		}
 	}
+}
 
+func assertWebLintConfigMarkers(t *testing.T) {
+	t.Helper()
 	eslintConfig := readRepoFile(t, "eslint.config.mjs")
 	for _, want := range []string{
 		`import js from "@eslint/js";`,

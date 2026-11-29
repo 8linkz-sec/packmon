@@ -18,7 +18,14 @@ func TestDeveloperRequirementsAreDocumentedAndScripted(t *testing.T) {
 		t.Fatalf("read requirements file: %v", err)
 	}
 	requirements := string(requirementsData)
+	assertDeveloperRequirementVersions(t, requirements)
+	assertPackageEngineRequirements(t, root, requirements)
+	assertDeveloperReadmeRequirements(t, root)
+	assertRequirementScripts(t, root)
+}
 
+func assertDeveloperRequirementVersions(t *testing.T, requirements string) {
+	t.Helper()
 	patchedGoVersion := moduleToolchainGoVersion(t)
 	for _, want := range []string{
 		"packmon|packmon|full|true|any|manual|",
@@ -50,7 +57,10 @@ func TestDeveloperRequirementsAreDocumentedAndScripted(t *testing.T) {
 			t.Fatalf("full profile must not include developer/server requirement %q", forbidden)
 		}
 	}
+}
 
+func assertPackageEngineRequirements(t *testing.T, root, requirements string) {
+	t.Helper()
 	var pkg struct {
 		Engines map[string]string `json:"engines"`
 	}
@@ -67,7 +77,10 @@ func TestDeveloperRequirementsAreDocumentedAndScripted(t *testing.T) {
 	if !strings.Contains(requirements, "npm|npm|web,sbom,dev|true|"+pkg.Engines["npm"]+"|manual|") {
 		t.Fatalf("requirements file does not mirror package.json npm engine %q", pkg.Engines["npm"])
 	}
+}
 
+func assertDeveloperReadmeRequirements(t *testing.T, root string) {
+	t.Helper()
 	readmeData, err := os.ReadFile(filepath.Join(root, "README.md")) //nolint:gosec // static repository fixture path.
 	if err != nil {
 		t.Fatalf("read README.md: %v", err)
@@ -122,7 +135,10 @@ func TestDeveloperRequirementsAreDocumentedAndScripted(t *testing.T) {
 			t.Fatalf("release-binary Quick Start must not require source checkout helper %q", forbidden)
 		}
 	}
+}
 
+func assertRequirementScripts(t *testing.T, root string) {
+	t.Helper()
 	for _, rel := range []string{
 		filepath.Join("scripts", "check-requirements.sh"),
 		filepath.Join("scripts", "bootstrap.sh"),
