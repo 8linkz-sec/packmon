@@ -444,64 +444,7 @@ func TestCheckRemoteChunksRequestsAtServerLimit(t *testing.T) {
 	requestErrCh := make(chan string, 1)
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req domain.ScanRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			requestErrCh <- "decode request: " + err.Error()
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		requestSizes <- len(req.Packages)
-		call := calls.Add(1)
-		switch call {
-		case 1:
-			if len(req.Packages) != checkcontract.MaxPackagesPerCheck {
-				requestErrCh <- fmt.Sprintf("first chunk packages = %d, want %d", len(req.Packages), checkcontract.MaxPackagesPerCheck)
-				http.Error(w, "bad chunk", http.StatusBadRequest)
-				return
-			}
-			writeJSONForScannerTest(t, w, domain.ScanResult{
-				ScanID:        "chunk-1",
-				Mode:          "remote",
-				ScannedAt:     time.Now().UTC(),
-				FindingsCount: 1,
-				Findings: []domain.Finding{{
-					Name:       "pkg-1",
-					Version:    "1.0.0",
-					Ecosystem:  domain.EcosystemNPM,
-					Type:       domain.FindingTypeVulnerability,
-					Severity:   domain.SeverityLow,
-					AdvisoryID: "GHSA-chunk-1",
-				}},
-				FeedStatus:   "healthy",
-				FeedVersions: map[string]string{"osv": "snapshot-1"},
-			})
-		case 2:
-			if len(req.Packages) != 1 {
-				requestErrCh <- fmt.Sprintf("second chunk packages = %d, want 1", len(req.Packages))
-				http.Error(w, "bad chunk", http.StatusBadRequest)
-				return
-			}
-			writeJSONForScannerTest(t, w, domain.ScanResult{
-				ScanID:           "chunk-2",
-				Mode:             "remote",
-				ScannedAt:        time.Now().UTC(),
-				FindingsCount:    1,
-				FindingsBlocking: true,
-				Findings: []domain.Finding{{
-					Name:       "pkg-" + strconv.Itoa(checkcontract.MaxPackagesPerCheck),
-					Version:    "1.0.0",
-					Ecosystem:  domain.EcosystemNPM,
-					Type:       domain.FindingTypeVulnerability,
-					Severity:   domain.SeverityCritical,
-					AdvisoryID: "GHSA-chunk-2",
-				}},
-				FeedStatus:   "degraded",
-				FeedVersions: map[string]string{"ghsa": "snapshot-2"},
-			})
-		default:
-			requestErrCh <- fmt.Sprintf("unexpected chunk request %d", call)
-			http.Error(w, "unexpected request", http.StatusBadRequest)
-		}
+		serveChunkLimitResponse(t, w, r, requestSizes, requestErrCh, &calls)
 	}))
 	defer ioutils.CloseSilently(server)
 
@@ -536,6 +479,67 @@ func TestCheckRemoteChunksRequestsAtServerLimit(t *testing.T) {
 	}
 	if !remoteBlocking {
 		t.Fatal("remoteBlocking = false, want true when any chunk reports blocking")
+	}
+}
+
+func serveChunkLimitResponse(t *testing.T, w http.ResponseWriter, r *http.Request, requestSizes chan<- int, requestErrCh chan<- string, calls *atomic.Int32) {
+	var req domain.ScanRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		requestErrCh <- "decode request: " + err.Error()
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	requestSizes <- len(req.Packages)
+	call := calls.Add(1)
+	switch call {
+	case 1:
+		if len(req.Packages) != checkcontract.MaxPackagesPerCheck {
+			requestErrCh <- fmt.Sprintf("first chunk packages = %d, want %d", len(req.Packages), checkcontract.MaxPackagesPerCheck)
+			http.Error(w, "bad chunk", http.StatusBadRequest)
+			return
+		}
+		writeJSONForScannerTest(t, w, domain.ScanResult{
+			ScanID:        "chunk-1",
+			Mode:          "remote",
+			ScannedAt:     time.Now().UTC(),
+			FindingsCount: 1,
+			Findings: []domain.Finding{{
+				Name:       "pkg-1",
+				Version:    "1.0.0",
+				Ecosystem:  domain.EcosystemNPM,
+				Type:       domain.FindingTypeVulnerability,
+				Severity:   domain.SeverityLow,
+				AdvisoryID: "GHSA-chunk-1",
+			}},
+			FeedStatus:   "healthy",
+			FeedVersions: map[string]string{"osv": "snapshot-1"},
+		})
+	case 2:
+		if len(req.Packages) != 1 {
+			requestErrCh <- fmt.Sprintf("second chunk packages = %d, want 1", len(req.Packages))
+			http.Error(w, "bad chunk", http.StatusBadRequest)
+			return
+		}
+		writeJSONForScannerTest(t, w, domain.ScanResult{
+			ScanID:           "chunk-2",
+			Mode:             "remote",
+			ScannedAt:        time.Now().UTC(),
+			FindingsCount:    1,
+			FindingsBlocking: true,
+			Findings: []domain.Finding{{
+				Name:       "pkg-" + strconv.Itoa(checkcontract.MaxPackagesPerCheck),
+				Version:    "1.0.0",
+				Ecosystem:  domain.EcosystemNPM,
+				Type:       domain.FindingTypeVulnerability,
+				Severity:   domain.SeverityCritical,
+				AdvisoryID: "GHSA-chunk-2",
+			}},
+			FeedStatus:   "degraded",
+			FeedVersions: map[string]string{"ghsa": "snapshot-2"},
+		})
+	default:
+		requestErrCh <- fmt.Sprintf("unexpected chunk request %d", call)
+		http.Error(w, "unexpected request", http.StatusBadRequest)
 	}
 }
 
@@ -587,13 +591,7 @@ func TestCheckRemoteChunksExactMultiplesAndThreePlusChunks(t *testing.T) {
 		AllowInsecureHTTP: true,
 		Timeout:           5 * time.Second,
 	})
-	tests := []struct {
-		name           string
-		packagePrefix  string
-		totalPackages  int
-		wantSizes      []int
-		wantFeedStatus string
-	}{
+	tests := []remoteChunkCase{
 		{
 			name:           "exact two chunk multiple",
 			packagePrefix:  "two-chunks",
@@ -612,80 +610,7 @@ func TestCheckRemoteChunksExactMultiplesAndThreePlusChunks(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			packages := make([]domain.Package, tt.totalPackages)
-			expectedPackages := make([]domain.Package, tt.totalPackages)
-			for i := range packages {
-				ecosystem := domain.EcosystemNPM
-				if i%2 != 0 {
-					ecosystem = domain.EcosystemPyPI
-				}
-				expectedPackages[i] = domain.Package{
-					Name:      fmt.Sprintf("%s-package-%05d", tt.packagePrefix, i),
-					Version:   fmt.Sprintf("1.%d.0", i),
-					Ecosystem: ecosystem,
-				}
-				packages[i] = expectedPackages[i]
-				packages[i].Dev = true
-				packages[i].Direct = true
-				packages[i].Via = []string{"client-only"}
-			}
-			callsBefore := int(calls.Load())
-			remoteResult, err := scanner.checkRemoteResult(context.Background(), packages)
-			if err != nil {
-				t.Fatalf("checkRemoteResult() error = %v", err)
-			}
-			if got := int(calls.Load()) - callsBefore; got != len(tt.wantSizes) {
-				t.Fatalf("remote requests for case = %d, want exactly %d", got, len(tt.wantSizes))
-			}
-			flattenedPackages := make([]domain.Package, 0, len(expectedPackages))
-			start := 0
-			for chunkIndex, wantSize := range tt.wantSizes {
-				chunk := <-requestChunks
-				if len(chunk) != wantSize {
-					t.Fatalf("chunk %d size = %d, want %d", chunkIndex, len(chunk), wantSize)
-				}
-				end := start + wantSize
-				if !reflect.DeepEqual(chunk, expectedPackages[start:end]) {
-					t.Fatalf("chunk %d identities/order do not match input range [%d:%d]", chunkIndex, start, end)
-				}
-				flattenedPackages = append(flattenedPackages, chunk...)
-				start = end
-			}
-			if !reflect.DeepEqual(flattenedPackages, expectedPackages) {
-				t.Fatal("flattened chunk identities/order do not exactly match the complete input")
-			}
-
-			if remoteResult.PreserveIdentity {
-				t.Fatal("chunked result PreserveIdentity = true, want merged result identity")
-			}
-			result := remoteResult.Result
-			wantFindings := make([]domain.Finding, 0, len(tt.wantSizes))
-			wantFeedVersions := make(map[string]string, len(tt.wantSizes))
-			for offset := range tt.wantSizes {
-				call := callsBefore + offset + 1
-				wantFindings = append(wantFindings, domain.Finding{
-					Name:       fmt.Sprintf("finding-%d", call),
-					Version:    "1.0.0",
-					Ecosystem:  domain.EcosystemNPM,
-					Type:       domain.FindingTypeVulnerability,
-					Severity:   domain.SeverityLow,
-					AdvisoryID: fmt.Sprintf("GHSA-chunk-%d", call),
-				})
-				key := fmt.Sprintf("feed-%d", call)
-				wantFeedVersions[key] = fmt.Sprintf("snapshot-%d", call)
-			}
-			if result.FindingsCount != len(wantFindings) || !reflect.DeepEqual(result.Findings, wantFindings) {
-				t.Fatalf("merged findings count/order = %d, %+v; want %d, %+v", result.FindingsCount, result.Findings, len(wantFindings), wantFindings)
-			}
-			if !reflect.DeepEqual(result.FeedVersions, wantFeedVersions) {
-				t.Fatalf("merged feed versions = %+v, want %+v", result.FeedVersions, wantFeedVersions)
-			}
-			if result.FeedStatus != tt.wantFeedStatus {
-				t.Fatalf("feed status = %q, want worst status %q", result.FeedStatus, tt.wantFeedStatus)
-			}
-			if !result.FindingsBlocking {
-				t.Fatal("merged blocking = false, want true")
-			}
+			assertRemoteChunkCase(t, scanner, &calls, requestChunks, tt)
 		})
 	}
 
@@ -696,6 +621,105 @@ func TestCheckRemoteChunksExactMultiplesAndThreePlusChunks(t *testing.T) {
 	case err := <-requestErrs:
 		t.Fatal(err)
 	default:
+	}
+}
+
+type remoteChunkCase struct {
+	name           string
+	packagePrefix  string
+	totalPackages  int
+	wantSizes      []int
+	wantFeedStatus string
+}
+
+func makeRemoteChunkPackages(tt remoteChunkCase) ([]domain.Package, []domain.Package) {
+	packages := make([]domain.Package, tt.totalPackages)
+	expectedPackages := make([]domain.Package, tt.totalPackages)
+	for i := range packages {
+		ecosystem := domain.EcosystemNPM
+		if i%2 != 0 {
+			ecosystem = domain.EcosystemPyPI
+		}
+		expectedPackages[i] = domain.Package{
+			Name:      fmt.Sprintf("%s-package-%05d", tt.packagePrefix, i),
+			Version:   fmt.Sprintf("1.%d.0", i),
+			Ecosystem: ecosystem,
+		}
+		packages[i] = expectedPackages[i]
+		packages[i].Dev = true
+		packages[i].Direct = true
+		packages[i].Via = []string{"client-only"}
+	}
+	return packages, expectedPackages
+}
+
+func assertRemoteChunkCase(t *testing.T, scanner *Scanner, calls *atomic.Int32, requestChunks <-chan []domain.Package, tt remoteChunkCase) {
+	t.Helper()
+	packages, expectedPackages := makeRemoteChunkPackages(tt)
+	callsBefore := int(calls.Load())
+	remoteResult, err := scanner.checkRemoteResult(context.Background(), packages)
+	if err != nil {
+		t.Fatalf("checkRemoteResult() error = %v", err)
+	}
+	if got := int(calls.Load()) - callsBefore; got != len(tt.wantSizes) {
+		t.Fatalf("remote requests for case = %d, want exactly %d", got, len(tt.wantSizes))
+	}
+	assertRemoteChunkRequests(t, requestChunks, expectedPackages, tt)
+	if remoteResult.PreserveIdentity {
+		t.Fatal("chunked result PreserveIdentity = true, want merged result identity")
+	}
+	assertRemoteChunkResult(t, remoteResult.Result, tt, callsBefore)
+}
+
+func assertRemoteChunkRequests(t *testing.T, requestChunks <-chan []domain.Package, expectedPackages []domain.Package, tt remoteChunkCase) {
+	t.Helper()
+	flattenedPackages := make([]domain.Package, 0, len(expectedPackages))
+	start := 0
+	for chunkIndex, wantSize := range tt.wantSizes {
+		chunk := <-requestChunks
+		if len(chunk) != wantSize {
+			t.Fatalf("chunk %d size = %d, want %d", chunkIndex, len(chunk), wantSize)
+		}
+		end := start + wantSize
+		if !reflect.DeepEqual(chunk, expectedPackages[start:end]) {
+			t.Fatalf("chunk %d identities/order do not match input range [%d:%d]", chunkIndex, start, end)
+		}
+		flattenedPackages = append(flattenedPackages, chunk...)
+		start = end
+	}
+	if !reflect.DeepEqual(flattenedPackages, expectedPackages) {
+		t.Fatal("flattened chunk identities/order do not exactly match the complete input")
+	}
+}
+
+func assertRemoteChunkResult(t *testing.T, result domain.ScanResult, tt remoteChunkCase, callsBefore int) {
+	t.Helper()
+	wantFindings := make([]domain.Finding, 0, len(tt.wantSizes))
+	wantFeedVersions := make(map[string]string, len(tt.wantSizes))
+	for offset := range tt.wantSizes {
+		call := callsBefore + offset + 1
+		wantFindings = append(wantFindings, domain.Finding{
+			Name:       fmt.Sprintf("finding-%d", call),
+			Version:    "1.0.0",
+			Ecosystem:  domain.EcosystemNPM,
+			Type:       domain.FindingTypeVulnerability,
+			Severity:   domain.SeverityLow,
+			AdvisoryID: fmt.Sprintf("GHSA-chunk-%d", call),
+		})
+		key := fmt.Sprintf("feed-%d", call)
+		wantFeedVersions[key] = fmt.Sprintf("snapshot-%d", call)
+	}
+	if result.FindingsCount != len(wantFindings) || !reflect.DeepEqual(result.Findings, wantFindings) {
+		t.Fatalf("merged findings count/order = %d, %+v; want %d, %+v", result.FindingsCount, result.Findings, len(wantFindings), wantFindings)
+	}
+	if !reflect.DeepEqual(result.FeedVersions, wantFeedVersions) {
+		t.Fatalf("merged feed versions = %+v, want %+v", result.FeedVersions, wantFeedVersions)
+	}
+	if result.FeedStatus != tt.wantFeedStatus {
+		t.Fatalf("feed status = %q, want worst status %q", result.FeedStatus, tt.wantFeedStatus)
+	}
+	if !result.FindingsBlocking {
+		t.Fatal("merged blocking = false, want true")
 	}
 }
 

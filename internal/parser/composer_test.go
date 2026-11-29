@@ -121,28 +121,33 @@ func TestComposerParser_Parse(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			pkgs, err := NewComposerParser().Parse(strings.NewReader(tt.input))
-			if tt.wantErr {
-				if err == nil {
-					t.Fatal("expected error, got nil")
-				}
-			} else if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if len(pkgs) != tt.wantCount {
-				if tt.wantErr {
-					t.Fatalf("got %d packages, want %d (with error)", len(pkgs), tt.wantCount)
-				}
-				t.Fatalf("got %d packages, want %d", len(pkgs), tt.wantCount)
-			}
-			assertParsedPackages(t, pkgs, tt.wantPkgs, domain.EcosystemComposer)
-			for _, pkg := range pkgs {
-				if wantDev, ok := tt.wantDev[pkg.Name]; ok {
-					if pkg.Dev != wantDev {
-						t.Errorf("package %q Dev = %v, want %v", pkg.Name, pkg.Dev, wantDev)
-					}
-				}
-			}
+			assertComposerParseCase(t, tt.input, tt.wantCount, tt.wantPkgs, tt.wantDev, tt.wantErr)
 		})
+	}
+}
+
+func assertComposerParseCase(t *testing.T, input string, wantCount int, wantPkgs map[string]string, wantDev map[string]bool, wantErr bool) {
+	t.Helper()
+	pkgs, err := NewComposerParser().Parse(strings.NewReader(input))
+	if wantErr {
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+	} else if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(pkgs) != wantCount {
+		if wantErr {
+			t.Fatalf("got %d packages, want %d (with error)", len(pkgs), wantCount)
+		}
+		t.Fatalf("got %d packages, want %d", len(pkgs), wantCount)
+	}
+	assertParsedPackages(t, pkgs, wantPkgs, domain.EcosystemComposer)
+	for _, pkg := range pkgs {
+		if want, ok := wantDev[pkg.Name]; ok {
+			if pkg.Dev != want {
+				t.Errorf("package %q Dev = %v, want %v", pkg.Name, pkg.Dev, want)
+			}
+		}
 	}
 }

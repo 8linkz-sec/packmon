@@ -370,7 +370,13 @@ func TestScopedReadFailureBoundaries(t *testing.T) {
 }
 
 func TestRunHelperErrorAndInstallContracts(t *testing.T) {
-	ctx := context.Background()
+	assertRunOutputPathErrors(t)
+	assertRunInstallerVersions(t)
+	assertRunPythonInstallFailures(t)
+}
+
+func assertRunOutputPathErrors(t *testing.T) {
+	t.Helper()
 	detection := Detection{Ecosystem: domain.EcosystemNPM, DisplayPath: "package.json"}
 	if _, err := reserveUniqueOutputPath(filepath.Join(t.TempDir(), "missing"), detection, map[string]int{}, ""); err == nil {
 		t.Fatal("reserveUniqueOutputPath(missing parent) error = nil")
@@ -390,7 +396,11 @@ func TestRunHelperErrorAndInstallContracts(t *testing.T) {
 	if err := normalizeGeneratedSBOMFile(filepath.Join(t.TempDir(), "missing.json")); err == nil {
 		t.Fatal("normalizeGeneratedSBOMFile(missing) error = nil")
 	}
+}
 
+func assertRunInstallerVersions(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
 	defaultVenv, err := pythonToolVenvDir(Config{}, InstallSpec{Package: "cyclonedx-bom", ExpectedVersion: "7.3.0"})
 	if err != nil || !strings.Contains(defaultVenv, filepath.Join("packmon", "tools", "python", "cyclonedx-bom", "7.3.0")) {
 		t.Fatalf("pythonToolVenvDir(default cache) = %q, %v", defaultVenv, err)
@@ -414,7 +424,11 @@ func TestRunHelperErrorAndInstallContracts(t *testing.T) {
 	if !versionOutputContainsVersion("tool version v5.0.0 (build)", "v5.0.0") {
 		t.Fatal("versionOutputContainsVersion() missed an exact token")
 	}
+}
 
+func assertRunPythonInstallFailures(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
 	cacheParent := t.TempDir()
 	cacheFile := filepath.Join(cacheParent, "cache-file")
 	writeFile(t, cacheParent, "cache-file", "x")
@@ -444,6 +458,14 @@ func TestRunHelperErrorAndInstallContracts(t *testing.T) {
 }
 
 func TestRunEnvironmentAndPostInstallChecks(t *testing.T) {
+	assertRunPathEnvironment(t)
+	assertRunPostInstallFailures(t)
+	assertRunPythonPostInstallFailure(t)
+	assertRunSanitizedEnv(t)
+}
+
+func assertRunPathEnvironment(t *testing.T) {
+	t.Helper()
 	originalPath := os.Getenv("PATH")
 	t.Cleanup(func() { _ = os.Setenv("PATH", originalPath) })
 	if err := os.Setenv("PATH", ""); err != nil {
@@ -461,7 +483,10 @@ func TestRunEnvironmentAndPostInstallChecks(t *testing.T) {
 	if err := prependPythonToolPath(Config{ToolCacheDir: cache}, spec); err != nil || os.Getenv("PATH") != wantBin {
 		t.Fatalf("prependPythonToolPath(existing) changed PATH to %q, err %v", os.Getenv("PATH"), err)
 	}
+}
 
+func assertRunPostInstallFailures(t *testing.T) {
+	t.Helper()
 	installGen := &fakeGenerator{
 		tool:    "cyclonedx-npm",
 		install: InstallSpec{Package: "pkg", Source: "registry", Args: []string{"npm", "install", "pkg"}, CanAutoInstall: true},
@@ -510,7 +535,10 @@ func TestRunEnvironmentAndPostInstallChecks(t *testing.T) {
 	}, versionGen); err == nil || !strings.Contains(err.Error(), "required SBOM generator") {
 		t.Fatalf("ensureTool(post-install version mismatch) error = %v", err)
 	}
+}
 
+func assertRunPythonPostInstallFailure(t *testing.T) {
+	t.Helper()
 	pythonCacheFile := filepath.Join(t.TempDir(), "python-cache-file")
 	writeFile(t, filepath.Dir(pythonCacheFile), filepath.Base(pythonCacheFile), "x")
 	pythonGen := &fakeGenerator{
@@ -531,7 +559,10 @@ func TestRunEnvironmentAndPostInstallChecks(t *testing.T) {
 	}, pythonGen); err == nil || !strings.Contains(err.Error(), "tool cache") {
 		t.Fatalf("ensureTool(Python install failure) error = %v", err)
 	}
+}
 
+func assertRunSanitizedEnv(t *testing.T) {
+	t.Helper()
 	env := sanitizedCommandEnv([]string{"PATH=first", "Path=second", "invalid-without-equals"})
 	var pathValues []string
 	for _, kv := range env {
