@@ -25,6 +25,19 @@ func TestSystemSettingsMigration003ContractsAgainstPostgres(t *testing.T) {
 	mustExecMigrationTest(t, ctx, db, `INSERT INTO migration_003_sentinel VALUES (1, 'preserve-me')`)
 	applyEmbeddedMigrationForTest(t, ctx, db, 3, MigrationDirectionUp)
 
+	assertM003DefaultsAndValidValues(t, ctx, db)
+
+	assertM003InvalidSettingsRejected(t, ctx, db)
+
+	assertM003PopulatedDown(t, ctx, db)
+
+	assertM003RepeatedDownAndUp(t, ctx, db)
+
+	assertM003FailedDownRollback(t, ctx, db)
+}
+
+func assertM003DefaultsAndValidValues(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
 	t.Run("defaults_and_valid_values", func(t *testing.T) {
 		mustExecMigrationTest(t, ctx, db, `TRUNCATE system_settings`)
 		mustExecMigrationTest(t, ctx, db, `INSERT INTO system_settings DEFAULT VALUES`)
@@ -50,7 +63,10 @@ func TestSystemSettingsMigration003ContractsAgainstPostgres(t *testing.T) {
 			}
 		}
 	})
+}
 
+func assertM003InvalidSettingsRejected(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
 	t.Run("invalid_singleton_threshold_limits_and_nulls_are_rejected", func(t *testing.T) {
 		mustExecMigrationTest(t, ctx, db, `TRUNCATE system_settings`)
 		mustExecMigrationTest(t, ctx, db, `INSERT INTO system_settings DEFAULT VALUES`)
@@ -78,7 +94,10 @@ func TestSystemSettingsMigration003ContractsAgainstPostgres(t *testing.T) {
 			assertPostgresErrorCodeWithLabel(t, err, tc.code, tc.name)
 		}
 	})
+}
 
+func assertM003PopulatedDown(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
 	t.Run("044_down_precedes_populated_003_down", func(t *testing.T) {
 		mustExecMigrationTest(t, ctx, db, `TRUNCATE system_settings`)
 		mustExecMigrationTest(t, ctx, db, `INSERT INTO system_settings (block_threshold, rate_limit_per_minute, rate_limit_burst) VALUES ('HIGH', 17, 23)`)
@@ -99,7 +118,10 @@ func TestSystemSettingsMigration003ContractsAgainstPostgres(t *testing.T) {
 		assertRelationExists(t, ctx, db, "system_settings", false)
 		assertSentinelPreserved(t, ctx, db, "migration_003_sentinel")
 	})
+}
 
+func assertM003RepeatedDownAndUp(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
 	t.Run("down_is_repeatable_and_up_recreates_an_empty_table", func(t *testing.T) {
 		applyEmbeddedMigrationForTest(t, ctx, db, 3, MigrationDirectionDown)
 		assertRelationExists(t, ctx, db, "system_settings", false)
@@ -113,7 +135,10 @@ func TestSystemSettingsMigration003ContractsAgainstPostgres(t *testing.T) {
 			t.Fatalf("recreated system_settings row count = %d, want 0", count)
 		}
 	})
+}
 
+func assertM003FailedDownRollback(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
 	t.Run("failed_down_rolls_back_and_records_dirty_metadata", func(t *testing.T) {
 		mustExecMigrationTest(t, ctx, db, `INSERT INTO system_settings (block_threshold, rate_limit_per_minute, rate_limit_burst) VALUES ('LOW', 9, 10)`)
 		down := embeddedMigrationFileForTest(t, 3, MigrationDirectionDown)
