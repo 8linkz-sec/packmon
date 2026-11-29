@@ -61,41 +61,7 @@ func (p *CocoaPodsParser) Parse(r io.Reader) ([]domain.Package, error) {
 	)
 
 	for scanner.Scan() {
-		line := scanner.Text()
-
-		var handled bool
-		state, handled = advanceCocoaPodsParseState(state, line)
-		if handled {
-			continue
-		}
-
-		if state.section == cocoaPodsSectionSpecRepos {
-			if podName, ok := parseCocoaPodsSpecRepoPackageLine(state.currentSpecRepo, line); ok {
-				specRepoSourceRefs[podName] = append(specRepoSourceRefs[podName], state.currentSpecRepo)
-			}
-			continue
-		}
-
-		if state.section == cocoaPodsSectionPods {
-			name, version, ok := parseCocoaPodsPodLine(line)
-			if !ok {
-				// This is either a sub-dependency line or a malformed line; skip it.
-				continue
-			}
-
-			key := name + "@" + version
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-
-			packages = append(packages, domain.Package{
-				Name:      name,
-				Version:   version,
-				Ecosystem: domain.EcosystemCocoaPods,
-			})
-			packageIndexes[name] = append(packageIndexes[name], len(packages)-1)
-		}
+		state, packages = appendCocoaPodsLine(state, scanner.Text(), packages, seen, packageIndexes, specRepoSourceRefs)
 	}
 
 	if err := scanner.Err(); err != nil {
@@ -118,6 +84,35 @@ func (p *CocoaPodsParser) Parse(r io.Reader) ([]domain.Package, error) {
 	}
 
 	return packages, retErr
+}
+
+func appendCocoaPodsLine(state cocoaPodsParseState, line string, packages []domain.Package, seen map[string]bool, packageIndexes map[string][]int, specRepoSourceRefs map[string][]string) (cocoaPodsParseState, []domain.Package) {
+	var handled bool
+	state, handled = advanceCocoaPodsParseState(state, line)
+	if handled {
+		return state, packages
+	}
+	if state.section == cocoaPodsSectionSpecRepos {
+		if podName, ok := parseCocoaPodsSpecRepoPackageLine(state.currentSpecRepo, line); ok {
+			specRepoSourceRefs[podName] = append(specRepoSourceRefs[podName], state.currentSpecRepo)
+		}
+		return state, packages
+	}
+	if state.section != cocoaPodsSectionPods {
+		return state, packages
+	}
+	name, version, ok := parseCocoaPodsPodLine(line)
+	if !ok {
+		return state, packages // Sub-dependency or malformed line.
+	}
+	key := name + "@" + version
+	if seen[key] {
+		return state, packages
+	}
+	seen[key] = true
+	packages = append(packages, domain.Package{Name: name, Version: version, Ecosystem: domain.EcosystemCocoaPods})
+	packageIndexes[name] = append(packageIndexes[name], len(packages)-1)
+	return state, packages
 }
 
 func advanceCocoaPodsParseState(state cocoaPodsParseState, line string) (cocoaPodsParseState, bool) {

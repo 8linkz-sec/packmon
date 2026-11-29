@@ -111,36 +111,40 @@ func actionsVersionCommentHints(root *yamlNode) map[string]string {
 	if jobs == nil || jobs.Kind != yamlMappingNode {
 		return hints
 	}
-	record := func(node *yamlNode) {
-		if node == nil || node.Kind != yamlScalarNode {
-			return
-		}
-		version := parseActionsVersionComment(node.LineComment)
-		if version == "" {
-			return
-		}
-		key := strings.TrimSpace(node.Value)
-		if _, exists := hints[key]; !exists {
-			hints[key] = version
-		}
-	}
 	for i := 1; i < len(jobs.Content); i += 2 {
-		job := jobs.Content[i]
-		if job.Kind != yamlMappingNode {
-			continue
-		}
-		record(yamlMappingValue(job, "uses"))
-		steps := yamlMappingValue(job, "steps")
-		if steps == nil || steps.Kind != yamlSequenceNode {
-			continue
-		}
-		for _, step := range steps.Content {
-			if step.Kind == yamlMappingNode {
-				record(yamlMappingValue(step, "uses"))
-			}
-		}
+		recordActionsJobHints(hints, jobs.Content[i])
 	}
 	return hints
+}
+
+func recordActionsJobHints(hints map[string]string, job *yamlNode) {
+	if job.Kind != yamlMappingNode {
+		return
+	}
+	recordActionsVersionHint(hints, yamlMappingValue(job, "uses"))
+	steps := yamlMappingValue(job, "steps")
+	if steps == nil || steps.Kind != yamlSequenceNode {
+		return
+	}
+	for _, step := range steps.Content {
+		if step.Kind == yamlMappingNode {
+			recordActionsVersionHint(hints, yamlMappingValue(step, "uses"))
+		}
+	}
+}
+
+func recordActionsVersionHint(hints map[string]string, node *yamlNode) {
+	if node == nil || node.Kind != yamlScalarNode {
+		return
+	}
+	version := parseActionsVersionComment(node.LineComment)
+	if version == "" {
+		return
+	}
+	key := strings.TrimSpace(node.Value)
+	if _, exists := hints[key]; !exists {
+		hints[key] = version
+	}
 }
 
 // yamlMappingValue returns the value node for key in a mapping node, or nil.
@@ -179,15 +183,26 @@ func isActionsVersionToken(token string) bool {
 	if idx := strings.IndexAny(core, "-+"); idx >= 0 {
 		suffix := core[idx+1:]
 		core = core[:idx]
-		if suffix == "" {
+		if !isActionsVersionSuffix(suffix) {
 			return false
 		}
-		for _, ch := range suffix {
-			if !isActionsVersionSuffixRune(ch) {
-				return false
-			}
+	}
+	return isActionsVersionCore(core)
+}
+
+func isActionsVersionSuffix(suffix string) bool {
+	if suffix == "" {
+		return false
+	}
+	for _, ch := range suffix {
+		if !isActionsVersionSuffixRune(ch) {
+			return false
 		}
 	}
+	return true
+}
+
+func isActionsVersionCore(core string) bool {
 	if core == "" {
 		return false
 	}

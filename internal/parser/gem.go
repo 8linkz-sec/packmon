@@ -49,93 +49,80 @@ func (p *GemParser) Ecosystem() domain.Ecosystem {
 // Only top-level entries under "specs:" are extracted (4-space indent, not 6+).
 func (p *GemParser) Parse(r io.Reader) ([]domain.Package, error) {
 	scanner := newLineScanner(r)
-
-	var (
-		packages   []domain.Package
-		errs       []string
-		inGEM      bool
-		inSpecs    bool
-		remotes    []string
-		lineNumber int
-	)
-
+	state := gemParseState{}
 	for scanner.Scan() {
-		lineNumber++
-		line := scanner.Text()
-
-		// Detect section boundaries. Sections in Gemfile.lock start at column 0
-		// with an uppercase identifier (GEM, PATH, GIT, PLATFORMS, DEPENDENCIES, etc.).
-		trimmed := strings.TrimSpace(line)
-
-		if trimmed == "" {
-			// Blank line can appear between sections; reset state.
-			inGEM = false
-			inSpecs = false
-			continue
-		}
-
-		// Top-level section header (no leading whitespace).
-		if len(line) > 0 && line[0] != ' ' && line[0] != '\t' {
-			inGEM = strings.TrimSpace(line) == "GEM"
-			inSpecs = false
-			continue
-		}
-
-		if inGEM && strings.HasPrefix(trimmed, "remote:") {
-			remotes = append(remotes, strings.TrimSpace(strings.TrimPrefix(trimmed, "remote:")))
-			continue
-		}
-
-		if inGEM && strings.TrimSpace(line) == "specs:" {
-			inSpecs = true
-			continue
-		}
-
-		if !inSpecs {
-			continue
-		}
-
-		// Inside GEM > specs. Only match 4-space-indented lines (top-level gems),
-		// not 6+ space lines (which are sub-dependencies).
-		matches := gemSpecLine.FindStringSubmatch(line)
-		if matches == nil {
-			// Could be a sub-dependency line (6-space indent) or other content; skip.
-			continue
-		}
-
-		name := matches[1]
-		version := matches[2]
-
-		if name == "" {
-			errs = append(errs, fmt.Sprintf("line %d: empty package name", lineNumber))
-			continue
-		}
-		if version == "" {
-			errs = append(errs, fmt.Sprintf("line %d: empty version", lineNumber))
-			continue
-		}
-
-		packages = append(packages, domain.Package{
-			Name:       name,
-			Version:    version,
-			Ecosystem:  domain.EcosystemGem,
-			SourceRefs: cleanSourceRefs(remotes...),
-		})
+		state.lineNumber++
+		state.consume(scanner.Text())
 	}
 
 	if err := scanner.Err(); err != nil {
 		scanErr := fmt.Errorf("gem: reading input: %w", err)
-		if len(packages) > 0 {
+		if len(state.packages) > 0 {
 			// Return partial results along with the error.
-			return packages, scanErr
+			return state.packages, scanErr
 		}
 		return nil, scanErr
 	}
 
 	var retErr error
-	if len(errs) > 0 {
-		retErr = fmt.Errorf("gem: %d entries skipped: %s", len(errs), strings.Join(errs, "; "))
+	if len(state.errs) > 0 {
+		retErr = fmt.Errorf("gem: %d entries skipped: %s", len(state.errs), strings.Join(state.errs, "; "))
 	}
 
-	return packages, retErr
+	return state.packages, retErr
+}
+
+type gemParseState struct {
+	packages   []domain.Package
+	errs       []string
+	inGEM      bool
+	inSpecs    bool
+	remotes    []string
+	lineNumber int
+}
+
+func (s *gemParseState) consume(line string) {
+	// Section headers in Gemfile.lock start at column zero.
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		s.inGEM, s.inSpecs = false, false
+		return
+	}
+	if len(line) > 0 && line[0] != ' ' && line[0] != '\t' {
+		s.inGEM = trimmed == "GEM"
+		s.inSpecs = false
+		return
+	}
+	if s.inGEM && strings.HasPrefix(trimmed, "remote:") {
+		s.remotes = append(s.remotes, strings.TrimSpace(strings.TrimPrefix(trimmed, "remote:")))
+		return
+	}
+	if s.inGEM && trimmed == "specs:" {
+		s.inSpecs = true
+		return
+	}
+	if s.inSpecs {
+		s.appendSpec(line)
+	}
+}
+
+func (s *gemParseState) appendSpec(line string) {
+	// Only 4-space entries are top-level gems; sub-dependencies are skipped.
+	matches := gemSpecLine.FindStringSubmatch(line)
+	if matches == nil {
+		return
+	}
+	name, version := matches[1], matches[2]
+	if name == "" {
+		s.errs = append(s.errs, fmt.Sprintf("line %d: empty package name", s.lineNumber))
+		return
+	}
+	if version == "" {
+		s.errs = append(s.errs, fmt.Sprintf("line %d: empty version", s.lineNumber))
+		return
+	}
+	s.packages = append(s.packages, domain.Package{
+		Name: name, Version: version, Ecosystem: domain.EcosystemGem,
+		SourceRefs: cleanSourceRefs(s.remotes...),
+	})
 }

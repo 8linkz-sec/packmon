@@ -212,7 +212,6 @@ func (p *RequirementsParser) Parse(r io.Reader) ([]domain.Package, error) {
 
 	lines, scanErr := readRequirementLogicalLines(r)
 	for _, logical := range lines {
-		lineNo := logical.lineNo
 		line := strings.TrimSpace(logical.text)
 
 		// Skip blank lines, comments, include/constraint directives, and pip
@@ -221,48 +220,14 @@ func (p *RequirementsParser) Parse(r io.Reader) ([]domain.Package, error) {
 			activeSourceRefs = updateRequirementSourceRefs(line, activeSourceRefs)
 			continue
 		}
-		if editable := parseEditableRequirement(line); editable != "" {
-			line = editable
-		}
-
-		// Strip inline comments.
-		if idx := strings.Index(line, " #"); idx >= 0 {
-			line = strings.TrimSpace(line[:idx])
-		}
-
-		// Strip environment markers (e.g. ; python_version >= "3.6").
-		if idx := strings.Index(line, ";"); idx >= 0 {
-			line = strings.TrimSpace(line[:idx])
-		}
-
-		// Strip extras (e.g. requests[security]).
-		if idx := strings.Index(line, "["); idx >= 0 {
-			bracket := strings.Index(line, "]")
-			if bracket > idx {
-				line = line[:idx] + line[bracket+1:]
-			}
-		}
-
-		name, version, pinned := parseRequirementLine(line)
-		if name == "" {
+		pkg, err, ok := parsePinnedRequirement(logical, activeSourceRefs)
+		if err != nil {
+			errs = append(errs, err)
 			continue
 		}
-
-		if !pinned {
-			errs = append(errs, fmt.Errorf("requirements.txt:%d: unpinned dependency", lineNo))
-			continue
+		if ok {
+			pkgs = append(pkgs, pkg)
 		}
-		if version == "" {
-			errs = append(errs, fmt.Errorf("requirements.txt:%d: empty pinned version", lineNo))
-			continue
-		}
-
-		pkgs = append(pkgs, domain.Package{
-			Name:       normalizePyName(name),
-			Version:    version,
-			Ecosystem:  domain.EcosystemPyPI,
-			SourceRefs: cleanSourceRefs(activeSourceRefs...),
-		})
 	}
 
 	if scanErr != nil {
@@ -270,6 +235,41 @@ func (p *RequirementsParser) Parse(r io.Reader) ([]domain.Package, error) {
 	}
 
 	return dedup(pkgs), joinErrors(errs)
+}
+
+func parsePinnedRequirement(logical requirementLogicalLine, sourceRefs []string) (domain.Package, error, bool) {
+	line := strings.TrimSpace(logical.text)
+	if editable := parseEditableRequirement(line); editable != "" {
+		line = editable
+	}
+	// Strip inline comments and environment markers.
+	if idx := strings.Index(line, " #"); idx >= 0 {
+		line = strings.TrimSpace(line[:idx])
+	}
+	if idx := strings.Index(line, ";"); idx >= 0 {
+		line = strings.TrimSpace(line[:idx])
+	}
+	// Strip extras (e.g. requests[security]).
+	if idx := strings.Index(line, "["); idx >= 0 {
+		bracket := strings.Index(line, "]")
+		if bracket > idx {
+			line = line[:idx] + line[bracket+1:]
+		}
+	}
+	name, version, pinned := parseRequirementLine(line)
+	if name == "" {
+		return domain.Package{}, nil, false
+	}
+	if !pinned {
+		return domain.Package{}, fmt.Errorf("requirements.txt:%d: unpinned dependency", logical.lineNo), false
+	}
+	if version == "" {
+		return domain.Package{}, fmt.Errorf("requirements.txt:%d: empty pinned version", logical.lineNo), false
+	}
+	return domain.Package{
+		Name: normalizePyName(name), Version: version, Ecosystem: domain.EcosystemPyPI,
+		SourceRefs: cleanSourceRefs(sourceRefs...),
+	}, nil, true
 }
 
 type requirementLogicalLine struct {
@@ -350,9 +350,13 @@ func updateRequirementSourceRefs(line string, current []string) []string {
 	case "--no-index":
 		return []string{"no-index"}
 	}
+	return updateRequirementSourceRefsEquals(fields[0], current)
+}
+
+func updateRequirementSourceRefsEquals(option string, current []string) []string {
 	for _, prefix := range []string{"--index-url=", "-i=", "--extra-index-url=", "--find-links=", "-f="} {
-		if strings.HasPrefix(fields[0], prefix) {
-			value := strings.TrimSpace(strings.TrimPrefix(fields[0], prefix))
+		if strings.HasPrefix(option, prefix) {
+			value := strings.TrimSpace(strings.TrimPrefix(option, prefix))
 			if value == "" {
 				return current
 			}
