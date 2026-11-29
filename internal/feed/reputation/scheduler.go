@@ -297,54 +297,7 @@ func (s *Scheduler) ScheduleReversingLabs(ctx context.Context, packages []domain
 			continue
 		}
 		admitted++
-
-		if !reputationpurl.SupportsReversingLabsPackage(rep.Ecosystem, rep.Name, rep.Version) {
-			rep.Status = "unsupported"
-			rep.NextCheckAt = nil
-			if err := s.store.UpsertPackageReputation(ctx, &rep); err != nil {
-				s.logger.Warn("failed to mark package reputation unsupported",
-					"ecosystem", rep.Ecosystem,
-					"name", rep.Name,
-					"source", rep.Source,
-					"error", err,
-				)
-			}
-			continue
-		}
-
-		queued, err := s.markPackageReputationDue(ctx, &rep)
-		if err != nil {
-			s.logger.Warn("failed to mark package reputation due",
-				"ecosystem", rep.Ecosystem,
-				"name", rep.Name,
-				"version", rep.Version,
-				"source", rep.Source,
-				"attempts", reversingLabsStoreAttempts,
-				"error", err,
-			)
-			continue
-		}
-		if !queued {
-			continue
-		}
-
-		job := &db.RefreshJob{
-			Ecosystem: rep.Ecosystem,
-			Name:      rep.Name,
-			Source:    db.ReputationSourceReversingLabs,
-			Priority:  db.RefreshPriorityUnknownPackage,
-			Status:    "pending",
-		}
-		if err := s.enqueueRefresh(ctx, job); err != nil {
-			s.logger.Warn("failed to enqueue package reputation refresh",
-				"ecosystem", rep.Ecosystem,
-				"name", rep.Name,
-				"version", rep.Version,
-				"source", rep.Source,
-				"attempts", reversingLabsStoreAttempts,
-				"error", err,
-			)
-		}
+		s.scheduleReversingLabsPackage(ctx, rep)
 	}
 
 	if skippedBudget > 0 {
@@ -352,6 +305,55 @@ func (s *Scheduler) ScheduleReversingLabs(ctx context.Context, packages []domain
 			"admitted", admitted,
 			"skipped", skippedBudget,
 			"budget", cfg.ReversingLabsMaxSchedulePerCheck,
+		)
+	}
+}
+
+func (s *Scheduler) scheduleReversingLabsPackage(ctx context.Context, rep db.PackageReputation) {
+	if !reputationpurl.SupportsReversingLabsPackage(rep.Ecosystem, rep.Name, rep.Version) {
+		rep.Status = "unsupported"
+		rep.NextCheckAt = nil
+		if err := s.store.UpsertPackageReputation(ctx, &rep); err != nil {
+			s.logger.Warn("failed to mark package reputation unsupported",
+				"ecosystem", rep.Ecosystem,
+				"name", rep.Name,
+				"source", rep.Source,
+				"error", err,
+			)
+		}
+		return
+	}
+
+	queued, err := s.markPackageReputationDue(ctx, &rep)
+	if err != nil {
+		s.logger.Warn("failed to mark package reputation due",
+			"ecosystem", rep.Ecosystem,
+			"name", rep.Name,
+			"version", rep.Version,
+			"source", rep.Source,
+			"attempts", reversingLabsStoreAttempts,
+			"error", err,
+		)
+		return
+	}
+	if !queued {
+		return
+	}
+	job := &db.RefreshJob{
+		Ecosystem: rep.Ecosystem,
+		Name:      rep.Name,
+		Source:    db.ReputationSourceReversingLabs,
+		Priority:  db.RefreshPriorityUnknownPackage,
+		Status:    "pending",
+	}
+	if err := s.enqueueRefresh(ctx, job); err != nil {
+		s.logger.Warn("failed to enqueue package reputation refresh",
+			"ecosystem", rep.Ecosystem,
+			"name", rep.Name,
+			"version", rep.Version,
+			"source", rep.Source,
+			"attempts", reversingLabsStoreAttempts,
+			"error", err,
 		)
 	}
 }

@@ -18,7 +18,7 @@ func BuildReversingLabsPURL(ecosystem, name, version string) (string, bool) {
 	ecosystem = strings.ToLower(strings.TrimSpace(ecosystem))
 	name = strings.TrimSpace(name)
 	version = strings.TrimSpace(version)
-	if name == "" || version == "" || len(name) > MaxPackageNameLength || len(version) > MaxPackageVersionLength {
+	if !validReversingLabsCoordinate(name, version) {
 		return "", false
 	}
 
@@ -33,6 +33,11 @@ func BuildReversingLabsPURL(ecosystem, name, version string) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+func validReversingLabsCoordinate(name, version string) bool {
+	return name != "" && version != "" &&
+		len(name) <= MaxPackageNameLength && len(version) <= MaxPackageVersionLength
 }
 
 func buildNPMPURL(name, escapedVersion string) (string, bool) {

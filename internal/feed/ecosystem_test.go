@@ -67,11 +67,7 @@ func TestFeedEcosystemMapsNeverYieldInventoryOnlyEcosystems(t *testing.T) {
 		"ghsa":    ghsaEcosystemMap,
 		"openssf": openssfEcosystemMap,
 	} {
-		for feedName, ecosystem := range m {
-			if !ecosystem.ScanInput() {
-				t.Errorf("%s map entry %q -> %q is not a scan ecosystem", name, feedName, ecosystem)
-			}
-		}
+		assertFeedMapScanInputs(t, name, m)
 	}
 	for _, inventoryOnly := range []string{"docker", "chocolatey", "Chocolatey", "Docker"} {
 		if got, ok := MapOSVEcosystem(inventoryOnly); ok {
@@ -87,6 +83,15 @@ func TestFeedEcosystemMapsNeverYieldInventoryOnlyEcosystems(t *testing.T) {
 	for _, bucket := range OSVBucketEcosystems() {
 		if eco, ok := MapOSVEcosystem(bucket); !ok || !eco.ScanInput() {
 			t.Errorf("OSV bucket %q maps to %q (ok=%v), want a scan ecosystem", bucket, eco, ok)
+		}
+	}
+}
+
+func assertFeedMapScanInputs(t *testing.T, name string, ecosystems map[string]domain.Ecosystem) {
+	t.Helper()
+	for feedName, ecosystem := range ecosystems {
+		if !ecosystem.ScanInput() {
+			t.Errorf("%s map entry %q -> %q is not a scan ecosystem", name, feedName, ecosystem)
 		}
 	}
 }

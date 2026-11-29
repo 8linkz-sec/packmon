@@ -1057,6 +1057,11 @@ func TestFetchCVSSErrorBranchesAndRetryHelpers(t *testing.T) {
 		t.Fatalf("fetchCVSS(500) error = %v", err)
 	}
 
+	assertNVDRetryWaitAndBounds(t)
+}
+
+func assertNVDRetryWaitAndBounds(t *testing.T) {
+	t.Helper()
 	now := time.Date(2026, 6, 28, 12, 0, 0, 0, time.UTC)
 	future := now.Add(3 * time.Second).Format(http.TimeFormat)
 	past := now.Add(-time.Second).Format(http.TimeFormat)

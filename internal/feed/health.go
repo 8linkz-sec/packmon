@@ -124,10 +124,7 @@ func OverallFeedStatus(statuses []db.FeedSyncStatus, opts HealthOptions) string 
 			return "degraded"
 		}
 	}
-	if !active {
-		if configuredOnly {
-			return "healthy"
-		}
+	if !active && !configuredOnly {
 		return "degraded"
 	}
 	return "healthy"

@@ -189,85 +189,8 @@ func (s *Syncer) Sync(ctx context.Context, store db.Store) (*feed.SyncResult, er
 	progress := nvdSyncProgress{}
 	operationErrors := nvdOperationErrorCollector{}
 	rateLimiter := nvdRequestRateLimiter{batchSize: batchSize}
-	afterCVE := ""
-
-	for {
-		cveIDs, err := store.FindUnknownSeverityCVEIDs(ctx, afterCVE, pageSize)
-		if err != nil {
-			return nil, fmt.Errorf("nvd: find unknown severity CVE IDs after %q: %w", afterCVE, err)
-		}
-		if len(cveIDs) == 0 {
-			if progress.total == 0 {
-				s.logger.Info("NVD enrichment: no UNKNOWN-severity CVEs found, nothing to do")
-			}
-			break
-		}
-
-		progress.total += len(cveIDs)
-		s.logger.Info("NVD enrichment: processing CVE page",
-			slog.String("after_cve", afterCVE),
-			slog.Int("page_cves", len(cveIDs)),
-			slog.Int("total_discovered", progress.total),
-		)
-
-		for _, cveID := range cveIDs {
-			if err := ctx.Err(); err != nil {
-				return nil, fmt.Errorf("nvd: context cancelled: %w", err)
-			}
-			if err := rateLimiter.waitBeforeRequest(ctx, s.logger, progress); err != nil {
-				return nil, err
-			}
-
-			score, severity, fetchErr := s.fetchCVSSWithRateLimitRetry(ctx, cveID, &rateLimiter)
-			var retryWaitErr *rateLimitRetryWaitError
-			if errors.As(fetchErr, &retryWaitErr) {
-				return nil, fetchErr
-			}
-			progress.processed++
-
-			if fetchErr != nil {
-				s.logger.Debug("NVD enrichment: failed to fetch CVE",
-					slog.String("cve_id", cveID),
-					slog.String("error", feed.SafeDiagnosticError(fetchErr)),
-				)
-				operationErrors.add(fmt.Errorf("fetch %s: %w", cveID, fetchErr))
-				// Counted separately from skipped: a CVE that NVD refused is a
-				// failure to retry later, not a CVE that legitimately carries
-				// no CVSS data. Folding both into one number told operators
-				// "completed, skipped=N" for a run that had hard errors.
-				progress.failed++
-				continue
-			}
-
-			updated, err := applyNVDSeverityUpdate(ctx, store, cveID, score, severity)
-			if err != nil {
-				s.logger.Warn("NVD enrichment: failed to update CVE",
-					slog.String("cve_id", cveID),
-					slog.String("error", feed.SafeDiagnosticError(err)),
-				)
-				operationErrors.add(fmt.Errorf("update %s: %w", cveID, err))
-				continue
-			}
-			if !updated {
-				if err := recordNVDNegativeLookup(ctx, store, cveID); err != nil {
-					s.logger.Warn("NVD enrichment: failed to record negative CVSS lookup",
-						slog.String("cve_id", cveID),
-						slog.String("error", feed.SafeDiagnosticError(err)),
-					)
-					operationErrors.add(fmt.Errorf("record negative lookup %s: %w", cveID, err))
-				}
-				progress.skipped++
-				continue
-			}
-			progress.updated++
-
-			s.logNVDProgress(progress)
-		}
-
-		afterCVE = cveIDs[len(cveIDs)-1]
-		if len(cveIDs) < pageSize {
-			break
-		}
+	if err := s.processNVDPages(ctx, store, pageSize, &rateLimiter, &progress, &operationErrors); err != nil {
+		return nil, err
 	}
 
 	// A run with per-CVE failures is not a completed run. Logging it at INFO
@@ -304,6 +227,93 @@ func (s *Syncer) Sync(ctx context.Context, store db.Store) (*feed.SyncResult, er
 		EntriesSynced: progress.updated,
 		EntriesTotal:  progress.total,
 	}, nil
+}
+
+func (s *Syncer) processNVDPages(ctx context.Context, store db.Store, pageSize int, rateLimiter *nvdRequestRateLimiter, progress *nvdSyncProgress, operationErrors *nvdOperationErrorCollector) error {
+	afterCVE := ""
+
+	for {
+		cveIDs, err := store.FindUnknownSeverityCVEIDs(ctx, afterCVE, pageSize)
+		if err != nil {
+			return fmt.Errorf("nvd: find unknown severity CVE IDs after %q: %w", afterCVE, err)
+		}
+		if len(cveIDs) == 0 {
+			if progress.total == 0 {
+				s.logger.Info("NVD enrichment: no UNKNOWN-severity CVEs found, nothing to do")
+			}
+			break
+		}
+
+		progress.total += len(cveIDs)
+		s.logger.Info("NVD enrichment: processing CVE page",
+			slog.String("after_cve", afterCVE),
+			slog.Int("page_cves", len(cveIDs)),
+			slog.Int("total_discovered", progress.total),
+		)
+
+		for _, cveID := range cveIDs {
+			if err := s.processNVDEntry(ctx, store, cveID, rateLimiter, progress, operationErrors); err != nil {
+				return err
+			}
+		}
+
+		afterCVE = cveIDs[len(cveIDs)-1]
+		if len(cveIDs) < pageSize {
+			break
+		}
+	}
+	return nil
+}
+
+func (s *Syncer) processNVDEntry(ctx context.Context, store db.Store, cveID string, rateLimiter *nvdRequestRateLimiter, progress *nvdSyncProgress, operationErrors *nvdOperationErrorCollector) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("nvd: context cancelled: %w", err)
+	}
+	if err := rateLimiter.waitBeforeRequest(ctx, s.logger, *progress); err != nil {
+		return err
+	}
+
+	score, severity, fetchErr := s.fetchCVSSWithRateLimitRetry(ctx, cveID, rateLimiter)
+	var retryWaitErr *rateLimitRetryWaitError
+	if errors.As(fetchErr, &retryWaitErr) {
+		return fetchErr
+	}
+	progress.processed++
+
+	if fetchErr != nil {
+		s.logger.Debug("NVD enrichment: failed to fetch CVE",
+			slog.String("cve_id", cveID),
+			slog.String("error", feed.SafeDiagnosticError(fetchErr)),
+		)
+		operationErrors.add(fmt.Errorf("fetch %s: %w", cveID, fetchErr))
+		// A refusal is a failure to retry later, not a CVE without CVSS data.
+		progress.failed++
+		return nil
+	}
+
+	updated, err := applyNVDSeverityUpdate(ctx, store, cveID, score, severity)
+	if err != nil {
+		s.logger.Warn("NVD enrichment: failed to update CVE",
+			slog.String("cve_id", cveID),
+			slog.String("error", feed.SafeDiagnosticError(err)),
+		)
+		operationErrors.add(fmt.Errorf("update %s: %w", cveID, err))
+		return nil
+	}
+	if !updated {
+		if err := recordNVDNegativeLookup(ctx, store, cveID); err != nil {
+			s.logger.Warn("NVD enrichment: failed to record negative CVSS lookup",
+				slog.String("cve_id", cveID),
+				slog.String("error", feed.SafeDiagnosticError(err)),
+			)
+			operationErrors.add(fmt.Errorf("record negative lookup %s: %w", cveID, err))
+		}
+		progress.skipped++
+		return nil
+	}
+	progress.updated++
+	s.logNVDProgress(*progress)
+	return nil
 }
 
 type nvdSyncProgress struct {

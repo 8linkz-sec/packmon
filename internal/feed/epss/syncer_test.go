@@ -189,8 +189,13 @@ CVE-2024-9999,0.00010,0.12300
 	}
 
 	// Check first entry values.
+	assertParsedEPSSScore(t, store.entries)
+}
+
+func assertParsedEPSSScore(t *testing.T, entries []db.EPSSEntry) {
+	t.Helper()
 	found := false
-	for _, e := range store.entries {
+	for _, e := range entries {
 		if e.CVEID == "CVE-2021-44228" {
 			found = true
 			if e.Score != 0.97560 {
