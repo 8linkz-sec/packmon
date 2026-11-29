@@ -49,137 +49,23 @@ func TestNormalizeUnknownSeverityMigration005ValidRoundTripAgainstPostgres(t *te
 	applyEmbeddedMigrationForTest(t, ctx, db, 5, MigrationDirectionUp)
 
 	t.Run("up_converts_only_supported_legacy_rows", func(t *testing.T) {
-		for _, id := range []string{"OSV-MULTI", "OSV-CONFLICT", "OSV-RANGE"} {
-			var count int
-			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vulnerabilities WHERE id = $1`, id).Scan(&count); err != nil {
-				t.Fatalf("count converted vulnerability %s: %v", id, err)
-			}
-			if count != 0 {
-				t.Fatalf("converted vulnerability %s row count = %d, want 0", id, count)
-			}
-		}
-
-		var unknownSeverity string
-		if err := db.QueryRowContext(ctx, `SELECT severity FROM vulnerabilities WHERE id = 'OSV-MISSING'`).Scan(&unknownSeverity); err != nil {
-			t.Fatalf("read missing-key vulnerability: %v", err)
-		}
-		if unknownSeverity != "LOW" {
-			t.Fatalf("missing-key vulnerability severity = %q, want LOW", unknownSeverity)
-		}
-		var knownSeverity, knownUpdated string
-		if err := db.QueryRowContext(ctx, `SELECT severity, updated_at::text FROM vulnerabilities WHERE id = 'OSV-KNOWN'`).Scan(&knownSeverity, &knownUpdated); err != nil {
-			t.Fatalf("read known-severity vulnerability: %v", err)
-		}
-		if knownSeverity != "HIGH" || !strings.Contains(knownUpdated, "2024-05-05 05:05:05") {
-			t.Fatalf("known vulnerability = severity %q updated_at %q, want unchanged HIGH/2024-05-05", knownSeverity, knownUpdated)
-		}
-
-		type convertedFinding struct {
-			id, ecosystem, name string
-			versions            sql.NullString
-		}
-		want := []convertedFinding{
-			{id: "OSV-MULTI-0", ecosystem: "cargo", name: "bad-cargo", versions: sql.NullString{String: `["1.0.0"]`, Valid: true}},
-			{id: "OSV-MULTI-1", ecosystem: "pypi", name: "bad-python"},
-			{id: "OSV-MULTI-2", ecosystem: "maven", name: "bad-java", versions: sql.NullString{String: `["2.0.0"]`, Valid: true}},
-			{id: "OSV-MULTI-3", ecosystem: "gem", name: "bad-gem", versions: sql.NullString{String: `["3.0.0"]`, Valid: true}},
-			{id: "OSV-RANGE", ecosystem: "composer", name: "bad-composer"},
-		}
-		for _, expected := range want {
-			var ecosystem, name, riskType, severity, source, refs string
-			var versions sql.NullString
-			if err := db.QueryRowContext(ctx, `
-				SELECT ecosystem, name, versions::text, risk_type, severity, source, reference_urls::text
-				FROM malicious_findings WHERE id = $1`, expected.id).Scan(&ecosystem, &name, &versions, &riskType, &severity, &source, &refs); err != nil {
-				t.Fatalf("read converted finding %s: %v", expected.id, err)
-			}
-			if ecosystem != expected.ecosystem || name != expected.name || versions != expected.versions || riskType != "typosquatting" || severity != "CRITICAL" || source != "osv" || refs != `["https://example.test/one", "https://example.test/two"]` {
-				t.Fatalf("converted finding %s = ecosystem=%q name=%q versions=%v risk=%q severity=%q source=%q refs=%s; want ecosystem=%q name=%q versions=%v typosquatting/CRITICAL/osv/two refs",
-					expected.id, ecosystem, name, versions, riskType, severity, source, refs, expected.ecosystem, expected.name, expected.versions)
-			}
-		}
-
-		var conflictSummary, conflictDescription, conflictVersions string
-		if err := db.QueryRowContext(ctx, `SELECT summary, description, versions::text FROM malicious_findings WHERE id = 'OSV-CONFLICT'`).Scan(&conflictSummary, &conflictDescription, &conflictVersions); err != nil {
-			t.Fatalf("read converted conflicting finding: %v", err)
-		}
-		if conflictSummary != "supply chain conflict advisory" || conflictDescription != "new converted description" || conflictVersions != `["9.9.9"]` {
-			t.Fatalf("converted conflict = (%q, %q, %s), want migration values", conflictSummary, conflictDescription, conflictVersions)
-		}
+		migration005RoundTripConvertedLegacyRows(t, ctx, db, before, expectedBackups)
 	})
 
 	t.Run("backup_tables_match_pre_up_snapshots", func(t *testing.T) {
-		for backup, want := range expectedBackups {
-			got := snapshotWholeTable(t, ctx, db, backup)
-			if got != want {
-				t.Fatalf("backup %s snapshot mismatch\ngot:  %s\nwant: %s", backup, got, want)
-			}
-		}
+		migration005RoundTripBackupSnapshots(t, ctx, db, before, expectedBackups)
 	})
 
 	t.Run("down_restores_all_rows_and_preserves_post_up_rows", func(t *testing.T) {
-		seedMigration005ConflictingRollbackRows(t, ctx, db)
-		mustExecMigrationTest(t, ctx, db, `
-			INSERT INTO vulnerabilities (id, summary, severity, published, modified)
-			VALUES ('POST-UP', 'post-up vulnerability', 'HIGH', '2026-01-01Z', '2026-01-02Z')`)
-		mustExecMigrationTest(t, ctx, db, `
-			INSERT INTO malicious_findings (id, ecosystem, name, versions, source, risk_type, severity, summary, description, reference_urls, created_by)
-			VALUES ('POST-UP-FINDING', 'npm', 'post-up', '["1"]', 'manual-feed', 'malware', 'HIGH', 'post-up finding', 'keep', '["https://post.test"]', 'post-up')`)
-
-		applyEmbeddedMigrationForTest(t, ctx, db, 5, MigrationDirectionDown)
-		for table, want := range before {
-			got := snapshotMigration005OriginalRows(t, ctx, db, table)
-			if got != want {
-				t.Fatalf("restored %s snapshot mismatch\ngot:  %s\nwant: %s", table, got, want)
-			}
-		}
-		var postVulnerability, postFinding int
-		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vulnerabilities WHERE id = 'POST-UP' AND summary = 'post-up vulnerability' AND severity = 'HIGH'`).Scan(&postVulnerability); err != nil {
-			t.Fatalf("count post-up vulnerability: %v", err)
-		}
-		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM malicious_findings WHERE id = 'POST-UP-FINDING' AND description = 'keep'`).Scan(&postFinding); err != nil {
-			t.Fatalf("count post-up finding: %v", err)
-		}
-		if postVulnerability != 1 || postFinding != 1 {
-			t.Fatalf("post-up rows after down = vulnerability %d finding %d, want both 1", postVulnerability, postFinding)
-		}
+		migration005RoundTripDownRestoresRows(t, ctx, db, before, expectedBackups)
 	})
 
 	t.Run("restored_nonempty_sequences_generate_above_max", func(t *testing.T) {
-		mustExecMigrationTest(t, ctx, db, `INSERT INTO vulnerabilities (id, summary, severity, published, modified) VALUES ('SEQ-PARENT', 'sequence parent', 'HIGH', NOW(), NOW())`)
-		sequenceCases := []struct {
-			table, insertSQL string
-		}{
-			{table: "vulnerability_aliases", insertSQL: `INSERT INTO vulnerability_aliases (vulnerability_id, alias_id) VALUES ('SEQ-PARENT', 'SEQ-ALIAS') RETURNING id`},
-			{table: "vulnerability_sources", insertSQL: `INSERT INTO vulnerability_sources (vulnerability_id, source, source_id, raw_json) VALUES ('SEQ-PARENT', 'sequence', 'SEQ-SOURCE', '{}'::jsonb) RETURNING id`},
-			{table: "vulnerability_references", insertSQL: `INSERT INTO vulnerability_references (vulnerability_id, type, url, source) VALUES ('SEQ-PARENT', 'WEB', 'https://sequence.test', 'sequence') RETURNING id`},
-			{table: "affected_packages", insertSQL: `INSERT INTO affected_packages (vulnerability_id, ecosystem, name) VALUES ('SEQ-PARENT', 'npm', 'sequence-package') RETURNING id`},
-		}
-		for _, tc := range sequenceCases {
-			var beforeMax, generated int
-			if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM `+tc.table).Scan(&beforeMax); err != nil {
-				t.Fatalf("read max id from %s: %v", tc.table, err)
-			}
-			if err := db.QueryRowContext(ctx, tc.insertSQL).Scan(&generated); err != nil {
-				t.Fatalf("generate id for %s: %v", tc.table, err)
-			}
-			if generated <= beforeMax {
-				t.Fatalf("generated id for %s = %d, want above restored max %d", tc.table, generated, beforeMax)
-			}
-		}
+		migration005RoundTripRestoredSequences(t, ctx, db, before, expectedBackups)
 	})
 
 	t.Run("down_drops_backups_and_up_reapplies_cleanly", func(t *testing.T) {
-		assertMigration005BackupRelations(t, ctx, db, false)
-		applyEmbeddedMigrationForTest(t, ctx, db, 5, MigrationDirectionUp)
-		assertMigration005BackupRelations(t, ctx, db, true)
-		var severity string
-		if err := db.QueryRowContext(ctx, `SELECT severity FROM vulnerabilities WHERE id = 'OSV-MISSING'`).Scan(&severity); err != nil {
-			t.Fatalf("read normalized row after second up: %v", err)
-		}
-		if severity != "LOW" {
-			t.Fatalf("severity after second up = %q, want LOW", severity)
-		}
+		migration005RoundTripReapplyAfterDown(t, ctx, db, before, expectedBackups)
 	})
 }
 
@@ -221,6 +107,13 @@ func TestNormalizeUnknownSeverityMigration005MixedCategoriesRoundTripAgainstPost
 	before := snapshotMigration005Tables(t, ctx, db, migration005ApplicationTables)
 	applyEmbeddedMigrationForTest(t, ctx, db, 5, MigrationDirectionUp)
 
+	migration005AssertMixedBackups(t, ctx, db, before)
+	knownFalsePositive, generatedSnapshot := migration005AssertMixedUp(t, ctx, db)
+	migration005AssertMixedDown(t, ctx, db, before, knownFalsePositive, generatedSnapshot)
+}
+
+func migration005AssertMixedBackups(t *testing.T, ctx context.Context, db *sql.DB, before map[string]string) {
+	t.Helper()
 	for application, backup := range map[string]string{
 		"vulnerabilities":          "packmon_m005_vulnerabilities_backup",
 		"vulnerability_aliases":    "packmon_m005_vulnerability_aliases_backup",
@@ -233,7 +126,10 @@ func TestNormalizeUnknownSeverityMigration005MixedCategoriesRoundTripAgainstPost
 			t.Fatalf("%s does not exactly match pre-up %s\ngot:  %s\nwant: %s", backup, application, got, before[application])
 		}
 	}
+}
 
+func migration005AssertMixedUp(t *testing.T, ctx context.Context, db *sql.DB) (bool, string) {
+	t.Helper()
 	var vulnerabilityCount, childCount int
 	if err := db.QueryRowContext(ctx, `
 		SELECT
@@ -302,6 +198,11 @@ func TestNormalizeUnknownSeverityMigration005MixedCategoriesRoundTripAgainstPost
 	}
 	generatedSnapshot := snapshotQuery(t, ctx, db, `SELECT * FROM malicious_findings WHERE id LIKE 'OSV-MIXED-CATEGORIES%' ORDER BY id`)
 
+	return knownFalsePositive, generatedSnapshot
+}
+
+func migration005AssertMixedDown(t *testing.T, ctx context.Context, db *sql.DB, before map[string]string, knownFalsePositive bool, generatedSnapshot string) {
+	t.Helper()
 	applyEmbeddedMigrationForTest(t, ctx, db, 5, MigrationDirectionDown)
 	after := snapshotMigration005Tables(t, ctx, db, migration005ApplicationTables)
 	assertMigration005BackupRelations(t, ctx, db, false)
@@ -847,5 +748,144 @@ func assertMigration005BackupRelations(t *testing.T, ctx context.Context, db *sq
 	t.Helper()
 	for _, table := range migration005BackupTables {
 		assertRelationExists(t, ctx, db, table, want)
+	}
+}
+
+func migration005RoundTripConvertedLegacyRows(t *testing.T, ctx context.Context, db *sql.DB, before, expectedBackups map[string]string) {
+	for _, id := range []string{"OSV-MULTI", "OSV-CONFLICT", "OSV-RANGE"} {
+		var count int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vulnerabilities WHERE id = $1`, id).Scan(&count); err != nil {
+			t.Fatalf("count converted vulnerability %s: %v", id, err)
+		}
+		if count != 0 {
+			t.Fatalf("converted vulnerability %s row count = %d, want 0", id, count)
+		}
+	}
+
+	var unknownSeverity string
+	if err := db.QueryRowContext(ctx, `SELECT severity FROM vulnerabilities WHERE id = 'OSV-MISSING'`).Scan(&unknownSeverity); err != nil {
+		t.Fatalf("read missing-key vulnerability: %v", err)
+	}
+	if unknownSeverity != "LOW" {
+		t.Fatalf("missing-key vulnerability severity = %q, want LOW", unknownSeverity)
+	}
+	var knownSeverity, knownUpdated string
+	if err := db.QueryRowContext(ctx, `SELECT severity, updated_at::text FROM vulnerabilities WHERE id = 'OSV-KNOWN'`).Scan(&knownSeverity, &knownUpdated); err != nil {
+		t.Fatalf("read known-severity vulnerability: %v", err)
+	}
+	if knownSeverity != "HIGH" || !strings.Contains(knownUpdated, "2024-05-05 05:05:05") {
+		t.Fatalf("known vulnerability = severity %q updated_at %q, want unchanged HIGH/2024-05-05", knownSeverity, knownUpdated)
+	}
+
+	migration005AssertConvertedFindings(t, ctx, db)
+
+	var conflictSummary, conflictDescription, conflictVersions string
+	if err := db.QueryRowContext(ctx, `SELECT summary, description, versions::text FROM malicious_findings WHERE id = 'OSV-CONFLICT'`).Scan(&conflictSummary, &conflictDescription, &conflictVersions); err != nil {
+		t.Fatalf("read converted conflicting finding: %v", err)
+	}
+	if conflictSummary != "supply chain conflict advisory" || conflictDescription != "new converted description" || conflictVersions != `["9.9.9"]` {
+		t.Fatalf("converted conflict = (%q, %q, %s), want migration values", conflictSummary, conflictDescription, conflictVersions)
+	}
+}
+
+func migration005AssertConvertedFindings(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+	type convertedFinding struct {
+		id, ecosystem, name string
+		versions            sql.NullString
+	}
+	want := []convertedFinding{
+		{id: "OSV-MULTI-0", ecosystem: "cargo", name: "bad-cargo", versions: sql.NullString{String: `["1.0.0"]`, Valid: true}},
+		{id: "OSV-MULTI-1", ecosystem: "pypi", name: "bad-python"},
+		{id: "OSV-MULTI-2", ecosystem: "maven", name: "bad-java", versions: sql.NullString{String: `["2.0.0"]`, Valid: true}},
+		{id: "OSV-MULTI-3", ecosystem: "gem", name: "bad-gem", versions: sql.NullString{String: `["3.0.0"]`, Valid: true}},
+		{id: "OSV-RANGE", ecosystem: "composer", name: "bad-composer"},
+	}
+	for _, expected := range want {
+		var ecosystem, name, riskType, severity, source, refs string
+		var versions sql.NullString
+		if err := db.QueryRowContext(ctx, `
+				SELECT ecosystem, name, versions::text, risk_type, severity, source, reference_urls::text
+				FROM malicious_findings WHERE id = $1`, expected.id).Scan(&ecosystem, &name, &versions, &riskType, &severity, &source, &refs); err != nil {
+			t.Fatalf("read converted finding %s: %v", expected.id, err)
+		}
+		if ecosystem != expected.ecosystem || name != expected.name || versions != expected.versions || riskType != "typosquatting" || severity != "CRITICAL" || source != "osv" || refs != `["https://example.test/one", "https://example.test/two"]` {
+			t.Fatalf("converted finding %s = ecosystem=%q name=%q versions=%v risk=%q severity=%q source=%q refs=%s; want ecosystem=%q name=%q versions=%v typosquatting/CRITICAL/osv/two refs",
+				expected.id, ecosystem, name, versions, riskType, severity, source, refs, expected.ecosystem, expected.name, expected.versions)
+		}
+	}
+}
+
+func migration005RoundTripBackupSnapshots(t *testing.T, ctx context.Context, db *sql.DB, before, expectedBackups map[string]string) {
+	for backup, want := range expectedBackups {
+		got := snapshotWholeTable(t, ctx, db, backup)
+		if got != want {
+			t.Fatalf("backup %s snapshot mismatch\ngot:  %s\nwant: %s", backup, got, want)
+		}
+	}
+}
+
+func migration005RoundTripDownRestoresRows(t *testing.T, ctx context.Context, db *sql.DB, before, expectedBackups map[string]string) {
+	seedMigration005ConflictingRollbackRows(t, ctx, db)
+	mustExecMigrationTest(t, ctx, db, `
+			INSERT INTO vulnerabilities (id, summary, severity, published, modified)
+			VALUES ('POST-UP', 'post-up vulnerability', 'HIGH', '2026-01-01Z', '2026-01-02Z')`)
+	mustExecMigrationTest(t, ctx, db, `
+			INSERT INTO malicious_findings (id, ecosystem, name, versions, source, risk_type, severity, summary, description, reference_urls, created_by)
+			VALUES ('POST-UP-FINDING', 'npm', 'post-up', '["1"]', 'manual-feed', 'malware', 'HIGH', 'post-up finding', 'keep', '["https://post.test"]', 'post-up')`)
+
+	applyEmbeddedMigrationForTest(t, ctx, db, 5, MigrationDirectionDown)
+	for table, want := range before {
+		got := snapshotMigration005OriginalRows(t, ctx, db, table)
+		if got != want {
+			t.Fatalf("restored %s snapshot mismatch\ngot:  %s\nwant: %s", table, got, want)
+		}
+	}
+	var postVulnerability, postFinding int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vulnerabilities WHERE id = 'POST-UP' AND summary = 'post-up vulnerability' AND severity = 'HIGH'`).Scan(&postVulnerability); err != nil {
+		t.Fatalf("count post-up vulnerability: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM malicious_findings WHERE id = 'POST-UP-FINDING' AND description = 'keep'`).Scan(&postFinding); err != nil {
+		t.Fatalf("count post-up finding: %v", err)
+	}
+	if postVulnerability != 1 || postFinding != 1 {
+		t.Fatalf("post-up rows after down = vulnerability %d finding %d, want both 1", postVulnerability, postFinding)
+	}
+}
+
+func migration005RoundTripRestoredSequences(t *testing.T, ctx context.Context, db *sql.DB, before, expectedBackups map[string]string) {
+	mustExecMigrationTest(t, ctx, db, `INSERT INTO vulnerabilities (id, summary, severity, published, modified) VALUES ('SEQ-PARENT', 'sequence parent', 'HIGH', NOW(), NOW())`)
+	sequenceCases := []struct {
+		table, insertSQL string
+	}{
+		{table: "vulnerability_aliases", insertSQL: `INSERT INTO vulnerability_aliases (vulnerability_id, alias_id) VALUES ('SEQ-PARENT', 'SEQ-ALIAS') RETURNING id`},
+		{table: "vulnerability_sources", insertSQL: `INSERT INTO vulnerability_sources (vulnerability_id, source, source_id, raw_json) VALUES ('SEQ-PARENT', 'sequence', 'SEQ-SOURCE', '{}'::jsonb) RETURNING id`},
+		{table: "vulnerability_references", insertSQL: `INSERT INTO vulnerability_references (vulnerability_id, type, url, source) VALUES ('SEQ-PARENT', 'WEB', 'https://sequence.test', 'sequence') RETURNING id`},
+		{table: "affected_packages", insertSQL: `INSERT INTO affected_packages (vulnerability_id, ecosystem, name) VALUES ('SEQ-PARENT', 'npm', 'sequence-package') RETURNING id`},
+	}
+	for _, tc := range sequenceCases {
+		var beforeMax, generated int
+		if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM `+tc.table).Scan(&beforeMax); err != nil {
+			t.Fatalf("read max id from %s: %v", tc.table, err)
+		}
+		if err := db.QueryRowContext(ctx, tc.insertSQL).Scan(&generated); err != nil {
+			t.Fatalf("generate id for %s: %v", tc.table, err)
+		}
+		if generated <= beforeMax {
+			t.Fatalf("generated id for %s = %d, want above restored max %d", tc.table, generated, beforeMax)
+		}
+	}
+}
+
+func migration005RoundTripReapplyAfterDown(t *testing.T, ctx context.Context, db *sql.DB, before, expectedBackups map[string]string) {
+	assertMigration005BackupRelations(t, ctx, db, false)
+	applyEmbeddedMigrationForTest(t, ctx, db, 5, MigrationDirectionUp)
+	assertMigration005BackupRelations(t, ctx, db, true)
+	var severity string
+	if err := db.QueryRowContext(ctx, `SELECT severity FROM vulnerabilities WHERE id = 'OSV-MISSING'`).Scan(&severity); err != nil {
+		t.Fatalf("read normalized row after second up: %v", err)
+	}
+	if severity != "LOW" {
+		t.Fatalf("severity after second up = %q, want LOW", severity)
 	}
 }
