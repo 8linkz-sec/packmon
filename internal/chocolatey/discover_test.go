@@ -301,20 +301,25 @@ func TestCleanRelPathAcceptsLocalAndRejectsUnsafePaths(t *testing.T) {
 		{name: "absolute", input: absolute, wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := cleanRelPath(tt.input)
-			if tt.wantErr {
-				if err == nil || !strings.Contains(err.Error(), "escapes scan root") {
-					t.Fatalf("cleanRelPath(%q) = (%q, %v), want root-escape error", tt.input, got, err)
-				}
-				if filepath.IsAbs(tt.input) && strings.Contains(err.Error(), filepath.Dir(tt.input)) {
-					t.Fatalf("cleanRelPath(%q) error leaks host directory: %v", tt.input, err)
-				}
-				return
-			}
-			if err != nil || got != tt.want {
-				t.Fatalf("cleanRelPath(%q) = (%q, %v), want (%q, nil)", tt.input, got, err, tt.want)
-			}
+			assertCleanRelPath(t, tt.input, tt.want, tt.wantErr)
 		})
+	}
+}
+
+func assertCleanRelPath(t *testing.T, input, want string, wantErr bool) {
+	t.Helper()
+	got, err := cleanRelPath(input)
+	if wantErr {
+		if err == nil || !strings.Contains(err.Error(), "escapes scan root") {
+			t.Fatalf("cleanRelPath(%q) = (%q, %v), want root-escape error", input, got, err)
+		}
+		if filepath.IsAbs(input) && strings.Contains(err.Error(), filepath.Dir(input)) {
+			t.Fatalf("cleanRelPath(%q) error leaks host directory: %v", input, err)
+		}
+		return
+	}
+	if err != nil || got != want {
+		t.Fatalf("cleanRelPath(%q) = (%q, %v), want (%q, nil)", input, got, err, want)
 	}
 }
 

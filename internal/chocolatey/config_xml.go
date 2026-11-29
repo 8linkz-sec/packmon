@@ -53,81 +53,104 @@ func ParseConfigXML(r io.Reader, sourceFile string) ([]Package, error) {
 	decoder.Strict = true
 	decoder.CharsetReader = asciiCompatibleCharsetReader
 
-	// sawPackages records a <packages> section directly under <config>: only
-	// such a document has identified itself as a package list, so only its
-	// decoder errors are reported.
-	sawPackages := false
-	// sawRoot distinguishes the first document element from any later
-	// top-level element. A later root is an error only after the document has
-	// identified itself as a package list.
-	sawRoot := false
-	depth := 0
-	inPackages := false
-	packageDocumentRootClosed := false
-	var packages []Package
+	state := configXMLState{sourceFile: sourceFile}
 	for {
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			if !sawPackages {
+			if !state.sawPackages {
 				return nil, nil
 			}
-			return nil, fmt.Errorf("%s: invalid config.xml package list", sourceFile)
+			return nil, state.invalidPackageList()
 		}
-		switch t := token.(type) {
-		case xml.StartElement:
-			depth++
-			name := strings.ToLower(t.Name.Local)
-			if depth == 1 {
-				if sawRoot && sawPackages {
-					return nil, fmt.Errorf("%s: invalid config.xml package list", sourceFile)
-				}
-				sawRoot = true
-				if name != "config" {
-					return nil, nil
-				}
-				continue
-			}
-			if depth == 2 && name == "packages" {
-				inPackages = true
-				sawPackages = true
-				continue
-			}
-			if depth == 3 && inPackages && name == "package" {
-				for _, attr := range t.Attr {
-					if strings.EqualFold(attr.Name.Local, "name") {
-						if id, ok := normalizePackageID(attr.Value); ok {
-							packages = append(packages, Package{
-								Name:       id,
-								SourceFile: sourceFile,
-								SourceType: SourceConfigXML,
-								Flags:      []string{FlagUnpinned},
-							})
-						}
-						break
-					}
-				}
-			}
-		case xml.EndElement:
-			if depth == 2 && inPackages {
-				inPackages = false
-			}
-			if depth == 1 && sawPackages {
-				packageDocumentRootClosed = true
-			}
-			depth--
-		case xml.CharData:
-			if packageDocumentRootClosed && strings.TrimSpace(string(t)) != "" {
-				return nil, fmt.Errorf("%s: invalid config.xml package list", sourceFile)
-			}
+		ignore, err := state.consume(token)
+		if err != nil {
+			return nil, err
+		}
+		if ignore {
+			return nil, nil
 		}
 	}
-	if !sawPackages {
+	if !state.sawPackages {
 		return nil, nil
 	}
-	return packages, nil
+	return state.packages, nil
+}
+
+type configXMLState struct {
+	sourceFile                string
+	packages                  []Package
+	sawPackages               bool // Only a direct <config><packages> identifies a package list.
+	sawRoot                   bool // A later top-level element is an error only for package lists.
+	inPackages                bool
+	packageDocumentRootClosed bool
+	depth                     int
+}
+
+func (s *configXMLState) invalidPackageList() error {
+	return fmt.Errorf("%s: invalid config.xml package list", s.sourceFile)
+}
+
+func (s *configXMLState) consume(token xml.Token) (ignore bool, err error) {
+	switch t := token.(type) {
+	case xml.StartElement:
+		return s.startElement(t)
+	case xml.EndElement:
+		s.endElement()
+	case xml.CharData:
+		if s.packageDocumentRootClosed && strings.TrimSpace(string(t)) != "" {
+			return false, s.invalidPackageList()
+		}
+	}
+	return false, nil
+}
+
+func (s *configXMLState) startElement(element xml.StartElement) (bool, error) {
+	s.depth++
+	name := strings.ToLower(element.Name.Local)
+	if s.depth == 1 {
+		if s.sawRoot && s.sawPackages {
+			return false, s.invalidPackageList()
+		}
+		s.sawRoot = true
+		return name != "config", nil
+	}
+	if s.depth == 2 && name == "packages" {
+		s.inPackages = true
+		s.sawPackages = true
+	}
+	if s.depth == 3 && s.inPackages && name == "package" {
+		s.addPackage(element.Attr)
+	}
+	return false, nil
+}
+
+func (s *configXMLState) addPackage(attrs []xml.Attr) {
+	for _, attr := range attrs {
+		if strings.EqualFold(attr.Name.Local, "name") {
+			if id, ok := normalizePackageID(attr.Value); ok {
+				s.packages = append(s.packages, Package{
+					Name:       id,
+					SourceFile: s.sourceFile,
+					SourceType: SourceConfigXML,
+					Flags:      []string{FlagUnpinned},
+				})
+			}
+			break
+		}
+	}
+}
+
+func (s *configXMLState) endElement() {
+	if s.depth == 2 && s.inPackages {
+		s.inPackages = false
+	}
+	if s.depth == 1 && s.sawPackages {
+		s.packageDocumentRootClosed = true
+	}
+	s.depth--
 }
 
 // asciiCompatibleCharsetReader accepts XML encoding declarations that are

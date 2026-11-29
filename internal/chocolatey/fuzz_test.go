@@ -72,16 +72,21 @@ func FuzzParseScript(f *testing.F) {
 				t.Fatalf("ParseScript() error = %v", err)
 			}
 			for _, pkg := range pkgs {
-				if !packageIDPattern.MatchString(pkg.Name) || pkg.Name != strings.ToLower(pkg.Name) || pkg.Name == "all" {
-					t.Fatalf("invalid package id %q", pkg.Name)
-				}
-				if pkg.Version != "" && !versionPattern.MatchString(pkg.Version) {
-					t.Fatalf("invalid version %q", pkg.Version)
-				}
-				if (pkg.Version == "") != (len(pkg.Flags) == 1 && pkg.Flags[0] == FlagUnpinned) {
-					t.Fatalf("flags %v inconsistent with version %q", pkg.Flags, pkg.Version)
-				}
+				assertFuzzPackage(t, pkg)
 			}
 		}
 	})
+}
+
+func assertFuzzPackage(t *testing.T, pkg Package) {
+	t.Helper()
+	if !packageIDPattern.MatchString(pkg.Name) || pkg.Name != strings.ToLower(pkg.Name) || pkg.Name == "all" {
+		t.Fatalf("invalid package id %q", pkg.Name)
+	}
+	if pkg.Version != "" && !versionPattern.MatchString(pkg.Version) {
+		t.Fatalf("invalid version %q", pkg.Version)
+	}
+	if (pkg.Version == "") != (len(pkg.Flags) == 1 && pkg.Flags[0] == FlagUnpinned) {
+		t.Fatalf("flags %v inconsistent with version %q", pkg.Flags, pkg.Version)
+	}
 }

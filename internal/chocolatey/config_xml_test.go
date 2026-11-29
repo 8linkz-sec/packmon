@@ -136,51 +136,19 @@ func TestParseConfigXMLMalformedDocumentBoundaries(t *testing.T) {
 
 	t.Run("malformed config without packages is ignored", func(t *testing.T) {
 		t.Parallel()
-		for _, doc := range []string{
-			`<config><envs><`,
-			`<config><envs><env></envs></config>`,
-			`<config><group><packages><package name="ignored"`,
-		} {
-			packages, err := ParseConfigXML(strings.NewReader(doc), "config.xml")
-			if err != nil || packages != nil {
-				t.Fatalf("ParseConfigXML(%q) = (%+v, %v), want (nil, nil)", doc, packages, err)
-			}
-		}
+		assertMalformedUnrelatedConfigsIgnored(t)
 	})
 	t.Run("malformed package documents discard partial rows", func(t *testing.T) {
 		t.Parallel()
-		for _, doc := range []string{
-			`<config><packages><package name="partial"/>`,
-			`<config><packages><package name="partial"/></packages></config><`,
-		} {
-			packages, err := ParseConfigXML(strings.NewReader(doc), "config.xml")
-			if err == nil || packages != nil {
-				t.Fatalf("ParseConfigXML(%q) = (%+v, %v), want (nil, error)", doc, packages, err)
-			}
-			if got := err.Error(); got != "config.xml: invalid config.xml package list" || strings.Contains(got, "partial") {
-				t.Fatalf("ParseConfigXML() error = %q, want generic content-free error", got)
-			}
-		}
+		assertMalformedPackageListsDiscardRows(t)
 	})
 	t.Run("trailing whitespace remains valid", func(t *testing.T) {
 		t.Parallel()
-		names, err := configNames(t, "<config><packages><package name=\"kept\"/></packages></config> \r\n\t")
-		if err != nil {
-			t.Fatalf("ParseConfigXML() error = %v", err)
-		}
-		if got := strings.Join(names, " "); got != "kept" {
-			t.Fatalf("names = %q, want kept", got)
-		}
+		assertConfigPackageName(t, "<config><packages><package name=\"kept\"/></packages></config> \r\n\t", "kept")
 	})
 	t.Run("internal text remains ignored", func(t *testing.T) {
 		t.Parallel()
-		names, err := configNames(t, `<config>before<packages><package name="kept"/></packages>after</config>`)
-		if err != nil {
-			t.Fatalf("ParseConfigXML() error = %v", err)
-		}
-		if got := strings.Join(names, " "); got != "kept" {
-			t.Fatalf("names = %q, want kept", got)
-		}
+		assertConfigPackageName(t, `<config>before<packages><package name="kept"/></packages>after</config>`, "kept")
 	})
 	t.Run("trailing text on unrelated config remains ignored", func(t *testing.T) {
 		t.Parallel()
@@ -189,6 +157,47 @@ func TestParseConfigXMLMalformedDocumentBoundaries(t *testing.T) {
 			t.Fatalf("ParseConfigXML() = (%+v, %v), want (nil, nil)", packages, err)
 		}
 	})
+}
+
+func assertMalformedUnrelatedConfigsIgnored(t *testing.T) {
+	t.Helper()
+	for _, doc := range []string{
+		`<config><envs><`,
+		`<config><envs><env></envs></config>`,
+		`<config><group><packages><package name="ignored"`,
+	} {
+		packages, err := ParseConfigXML(strings.NewReader(doc), "config.xml")
+		if err != nil || packages != nil {
+			t.Fatalf("ParseConfigXML(%q) = (%+v, %v), want (nil, nil)", doc, packages, err)
+		}
+	}
+}
+
+func assertMalformedPackageListsDiscardRows(t *testing.T) {
+	t.Helper()
+	for _, doc := range []string{
+		`<config><packages><package name="partial"/>`,
+		`<config><packages><package name="partial"/></packages></config><`,
+	} {
+		packages, err := ParseConfigXML(strings.NewReader(doc), "config.xml")
+		if err == nil || packages != nil {
+			t.Fatalf("ParseConfigXML(%q) = (%+v, %v), want (nil, error)", doc, packages, err)
+		}
+		if got := err.Error(); got != "config.xml: invalid config.xml package list" || strings.Contains(got, "partial") {
+			t.Fatalf("ParseConfigXML() error = %q, want generic content-free error", got)
+		}
+	}
+}
+
+func assertConfigPackageName(t *testing.T, doc, want string) {
+	t.Helper()
+	names, err := configNames(t, doc)
+	if err != nil {
+		t.Fatalf("ParseConfigXML() error = %v", err)
+	}
+	if got := strings.Join(names, " "); got != want {
+		t.Fatalf("names = %q, want %s", got, want)
+	}
 }
 
 func TestParseConfigXMLRejectsNonWhitespaceAfterRoot(t *testing.T) {
