@@ -2126,6 +2126,46 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	}
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
+	tc := &postgresStoreEndToEndCase{t: t, store: store, ctx: ctx, now: now}
+	tc.vulnerabilityBasics()
+	tc.normalizedVulnerability()
+	tc.withdrawnVulnerability()
+	tc.unknownSeverity()
+	tc.vulnerabilityEnrichment()
+	tc.ghsaPackageRepair()
+	tc.ghsaMergedPackageRepair()
+	tc.maliciousFindings()
+	tc.manualAdvisories()
+	tc.feedSyncStatuses()
+	tc.feedConfigurations()
+	tc.systemSettings()
+	tc.apiKeys()
+	tc.adminAudit()
+	tc.packageCheckStatuses()
+	tc.packageReputations()
+	tc.scanLogs()
+	tc.packageSearch()
+	tc.dashboard()
+	tc.syncExport()
+	tc.sourceScopedDeletion()
+	tc.vulnerabilityDeletion()
+	tc.maliciousDeletion()
+}
+
+type postgresStoreEndToEndCase struct {
+	t     *testing.T
+	store *Store
+	ctx   context.Context
+	now   time.Time
+	vuln  *db.Vulnerability
+}
+
+func (tc *postgresStoreEndToEndCase) vulnerabilityBasics() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
+	now := tc.now
 	cvss := 9.8
 	vuln := &db.Vulnerability{
 		ID:            "GHSA-docker-0001",
@@ -2196,7 +2236,16 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if len(batchFindings) != 1 {
 		t.Fatalf("FindVulnerabilitiesBatch() len = %d, want one affected version", len(batchFindings))
 	}
+	tc.vuln = vuln
+}
 
+func (tc *postgresStoreEndToEndCase) normalizedVulnerability() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
+	now := tc.now
+	vuln := tc.vuln
 	normalizedVuln := &db.Vulnerability{
 		ID:        "PYSEC-normalized-0001",
 		Summary:   "normalized package vulnerability",
@@ -2243,7 +2292,15 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if len(stillHigh) != 1 || stillHigh[0].Severity != "HIGH" {
 		t.Fatalf("severity after lower-severity upsert = %+v, want preserved HIGH", stillHigh)
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) withdrawnVulnerability() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
+	now := tc.now
+	vuln := tc.vuln
 	withdrawnAt := now.Add(-30 * time.Minute)
 	withdrawn := *vuln
 	withdrawn.ID = "GHSA-withdrawn-0001"
@@ -2273,7 +2330,14 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if len(withdrawnBatch) != 0 {
 		t.Fatalf("FindVulnerabilitiesBatch(withdrawn) = %+v, want no active findings", withdrawnBatch)
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) unknownSeverity() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
+	vuln := tc.vuln
 	unknown := *vuln
 	unknown.ID = "GO-2026-9002"
 	unknown.Severity = "UNKNOWN"
@@ -2307,7 +2371,13 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if len(updated) != 1 || updated[0].Severity != "CRITICAL" {
 		t.Fatalf("updated findings = %+v, want CRITICAL", updated)
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) vulnerabilityEnrichment() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	if count, err := store.SetCISAKEV(ctx, []string{"CVE-2026-9001"}); err != nil || count != 1 {
 		t.Fatalf("SetCISAKEV() = %d, %v; want 1 nil", count, err)
 	}
@@ -2329,6 +2399,14 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if updated, cleared, err := store.ReplaceEPSSScores(ctx, []db.EPSSEntry{{CVEID: "CVE-2026-9002", Score: 0.42, Percentile: 0.77}}); err != nil || updated != 1 || cleared != 1 {
 		t.Fatalf("ReplaceEPSSScores() = %d, %d, %v; want 1 1 nil", updated, cleared, err)
 	}
+	tc.vulnCheckEnrichment()
+}
+
+func (tc *postgresStoreEndToEndCase) vulnCheckEnrichment() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	vulnCheckCVSS := 9.7
 	if count, err := store.EnrichVulnCheck(ctx, []db.VulnCheckEntry{{CVEID: "CVE-2026-9001", CVSSScore: &vulnCheckCVSS, ExploitExists: true, SourceURL: "https://vulncheck.example/CVE-2026-9001"}}); err != nil || count != 1 {
 		t.Fatalf("EnrichVulnCheck() = %d, %v; want 1 nil", count, err)
@@ -2339,7 +2417,14 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if count, err := store.PropagateSeverityViaAliases(ctx); err != nil || count != 0 {
 		t.Fatalf("PropagateSeverityViaAliases() = %d, %v; want 0 nil", count, err)
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) ghsaPackageRepair() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
+	now := tc.now
 	ghsaRepair := &db.Vulnerability{
 		ID:        "GHSA-repair-0001",
 		Summary:   "repair raw affected",
@@ -2376,7 +2461,14 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if !syncVulnerabilityExportContains(repairedExport.Vulnerabilities, "GHSA-repair-0001", false) {
 		t.Fatalf("ExportSync(after GHSA repair) missing repaired vulnerability row: %+v", repairedExport.Vulnerabilities)
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) ghsaMergedPackageRepair() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
+	now := tc.now
 	ghsaMergeRepair := &db.Vulnerability{
 		ID:        "GHSA-repair-merge-0001",
 		Summary:   "repair merged affected ranges",
@@ -2425,7 +2517,13 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if findings, err := store.FindVulnerabilities(ctx, "actions", "github/codeql-action", "v2.27.0"); err != nil || len(findings) != 1 {
 		t.Fatalf("FindVulnerabilities(vulnerable CodeQL Action v2) = %+v, %v; want one", findings, err)
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) maliciousFindings() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	if err := store.UpsertMaliciousFinding(ctx, &db.MaliciousFinding{
 		ID:            "MAL-docker-1",
 		Ecosystem:     "npm",
@@ -2479,6 +2577,14 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if len(maliciousBatch) != 2 {
 		t.Fatalf("FindMaliciousBatch() len = %d, want range hit and explicit hit", len(maliciousBatch))
 	}
+	tc.normalizedMaliciousFindings()
+}
+
+func (tc *postgresStoreEndToEndCase) normalizedMaliciousFindings() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	if err := store.UpsertMaliciousFinding(ctx, &db.MaliciousFinding{
 		ID:        "MAL-normalized-pypi",
 		Ecosystem: "pypi",
@@ -2492,7 +2598,7 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpsertMaliciousFinding(normalized pypi) error = %v", err)
 	}
-	malicious, err = store.FindMalicious(ctx, "pypi", "django", "4.2.11")
+	malicious, err := store.FindMalicious(ctx, "pypi", "django", "4.2.11")
 	if err != nil {
 		t.Fatalf("FindMalicious(normalized pypi) error = %v", err)
 	}
@@ -2528,7 +2634,13 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if len(listedMalicious) != 1 {
 		t.Fatalf("ListMaliciousFindings() len = %d, want 1", len(listedMalicious))
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) manualAdvisories() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	if err := store.UpsertManualAdvisory(ctx, &db.ManualAdvisory{
 		ID:          "manual:docker-vuln",
 		FindingType: "vulnerability",
@@ -2569,7 +2681,14 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if err := store.DeleteManualAdvisory(ctx, "manual:docker-mal"); err != nil {
 		t.Fatalf("DeleteManualAdvisory() error = %v", err)
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) feedSyncStatuses() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
+	now := tc.now
 	if err := store.UpsertFeedSyncStatus(ctx, &db.FeedSyncStatus{
 		FeedName:         "osv",
 		LastSyncStatus:   "success",
@@ -2614,6 +2733,15 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if status.LastSyncAt == nil || !status.LastSyncAt.Equal(now) {
 		t.Fatalf("rejected status LastSyncAt = %v, want preserved successful sync %v", status.LastSyncAt, now)
 	}
+	tc.feedSyncStatusAfterSuccess()
+}
+
+func (tc *postgresStoreEndToEndCase) feedSyncStatusAfterSuccess() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
+	now := tc.now
 	if err := store.UpsertFeedSyncStatus(ctx, &db.FeedSyncStatus{
 		FeedName:       "osv",
 		LastSyncStatus: "success",
@@ -2623,7 +2751,7 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpsertFeedSyncStatus(zero-entry success) error = %v", err)
 	}
-	status, err = store.GetFeedSyncStatus(ctx, "osv")
+	status, err := store.GetFeedSyncStatus(ctx, "osv")
 	if err != nil {
 		t.Fatalf("GetFeedSyncStatus(after zero-entry success) error = %v", err)
 	}
@@ -2644,7 +2772,13 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if len(statuses) == 0 {
 		t.Fatal("ListFeedSyncStatuses() returned no rows")
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) feedConfigurations() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	interval := 30 * time.Minute
 	if err := store.UpsertFeedConfig(ctx, &db.FeedConfig{FeedName: "vulncheck", Enabled: true, Mode: "self", SyncInterval: &interval, APIKey: "secret"}); err != nil {
 		t.Fatalf("UpsertFeedConfig() error = %v", err)
@@ -2666,7 +2800,14 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if err := store.DeleteFeedConfig(ctx, "vulncheck"); err != nil {
 		t.Fatalf("DeleteFeedConfig() error = %v", err)
 	}
+	tc.auditedFeedConfigurations()
+}
 
+func (tc *postgresStoreEndToEndCase) auditedFeedConfigurations() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	{
 		auditedInterval := 15 * time.Minute
 		if err := store.UpsertFeedConfigWithAudit(ctx,
@@ -2675,7 +2816,7 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 		); err != nil {
 			t.Fatalf("UpsertFeedConfigWithAudit() error = %v", err)
 		}
-		feedCfg, err = store.GetFeedConfig(ctx, "socket")
+		feedCfg, err := store.GetFeedConfig(ctx, "socket")
 		if err != nil {
 			t.Fatalf("GetFeedConfig(socket) error = %v", err)
 		}
@@ -2707,7 +2848,13 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 			t.Fatalf("latest audit after feed reset = %+v, want feed_config_reset", auditLog)
 		}
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) systemSettings() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	if err := store.UpsertSystemSettings(ctx, &db.SystemSettings{BlockThreshold: "HIGH", RateLimitPerMinute: 120, RateLimitBurst: 30}); err != nil {
 		t.Fatalf("UpsertSystemSettings() error = %v", err)
 	}
@@ -2738,7 +2885,13 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if settings == nil || settings.BlockThreshold != "LOW" || settings.RateLimitPerMinute != 240 || settings.RateLimitBurst != 40 {
 		t.Fatalf("settings after stale save = %+v, want concurrent LOW settings preserved", settings)
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) apiKeys() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	activeExpiry := time.Now().UTC().Add(time.Hour)
 	keyID, err := store.CreateAPIKey(ctx, "ci", "hash-ci", &activeExpiry)
 	if err != nil {
@@ -2768,6 +2921,14 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if len(keys) != 1 || keys[0].ID != keyID || keys[0].LastUsedAt == nil {
 		t.Fatalf("ListAPIKeys() = %+v, want touched key", keys)
 	}
+	tc.apiKeyRevocation(keyID)
+}
+
+func (tc *postgresStoreEndToEndCase) apiKeyRevocation(keyID int) {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	if err := store.RevokeAPIKey(ctx, keyID); err != nil {
 		t.Fatalf("RevokeAPIKey() error = %v", err)
 	}
@@ -2777,7 +2938,7 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if err := store.DeleteAPIKey(ctx, keyID); err != nil {
 		t.Fatalf("DeleteAPIKey() error = %v", err)
 	}
-	keys, err = store.ListAPIKeys(ctx)
+	keys, err := store.ListAPIKeys(ctx)
 	if err != nil {
 		t.Fatalf("ListAPIKeys(after delete) error = %v", err)
 	}
@@ -2809,7 +2970,13 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if err := store.DeleteAPIKey(ctx, unrevokedID); err == nil {
 		t.Fatal("DeleteAPIKey(unrevoked) error = nil, want not revoked")
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) adminAudit() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	if err := store.UpsertAdminAuth(ctx, "hash", true); err != nil {
 		t.Fatalf("UpsertAdminAuth() error = %v", err)
 	}
@@ -2839,7 +3006,13 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if auditLog[0].PreviousDigest != auditLog[1].RowDigest {
 		t.Fatalf("audit digest chain = %+v, want newest previous digest to match older row digest", auditLog)
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) packageCheckStatuses() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	lastPackageCheck := time.Now().UTC()
 	nextPackageCheck := lastPackageCheck.Add(24 * time.Hour)
 	if err := store.UpsertPackageCheckStatus(ctx, &db.PackageCheckStatus{
@@ -2868,7 +3041,13 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if checkStatus == nil || checkStatus.CheckCount != 3 || !strings.Contains(string(checkStatus.LastResult), `"score"`) || !strings.Contains(string(checkStatus.LastResult), "2") {
 		t.Fatalf("GetPackageCheckStatus() = %+v, want cumulative count and latest result", checkStatus)
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) packageReputations() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	queued, err := store.MarkPackageReputationDue(ctx, &db.PackageReputation{
 		Ecosystem: "npm", Name: "removed-pkg", Version: "1.0.0", Source: db.ReputationSourceReversingLabs,
 	})
@@ -2949,6 +3128,15 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if len(reputation) != 1 {
 		t.Fatalf("FindReputationFindings(after prune) len = %d, want removed finding retained", len(reputation))
 	}
+	tc.reputationSyncAndLifecycle(lastChecked, nextCheck)
+}
+
+func (tc *postgresStoreEndToEndCase) reputationSyncAndLifecycle(lastChecked, nextCheck time.Time) {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
+	now := tc.now
 	if err := store.UpsertPackageReputation(ctx, &db.PackageReputation{
 		Ecosystem:     "npm",
 		Name:          "benign-sync-pkg",
@@ -3015,7 +3203,14 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("ReplaceLifecycleProducts() error = %v", err)
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) scanLogs() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
+	now := tc.now
 	// scan_log.api_key_id carries a foreign key, so the identity columns need a
 	// real key rather than an invented ID.
 	scanKeyID, err := store.CreateAPIKey(ctx, "n8n-import", "hash-n8n-import", nil)
@@ -3050,7 +3245,14 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if recentScans[0].APIKeyID != scanKeyID || recentScans[0].APIKeyName != "n8n-import" {
 		t.Fatalf("ListRecentScans() API key identity = (%d,%q), want (%d,n8n-import)", recentScans[0].APIKeyID, recentScans[0].APIKeyName, scanKeyID)
 	}
+	tc.scanLogHistoryAfterKeyDeletion(scanKeyID, recentScans)
+}
 
+func (tc *postgresStoreEndToEndCase) scanLogHistoryAfterKeyDeletion(scanKeyID int, recentScans []db.ScanLogEntry) {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	// Permanent key deletion must not take scan history with it: migration 046
 	// relies on ON DELETE SET NULL to keep the row and clear only the reference.
 	if err := store.RevokeAPIKey(ctx, scanKeyID); err != nil {
@@ -3078,6 +3280,14 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if recentScans[0].ResultDigest != "sha256:abc123" {
 		t.Fatalf("ListRecentScans() result digest = %q, want sha256:abc123", recentScans[0].ResultDigest)
 	}
+	tc.scanTotalsAndTrends()
+}
+
+func (tc *postgresStoreEndToEndCase) scanTotalsAndTrends() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	scanTotals, err := store.ScanTotals(ctx)
 	if err != nil {
 		t.Fatalf("ScanTotals() error = %v", err)
@@ -3102,6 +3312,13 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if len(byDay) != 7 {
 		t.Fatalf("CountScansByDay() len = %d, want 7", len(byDay))
 	}
+}
+
+func (tc *postgresStoreEndToEndCase) packageSearch() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	search, err := store.SearchPackages(ctx, db.PackageSearchParams{Query: "left", Limit: 20})
 	if err != nil {
 		t.Fatalf("SearchPackages() error = %v", err)
@@ -3122,6 +3339,14 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if got, ok := packageSearchFindingTypes(maliciousSearch, "npm", "malicious-rep-pkg", "1.0.0"); !ok || got != "malicious" {
 		t.Fatalf("SearchPackages(malicious) finding types = (%q,%v), want malicious", got, ok)
 	}
+	tc.supplyChainAndLifecycleSearch()
+}
+
+func (tc *postgresStoreEndToEndCase) supplyChainAndLifecycleSearch() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	supplySearch, err := store.SearchPackages(ctx, db.PackageSearchParams{FindingType: "supply_chain_risk", Limit: 20})
 	if err != nil {
 		t.Fatalf("SearchPackages(supply_chain_risk) error = %v", err)
@@ -3150,6 +3375,13 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if got, ok := packageSearchFindingTypes(lifecycleSearch, "pypi", "django", "4.2.11"); !ok || got != "lifecycle" {
 		t.Fatalf("SearchPackages(lifecycle) finding types = (%q,%v), want lifecycle", got, ok)
 	}
+}
+
+func (tc *postgresStoreEndToEndCase) dashboard() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	dashboard, err := store.DashboardStats(ctx)
 	if err != nil {
 		t.Fatalf("DashboardStats() error = %v", err)
@@ -3167,6 +3399,13 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if len(recentVulns) == 0 {
 		t.Fatal("ListRecentVulnerabilities() returned no rows")
 	}
+}
+
+func (tc *postgresStoreEndToEndCase) syncExport() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	exported, err := store.ExportSync(ctx, db.SyncExportOptions{SnapshotAt: time.Now().UTC().Add(time.Minute), Limit: 100})
 	if err != nil {
 		t.Fatalf("ExportSync() error = %v", err)
@@ -3188,6 +3427,14 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 			t.Fatalf("ExportSync().Reputation leaked non-active reputation row %s: %+v", id, exported.Reputation)
 		}
 	}
+	tc.syncExportExclusionsAndSources(exported)
+}
+
+func (tc *postgresStoreEndToEndCase) syncExportExclusionsAndSources(exported *db.SyncExport) {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	excluded, err := store.ExportSync(ctx, db.SyncExportOptions{SnapshotAt: time.Now().UTC().Add(time.Minute), Limit: 1, ExcludeReputation: true})
 	if err != nil {
 		t.Fatalf("ExportSync(ExcludeReputation) error = %v", err)
@@ -3207,6 +3454,15 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if source, ok := syncMaliciousExportSource(exported.Malicious, "MAL-docker-1", false); !ok || source != "openssf" {
 		t.Fatalf("ExportSync().Malicious source = %q, %v; want MAL-docker-1 from openssf", source, ok)
 	}
+	tc.syncExportPages()
+}
+
+func (tc *postgresStoreEndToEndCase) syncExportPages() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
+	now := tc.now
 	firstPage, err := store.ExportSync(ctx, db.SyncExportOptions{SnapshotAt: time.Now().UTC().Add(time.Minute), Limit: 1})
 	if err != nil {
 		t.Fatalf("ExportSync(first keyset page) error = %v", err)
@@ -3235,7 +3491,14 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ExportSync(filtered page) error = %v", err)
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) sourceScopedDeletion() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
+	vuln := tc.vuln
 	multiSource := *vuln
 	multiSource.ID = "GHSA-source-0001"
 	multiSource.Severity = "HIGH"
@@ -3288,7 +3551,13 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if !syncVulnerabilityExportContains(sourceTombstoneExport.Vulnerabilities, "GHSA-source-0001", true) {
 		t.Fatalf("ExportSync(after final source delete) missing withdrawn row: %+v", sourceTombstoneExport.Vulnerabilities)
 	}
+}
 
+func (tc *postgresStoreEndToEndCase) vulnerabilityDeletion() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	beforeVulnerabilityDelete := time.Now().UTC().Add(-time.Second)
 	if err := store.DeleteVulnerability(ctx, "GHSA-docker-0001"); err != nil {
 		t.Fatalf("DeleteVulnerability() error = %v", err)
@@ -3311,6 +3580,13 @@ func TestPostgresStoreDockerEndToEnd(t *testing.T) {
 	if !syncVulnerabilityExportContains(deletedVulnExport.Vulnerabilities, "GHSA-docker-0001", true) {
 		t.Fatalf("ExportSync(after vulnerability delete) missing withdrawn row: %+v", deletedVulnExport.Vulnerabilities)
 	}
+}
+
+func (tc *postgresStoreEndToEndCase) maliciousDeletion() {
+	tc.t.Helper()
+	t := tc.t
+	store := tc.store
+	ctx := tc.ctx
 	beforeMaliciousDelete := time.Now().UTC().Add(-time.Second)
 	if err := store.DeleteMaliciousFinding(ctx, "MAL-docker-1"); err != nil {
 		t.Fatalf("DeleteMaliciousFinding() error = %v", err)
