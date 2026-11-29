@@ -223,6 +223,16 @@ func TestDashboardStatsAndSearchPackages(t *testing.T) {
 
 	ctx := context.Background()
 
+	seedSQLiteDashboardRows(t, store, ctx)
+	assertSQLiteDashboardBasicSearch(t, store, ctx)
+	assertSQLiteDashboardMaliciousSearch(t, store, ctx)
+	assertSQLiteDashboardSupplySearch(t, store, ctx)
+	assertSQLiteDashboardLifecycleSearch(t, store, ctx)
+	assertSQLiteDashboardStats(t, store, ctx)
+}
+
+func seedSQLiteDashboardRows(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if _, err := store.DB().ExecContext(ctx, `
 		INSERT INTO vulnerabilities_local(row_key, id, ecosystem, name, version_ranges, severity, summary)
 		VALUES
@@ -254,7 +264,10 @@ func TestDashboardStatsAndSearchPackages(t *testing.T) {
 			('LIFE-2', 'pypi', 'django-eol', 'django', 'Django', '3.2', '3.2.25', 0, NULL, 1, '2020-01-01')`); err != nil {
 		t.Fatalf("insert lifecycle rows: %v", err)
 	}
+}
 
+func assertSQLiteDashboardBasicSearch(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	hasData, err := store.HasAdvisoryData(ctx)
 	if err != nil {
 		t.Fatalf("HasAdvisoryData() error = %v", err)
@@ -287,7 +300,10 @@ func TestDashboardStatsAndSearchPackages(t *testing.T) {
 	if len(highResults) != 2 {
 		t.Fatalf("SearchPackages() with severity len = %d, want 2", len(highResults))
 	}
+}
 
+func assertSQLiteDashboardMaliciousSearch(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	maliciousResults, err := store.SearchPackages(ctx, db.PackageSearchParams{FindingType: "malicious", Limit: 10})
 	if err != nil {
 		t.Fatalf("SearchPackages() with malicious finding filter error = %v", err)
@@ -310,6 +326,10 @@ func TestDashboardStatsAndSearchPackages(t *testing.T) {
 	if !sawReputationMalicious {
 		t.Fatalf("SearchPackages() malicious-only results = %+v, want reputation-backed malware", maliciousResults)
 	}
+}
+
+func assertSQLiteDashboardSupplySearch(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	supplyResults, err := store.SearchPackages(ctx, db.PackageSearchParams{FindingType: "supply_chain_risk", Limit: 10})
 	if err != nil {
 		t.Fatalf("SearchPackages() with supply-chain finding filter error = %v", err)
@@ -318,21 +338,28 @@ func TestDashboardStatsAndSearchPackages(t *testing.T) {
 	sawEOLEntry := false
 	for _, result := range supplyResults {
 		if result.Name == "supply-only" && result.FindingsCount == 1 {
-			if result.FindingTypes != "supply_chain_risk" {
-				t.Fatalf("SearchPackages() supply-only finding types = %q, want supply_chain_risk", result.FindingTypes)
-			}
+			assertSQLiteSupplyFindingType(t, result, "supply-only")
 			sawSupplyOnly = true
 		}
 		if result.Name == "django-eol" && result.Version == "3.2.25" && result.FindingsCount == 1 {
-			if result.FindingTypes != "supply_chain_risk" {
-				t.Fatalf("SearchPackages() EOL supply-chain finding types = %q, want supply_chain_risk", result.FindingTypes)
-			}
+			assertSQLiteSupplyFindingType(t, result, "EOL supply-chain")
 			sawEOLEntry = true
 		}
 	}
 	if !sawSupplyOnly || !sawEOLEntry {
 		t.Fatalf("SearchPackages() supply-chain results = %+v, want reputation risk and EOL lifecycle risk", supplyResults)
 	}
+}
+
+func assertSQLiteSupplyFindingType(t *testing.T, result db.PackageSearchResult, label string) {
+	t.Helper()
+	if result.FindingTypes != "supply_chain_risk" {
+		t.Fatalf("SearchPackages() %s finding types = %q, want supply_chain_risk", label, result.FindingTypes)
+	}
+}
+
+func assertSQLiteDashboardLifecycleSearch(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	eolResults, err := store.SearchPackages(ctx, db.PackageSearchParams{FindingType: "supply_chain_risk", Query: "django-eol", Limit: 10})
 	if err != nil {
 		t.Fatalf("SearchPackages() with supply-chain EOL finding filter error = %v", err)
@@ -350,7 +377,10 @@ func TestDashboardStatsAndSearchPackages(t *testing.T) {
 	if lifecycleResults[0].FindingTypes != "lifecycle" {
 		t.Fatalf("SearchPackages() lifecycle finding types = %q, want lifecycle", lifecycleResults[0].FindingTypes)
 	}
+}
 
+func assertSQLiteDashboardStats(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	stats, err := store.DashboardStats(ctx)
 	if err != nil {
 		t.Fatalf("DashboardStats() error = %v", err)

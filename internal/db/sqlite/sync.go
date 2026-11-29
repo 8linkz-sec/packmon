@@ -155,7 +155,15 @@ func newSyncAffectedReplacement(pass syncPass, resp *syncResponse, ecosystems []
 	}
 	withdrawn := syncWithdrawnVulnerabilityIDs(resp.Vulnerabilities)
 	received := syncReceivedAffectedRows(resp.Vulnerabilities, withdrawn)
-	for _, id := range resp.VulnerabilitiesWithoutAffected {
+	addSyncWithoutAffectedRows(received, withdrawn, resp.VulnerabilitiesWithoutAffected)
+	if len(received) == 0 {
+		return nil
+	}
+	return &syncAffectedReplacement{ecosystems: syncReplacementScope(ecosystems), received: received}
+}
+
+func addSyncWithoutAffectedRows(received map[string]map[string]struct{}, withdrawn map[string]struct{}, ids []string) {
+	for _, id := range ids {
 		if id = strings.TrimSpace(id); id == "" {
 			continue
 		}
@@ -167,10 +175,6 @@ func newSyncAffectedReplacement(pass syncPass, resp *syncResponse, ecosystems []
 		}
 		received[id] = map[string]struct{}{}
 	}
-	if len(received) == 0 {
-		return nil
-	}
-	return &syncAffectedReplacement{ecosystems: syncReplacementScope(ecosystems), received: received}
 }
 
 func syncWithdrawnVulnerabilityIDs(vulnerabilities []syncVulnerability) map[string]struct{} {
@@ -480,24 +484,35 @@ func syncPaginatedResponses(ctx context.Context, store *Store, client *http.Clie
 	correlationID := newSyncCorrelationID()
 	// Loop to handle paginated responses.
 	for {
-		resp, err := fetchSyncPageWithCorrelationID(ctx, client, cfg, pass.cursorState, state.cursor, state.snapshot, correlationID)
+		more, err := state.syncPage(ctx, store, client, cfg, pass, now, correlationID)
 		if err != nil {
 			return SyncStats{}, false, err
 		}
-		if err := state.recordResponse(resp, pass); err != nil {
-			return SyncStats{}, false, err
-		}
-		if err := state.applyPage(ctx, store, cfg, pass, now, resp); err != nil {
-			return SyncStats{}, false, err
-		}
-		if !resp.Truncated {
+		if !more {
 			break
-		}
-		if err := state.advanceCursor(resp.NextCursor); err != nil {
-			return SyncStats{}, false, err
 		}
 	}
 	return state.stats, state.reputationDisabled, nil
+}
+
+func (s *syncPaginationState) syncPage(ctx context.Context, store *Store, client *http.Client, cfg SyncConfig, pass syncPass, now time.Time, correlationID string) (bool, error) {
+	resp, err := fetchSyncPageWithCorrelationID(ctx, client, cfg, pass.cursorState, s.cursor, s.snapshot, correlationID)
+	if err != nil {
+		return false, err
+	}
+	if err := s.recordResponse(resp, pass); err != nil {
+		return false, err
+	}
+	if err := s.applyPage(ctx, store, cfg, pass, now, resp); err != nil {
+		return false, err
+	}
+	if !resp.Truncated {
+		return false, nil
+	}
+	if err := s.advanceCursor(resp.NextCursor); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 type syncPaginationState struct {

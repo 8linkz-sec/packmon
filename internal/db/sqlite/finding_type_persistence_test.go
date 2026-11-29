@@ -13,6 +13,14 @@ func TestPersistedMaliciousRiskTypesRemainSupplyChainFindings(t *testing.T) {
 
 	store := newSQLiteTestStore(t)
 	ctx := context.Background()
+	seedPersistedSupplyChainRiskRows(t, store, ctx)
+	assertPersistedSupplyChainRiskSingles(t, store, ctx)
+	assertVersionedRiskTypeBatch(t, store, ctx)
+	assertVersionlessRiskTypeBatch(t, store, ctx)
+}
+
+func seedPersistedSupplyChainRiskRows(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if _, err := store.DB().ExecContext(ctx, `
 		INSERT INTO malicious_local(id, ecosystem, name, versions, risk_type, severity, summary, source)
 		VALUES
@@ -20,31 +28,32 @@ func TestPersistedMaliciousRiskTypesRemainSupplyChainFindings(t *testing.T) {
 			('RISK-TYPO', 'npm', 'typo-pkg', NULL, 'typosquatting', 'MEDIUM', 'typosquatting risk', 'socket')`); err != nil {
 		t.Fatalf("insert malicious_local rows: %v", err)
 	}
+}
 
-	requireSupplyChain := func(label string, findings []domain.Finding, wantID, wantRisk, wantVersion string) {
-		t.Helper()
-		if len(findings) != 1 {
-			t.Fatalf("%s findings = %+v, want one", label, findings)
-		}
-		finding := findings[0]
-		if finding.AdvisoryID != wantID || finding.Type != domain.FindingTypeSupplyChainRisk || finding.RiskType != wantRisk || finding.Version != wantVersion {
-			t.Fatalf("%s finding = %+v, want ID=%q type=%q risk=%q version=%q", label, finding, wantID, domain.FindingTypeSupplyChainRisk, wantRisk, wantVersion)
-		}
-	}
-
+func assertPersistedSupplyChainRiskSingles(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	single, err := store.FindMalicious(ctx, "npm", "supply-pkg", "1.2.3")
 	if err != nil {
 		t.Fatalf("FindMalicious(supply_chain) error = %v", err)
 	}
-	requireSupplyChain("single supply_chain", single, "RISK-SUPPLY", "supply_chain", "1.2.3")
+	requireSupplyChainFinding(t, "single supply_chain", single, "RISK-SUPPLY", "supply_chain", "1.2.3")
 
 	single, err = store.FindMalicious(ctx, "npm", "typo-pkg", "9.9.9")
 	if err != nil {
 		t.Fatalf("FindMalicious(typosquatting) error = %v", err)
 	}
-	requireSupplyChain("single typosquatting", single, "RISK-TYPO", "typosquatting", "9.9.9")
-	assertVersionedRiskTypeBatch(t, store, ctx)
-	assertVersionlessRiskTypeBatch(t, store, ctx)
+	requireSupplyChainFinding(t, "single typosquatting", single, "RISK-TYPO", "typosquatting", "9.9.9")
+}
+
+func requireSupplyChainFinding(t *testing.T, label string, findings []domain.Finding, wantID, wantRisk, wantVersion string) {
+	t.Helper()
+	if len(findings) != 1 {
+		t.Fatalf("%s findings = %+v, want one", label, findings)
+	}
+	finding := findings[0]
+	if finding.AdvisoryID != wantID || finding.Type != domain.FindingTypeSupplyChainRisk || finding.RiskType != wantRisk || finding.Version != wantVersion {
+		t.Fatalf("%s finding = %+v, want ID=%q type=%q risk=%q version=%q", label, finding, wantID, domain.FindingTypeSupplyChainRisk, wantRisk, wantVersion)
+	}
 }
 
 func assertVersionedRiskTypeBatch(t *testing.T, store *Store, ctx context.Context) {

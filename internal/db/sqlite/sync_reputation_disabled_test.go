@@ -201,12 +201,7 @@ func TestSyncRefetchesReputationAfterServerReenablesIt(t *testing.T) {
 
 	store := newReputationParityStore(t)
 	ctx := context.Background()
-	if err := store.SetSyncMeta(ctx, syncMetaKeyLastSync, "2026-10-01T00:00:00Z"); err != nil {
-		t.Fatalf("seed last sync: %v", err)
-	}
-	if err := store.SetSyncMeta(ctx, syncMetaKeyReputationResync, "true"); err != nil {
-		t.Fatalf("seed reputation resync: %v", err)
-	}
+	seedPendingReputationRefetch(t, store, ctx)
 
 	recorder := &scriptedSyncServer{}
 	server := recorder.start(t,
@@ -233,6 +228,21 @@ func TestSyncRefetchesReputationAfterServerReenablesIt(t *testing.T) {
 
 	requests := recorder.requests()
 	assertReputationRefetchRequests(t, requests)
+	assertCompletedReputationRefetch(t, store, ctx)
+}
+
+func seedPendingReputationRefetch(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
+	if err := store.SetSyncMeta(ctx, syncMetaKeyLastSync, "2026-10-01T00:00:00Z"); err != nil {
+		t.Fatalf("seed last sync: %v", err)
+	}
+	if err := store.SetSyncMeta(ctx, syncMetaKeyReputationResync, "true"); err != nil {
+		t.Fatalf("seed reputation resync: %v", err)
+	}
+}
+
+func assertCompletedReputationRefetch(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
 	if got := countLocalReputation(t, store); got != 1 {
 		t.Fatalf("local reputation rows after re-enable = %d, want refetched row", got)
 	}

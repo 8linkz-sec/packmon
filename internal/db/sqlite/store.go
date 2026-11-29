@@ -825,7 +825,10 @@ func localPackagePredicateChunks(packages []db.PackageQuery, maxKeys int) []loca
 	for _, pkg := range packages {
 		builders = addLocalPackagePredicate(builders, chunkByKey, pkg, maxKeys)
 	}
+	return localPackageChunksFromBuilders(builders)
+}
 
+func localPackageChunksFromBuilders(builders []localPackagePredicateChunkBuilder) []localPackagePredicateChunk {
 	chunks := make([]localPackagePredicateChunk, 0, len(builders))
 	for _, builder := range builders {
 		if len(builder.clauses) == 0 {

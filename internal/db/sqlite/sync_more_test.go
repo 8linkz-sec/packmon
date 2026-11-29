@@ -308,19 +308,50 @@ func TestSyncFullClearsAndAppliesFirstPageBeforeFetchingNextPage(t *testing.T) {
 	ctx := context.Background()
 	seedLocalSyncRows(t, store)
 
-	var handlerErr error
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		w.Header().Set("Content-Type", "application/json")
-		switch requests {
-		case 1:
-			if got := r.URL.Query().Get("since"); got != "" {
-				handlerErr = fmt.Errorf("first full-sync request since = %q, want empty", got)
-				http.Error(w, handlerErr.Error(), http.StatusInternalServerError)
-				return
-			}
-			_, _ = w.Write([]byte(`{
+	observer := &observedFullSyncServer{store: store, ctx: ctx}
+	server := httptest.NewServer(http.HandlerFunc(observer.serveHTTP))
+	defer server.Close()
+
+	var stats SyncStats
+	err := Sync(ctx, store, SyncConfig{
+		ServerURL:         server.URL,
+		Full:              true,
+		AllowInsecureHTTP: true,
+		Stats:             &stats,
+	})
+	if observer.handlerErr != nil {
+		t.Fatalf("server page-two observation failed: %v", observer.handlerErr)
+	}
+	if err != nil {
+		t.Fatalf("Sync(full) error = %v", err)
+	}
+	if observer.requests != 2 {
+		t.Fatalf("requests = %d, want 2", observer.requests)
+	}
+	if stats.FullCleared != (SyncRemovalStats{Vulnerabilities: 1, Malicious: 1, Reputation: 1, Lifecycle: 1}) {
+		t.Fatalf("full clear stats = %+v", stats.FullCleared)
+	}
+	assertFullSyncPageFindings(t, store, ctx)
+}
+
+type observedFullSyncServer struct {
+	store      *Store
+	ctx        context.Context
+	requests   int
+	handlerErr error
+}
+
+func (s *observedFullSyncServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	s.requests++
+	w.Header().Set("Content-Type", "application/json")
+	switch s.requests {
+	case 1:
+		if got := r.URL.Query().Get("since"); got != "" {
+			s.handlerErr = fmt.Errorf("first full-sync request since = %q, want empty", got)
+			http.Error(w, s.handlerErr.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{
 				"synced_at":"2026-05-30T10:00:00Z",
 				"synced_xid":600,
 				"truncated":true,
@@ -334,38 +365,15 @@ func TestSyncFullClearsAndAppliesFirstPageBeforeFetchingNextPage(t *testing.T) {
 					"severity":"LOW"
 				}]
 			}`))
-		case 2:
-			handlerErr = writeObservedFullSyncSecondPage(w, store, ctx)
-			if handlerErr != nil {
-				http.Error(w, handlerErr.Error(), http.StatusInternalServerError)
-			}
-		default:
-			handlerErr = fmt.Errorf("unexpected sync request %d", requests)
-			http.Error(w, handlerErr.Error(), http.StatusInternalServerError)
+	case 2:
+		s.handlerErr = writeObservedFullSyncSecondPage(w, s.store, s.ctx)
+		if s.handlerErr != nil {
+			http.Error(w, s.handlerErr.Error(), http.StatusInternalServerError)
 		}
-	}))
-	defer server.Close()
-
-	var stats SyncStats
-	err := Sync(ctx, store, SyncConfig{
-		ServerURL:         server.URL,
-		Full:              true,
-		AllowInsecureHTTP: true,
-		Stats:             &stats,
-	})
-	if handlerErr != nil {
-		t.Fatalf("server page-two observation failed: %v", handlerErr)
+	default:
+		s.handlerErr = fmt.Errorf("unexpected sync request %d", s.requests)
+		http.Error(w, s.handlerErr.Error(), http.StatusInternalServerError)
 	}
-	if err != nil {
-		t.Fatalf("Sync(full) error = %v", err)
-	}
-	if requests != 2 {
-		t.Fatalf("requests = %d, want 2", requests)
-	}
-	if stats.FullCleared != (SyncRemovalStats{Vulnerabilities: 1, Malicious: 1, Reputation: 1, Lifecycle: 1}) {
-		t.Fatalf("full clear stats = %+v", stats.FullCleared)
-	}
-	assertFullSyncPageFindings(t, store, ctx)
 }
 
 func assertFullSyncPageFindings(t *testing.T, store *Store, ctx context.Context) {
