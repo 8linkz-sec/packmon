@@ -64,25 +64,27 @@ func upsertLifecycleProductsTx(ctx context.Context, tx pgx.Tx, products []db.Lif
 		if !ok {
 			continue
 		}
-
-		if err := recordLifecycleTombstonesForProduct(ctx, tx, productSlug); err != nil {
-			return err
-		}
-		if err := deleteLifecycleProductChildrenTx(ctx, tx, productSlug); err != nil {
-			return err
-		}
-		if err := upsertLifecycleReleasePhaseTx(ctx, tx, productSlug, product.Releases); err != nil {
-			return err
-		}
-		if err := upsertLifecyclePackageMapPhaseTx(ctx, tx, productSlug, product.PackageMaps); err != nil {
-			return err
-		}
-
-		if err := clearCurrentLifecycleTombstonesForProduct(ctx, tx, productSlug); err != nil {
+		if err := replaceLifecycleProductChildrenTx(ctx, tx, productSlug, product); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func replaceLifecycleProductChildrenTx(ctx context.Context, tx pgx.Tx, productSlug string, product db.LifecycleProduct) error {
+	if err := recordLifecycleTombstonesForProduct(ctx, tx, productSlug); err != nil {
+		return err
+	}
+	if err := deleteLifecycleProductChildrenTx(ctx, tx, productSlug); err != nil {
+		return err
+	}
+	if err := upsertLifecycleReleasePhaseTx(ctx, tx, productSlug, product.Releases); err != nil {
+		return err
+	}
+	if err := upsertLifecyclePackageMapPhaseTx(ctx, tx, productSlug, product.PackageMaps); err != nil {
+		return err
+	}
+	return clearCurrentLifecycleTombstonesForProduct(ctx, tx, productSlug)
 }
 
 func upsertLifecycleProductPhaseTx(ctx context.Context, tx pgx.Tx, product db.LifecycleProduct) (string, bool, error) {
