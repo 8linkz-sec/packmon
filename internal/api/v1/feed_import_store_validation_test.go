@@ -105,54 +105,56 @@ func TestHandleFeedImportMapsStoreDataRejectionToBadRequest(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-
-			var (
-				store    FeedImportStore
-				statuses func() []db.FeedSyncStatus
-				audits   func() int
-			)
-			if tt.streaming {
-				s := &dataRejectingStreamImportStore{}
-				store = s
-				statuses = func() []db.FeedSyncStatus { return s.upsertedStatuses }
-				audits = func() int { return len(s.auditEntries) }
-			} else {
-				s := &dataRejectingImportStore{}
-				store = s
-				statuses = func() []db.FeedSyncStatus { return s.upsertedStatuses }
-				audits = func() int { return len(s.auditEntries) }
-			}
-			h := newTestFeedImportHandler(store)
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/"+tt.feed+"/import", strings.NewReader(tt.body))
-			req.SetPathValue("feed", tt.feed)
-			req.Header.Set("Content-Type", "application/json")
-			rr := httptest.NewRecorder()
-
-			h.HandleImport(rr, req)
-
-			if rr.Code != http.StatusBadRequest {
-				t.Fatalf("status = %d, want 400: %s", rr.Code, rr.Body.String())
-			}
-			var body errorJSON
-			if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
-				t.Fatalf("error response body is not JSON: %v; body=%q", err, rr.Body.String())
-			}
-			if body.Error != feedImportStoreRejectedMessage {
-				t.Fatalf("error = %q, want %q", body.Error, feedImportStoreRejectedMessage)
-			}
-			for _, internal := range []string{"postgres", "entries[0]", "insert affected package", "GHSA-store", "MAL-store"} {
-				if strings.Contains(rr.Body.String(), internal) {
-					t.Fatalf("error response leaks store internals %q: %s", internal, rr.Body.String())
-				}
-			}
-			if audits() != 0 {
-				t.Fatalf("audit entries = %d, want none for a rejected import", audits())
-			}
-			assertSingleRejectedFeedStatus(t, statuses(), tt.feed)
-			if got := statuses()[0].LastError; got != feedImportStoreRejectedMessage {
-				t.Fatalf("rejected LastError = %q, want the generic message", got)
-			}
+			assertRejectedFeedImport(t, tt.feed, tt.body, tt.streaming)
 		})
+	}
+}
+
+func assertRejectedFeedImport(t *testing.T, feed, requestBody string, streaming bool) {
+	t.Helper()
+	var (
+		store    FeedImportStore
+		statuses func() []db.FeedSyncStatus
+		audits   func() int
+	)
+	if streaming {
+		s := &dataRejectingStreamImportStore{}
+		store = s
+		statuses = func() []db.FeedSyncStatus { return s.upsertedStatuses }
+		audits = func() int { return len(s.auditEntries) }
+	} else {
+		s := &dataRejectingImportStore{}
+		store = s
+		statuses = func() []db.FeedSyncStatus { return s.upsertedStatuses }
+		audits = func() int { return len(s.auditEntries) }
+	}
+	h := newTestFeedImportHandler(store)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/"+feed+"/import", strings.NewReader(requestBody))
+	req.SetPathValue("feed", feed)
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	h.HandleImport(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", rr.Code, rr.Body.String())
+	}
+	var body errorJSON
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("error response body is not JSON: %v; body=%q", err, rr.Body.String())
+	}
+	if body.Error != feedImportStoreRejectedMessage {
+		t.Fatalf("error = %q, want %q", body.Error, feedImportStoreRejectedMessage)
+	}
+	for _, internal := range []string{"postgres", "entries[0]", "insert affected package", "GHSA-store", "MAL-store"} {
+		if strings.Contains(rr.Body.String(), internal) {
+			t.Fatalf("error response leaks store internals %q: %s", internal, rr.Body.String())
+		}
+	}
+	if audits() != 0 {
+		t.Fatalf("audit entries = %d, want none for a rejected import", audits())
+	}
+	assertSingleRejectedFeedStatus(t, statuses(), feed)
+	if got := statuses()[0].LastError; got != feedImportStoreRejectedMessage {
+		t.Fatalf("rejected LastError = %q, want the generic message", got)
 	}
 }
 

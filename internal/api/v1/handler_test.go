@@ -2599,46 +2599,58 @@ func TestHandleCheckRequestBodyLimitBoundary(t *testing.T) {
 			if rr.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d: %s", rr.Code, tt.wantStatus, rr.Body.String())
 			}
-			vulnerabilityQueries := store.vulnerabilityQueriesSnapshot()
-			maliciousQueries := store.maliciousQueriesSnapshot()
 			if tt.wantWork {
-				if len(vulnerabilityQueries) != 1 || len(maliciousQueries) != 1 {
-					t.Fatalf("lookup counts = vulnerability %d, malicious %d; want 1,1", len(vulnerabilityQueries), len(maliciousQueries))
-				}
-				wantLookup := PackageLookup{Ecosystem: string(domain.EcosystemNPM), Name: "left-pad", Version: "1.0.0"}
-				if vulnerabilityQueries[0] != wantLookup || maliciousQueries[0] != wantLookup {
-					t.Fatalf("lookups = vulnerability %+v, malicious %+v; want %+v", vulnerabilityQueries[0], maliciousQueries[0], wantLookup)
-				}
+				assertAcceptedCheckBodyLimit(t, store)
 				return
 			}
-			store.mu.Lock()
-			if len(vulnerabilityQueries) != 0 || len(maliciousQueries) != 0 ||
-				len(store.reputationQueries) != 0 || len(store.lifecycleQueries) != 0 ||
-				store.findVulnerabilitiesCalls != 0 || store.findMaliciousCalls != 0 ||
-				store.feedStatusListCalls != 0 || store.scanLogInsertCalls != 0 ||
-				len(store.scanLogEntries) != 0 || store.lookupDeadlineSet || store.lookupContextErr != nil ||
-				store.packageCheckStatusLookups != nil || store.enqueuedRefreshJobs != nil ||
-				store.markedReputations != nil || store.upsertedReputations != nil {
-				store.mu.Unlock()
-				t.Fatalf("rejected request reached store work: vulnerability=%+v malicious=%+v reputation=%d lifecycle=%d feed_status=%d scan_log=%d status_lookups=%d refresh_jobs=%d marked_reputation=%d upserted_reputation=%d",
-					vulnerabilityQueries, maliciousQueries, len(store.reputationQueries), len(store.lifecycleQueries), store.feedStatusListCalls, store.scanLogInsertCalls,
-					len(store.packageCheckStatusLookups), len(store.enqueuedRefreshJobs), len(store.markedReputations), len(store.upsertedReputations))
-			}
-			store.mu.Unlock()
-			var response errorJSON
-			if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
-				t.Fatalf("decode error response: %v", err)
-			}
-			if response.Code != "invalid_request" {
-				t.Fatalf("error response code = %q, want invalid_request", response.Code)
-			}
-			if !strings.Contains(response.Error, tt.wantError) {
-				t.Fatalf("error response = %q, want containing %q", response.Error, tt.wantError)
-			}
-			if tt.forbiddenError != "" && strings.Contains(response.Error, tt.forbiddenError) {
-				t.Fatalf("error response = %q, must not contain %q", response.Error, tt.forbiddenError)
-			}
+			assertRejectedCheckBodyLimit(t, store, rr, tt.wantError, tt.forbiddenError)
 		})
+	}
+}
+
+func assertAcceptedCheckBodyLimit(t *testing.T, store *stubStore) {
+	t.Helper()
+	vulnerabilityQueries := store.vulnerabilityQueriesSnapshot()
+	maliciousQueries := store.maliciousQueriesSnapshot()
+	if len(vulnerabilityQueries) != 1 || len(maliciousQueries) != 1 {
+		t.Fatalf("lookup counts = vulnerability %d, malicious %d; want 1,1", len(vulnerabilityQueries), len(maliciousQueries))
+	}
+	wantLookup := PackageLookup{Ecosystem: string(domain.EcosystemNPM), Name: "left-pad", Version: "1.0.0"}
+	if vulnerabilityQueries[0] != wantLookup || maliciousQueries[0] != wantLookup {
+		t.Fatalf("lookups = vulnerability %+v, malicious %+v; want %+v", vulnerabilityQueries[0], maliciousQueries[0], wantLookup)
+	}
+}
+
+func assertRejectedCheckBodyLimit(t *testing.T, store *stubStore, rr *httptest.ResponseRecorder, wantError, forbiddenError string) {
+	t.Helper()
+	vulnerabilityQueries := store.vulnerabilityQueriesSnapshot()
+	maliciousQueries := store.maliciousQueriesSnapshot()
+	store.mu.Lock()
+	if len(vulnerabilityQueries) != 0 || len(maliciousQueries) != 0 ||
+		len(store.reputationQueries) != 0 || len(store.lifecycleQueries) != 0 ||
+		store.findVulnerabilitiesCalls != 0 || store.findMaliciousCalls != 0 ||
+		store.feedStatusListCalls != 0 || store.scanLogInsertCalls != 0 ||
+		len(store.scanLogEntries) != 0 || store.lookupDeadlineSet || store.lookupContextErr != nil ||
+		store.packageCheckStatusLookups != nil || store.enqueuedRefreshJobs != nil ||
+		store.markedReputations != nil || store.upsertedReputations != nil {
+		store.mu.Unlock()
+		t.Fatalf("rejected request reached store work: vulnerability=%+v malicious=%+v reputation=%d lifecycle=%d feed_status=%d scan_log=%d status_lookups=%d refresh_jobs=%d marked_reputation=%d upserted_reputation=%d",
+			vulnerabilityQueries, maliciousQueries, len(store.reputationQueries), len(store.lifecycleQueries), store.feedStatusListCalls, store.scanLogInsertCalls,
+			len(store.packageCheckStatusLookups), len(store.enqueuedRefreshJobs), len(store.markedReputations), len(store.upsertedReputations))
+	}
+	store.mu.Unlock()
+	var response errorJSON
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode error response: %v", err)
+	}
+	if response.Code != "invalid_request" {
+		t.Fatalf("error response code = %q, want invalid_request", response.Code)
+	}
+	if !strings.Contains(response.Error, wantError) {
+		t.Fatalf("error response = %q, want containing %q", response.Error, wantError)
+	}
+	if forbiddenError != "" && strings.Contains(response.Error, forbiddenError) {
+		t.Fatalf("error response = %q, must not contain %q", response.Error, forbiddenError)
 	}
 }
 
@@ -6096,56 +6108,58 @@ func TestHandleSyncOmitsReputationWhenReversingLabsNotSelfEnabled(t *testing.T) 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-
-			store := &syncExportStore{
-				export: &db.SyncExport{
-					SyncedAt: time.Now().UTC(),
-					Malicious: []db.SyncMalicious{
-						{ID: "MAL-1", Ecosystem: "npm", Name: "evil", RiskType: "malware", Severity: "CRITICAL", Source: "openssf"},
-					},
-					// A store that ignores ExcludeReputation must still not
-					// leak leftover cache rows or a reputation keyset cursor.
-					Reputation: []db.SyncReputationFinding{
-						{ID: "reversinglabs:npm/left-pad@1.3.0", Ecosystem: "npm", Name: "left-pad", Version: "1.3.0", Type: "malicious", Severity: "CRITICAL"},
-					},
-					Truncated:  true,
-					NextCursor: &db.SyncCursor{MaliciousCursor: "mal", ReputationCursor: "rep", Reputation: 3},
-				},
-			}
-			h := newTestHandler(&store.stubStore)
-			h.store = store
-			tc.configure(h)
-
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/sync?reputation_offset=3", nil)
-			rr := httptest.NewRecorder()
-			h.HandleSync(rr, req)
-			if rr.Code != http.StatusOK {
-				t.Fatalf("sync status = %d, want 200: %s", rr.Code, rr.Body.String())
-			}
-
-			if !store.opts.ExcludeReputation {
-				t.Fatal("ExportSync ExcludeReputation = false, want true when ReversingLabs is not enabled in self mode")
-			}
-			var resp syncResponsePayload
-			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
-				t.Fatalf("decode response: %v", err)
-			}
-			if !resp.ReputationDisabled {
-				t.Fatalf("reputation_disabled = false, want true: %s", rr.Body.String())
-			}
-			if resp.Reputation == nil || len(resp.Reputation) != 0 {
-				t.Fatalf("reputation = %+v, want empty array", resp.Reputation)
-			}
-			if len(resp.Malicious) != 1 {
-				t.Fatalf("malicious rows = %d, want 1 (only reputation is gated)", len(resp.Malicious))
-			}
-			if resp.NextCursor == nil || !resp.NextCursor.ReputationDone || resp.NextCursor.ReputationCursor != "" {
-				t.Fatalf("next cursor = %+v, want reputation done without keyset cursor", resp.NextCursor)
-			}
-			if resp.NextCursor.MaliciousCursor != "mal" {
-				t.Fatalf("next cursor = %+v, want other datasets untouched", resp.NextCursor)
-			}
+			assertSyncOmitsReputation(t, tc.configure)
 		})
+	}
+}
+
+func assertSyncOmitsReputation(t *testing.T, configure func(*Handler)) {
+	t.Helper()
+	store := &syncExportStore{
+		export: &db.SyncExport{
+			SyncedAt: time.Now().UTC(),
+			Malicious: []db.SyncMalicious{
+				{ID: "MAL-1", Ecosystem: "npm", Name: "evil", RiskType: "malware", Severity: "CRITICAL", Source: "openssf"},
+			},
+			// A store that ignores ExcludeReputation must still not
+			// leak leftover cache rows or a reputation keyset cursor.
+			Reputation: []db.SyncReputationFinding{
+				{ID: "reversinglabs:npm/left-pad@1.3.0", Ecosystem: "npm", Name: "left-pad", Version: "1.3.0", Type: "malicious", Severity: "CRITICAL"},
+			},
+			Truncated:  true,
+			NextCursor: &db.SyncCursor{MaliciousCursor: "mal", ReputationCursor: "rep", Reputation: 3},
+		},
+	}
+	h := newTestHandler(&store.stubStore)
+	h.store = store
+	configure(h)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sync?reputation_offset=3", nil)
+	rr := httptest.NewRecorder()
+	h.HandleSync(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("sync status = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	if !store.opts.ExcludeReputation {
+		t.Fatal("ExportSync ExcludeReputation = false, want true when ReversingLabs is not enabled in self mode")
+	}
+	var resp syncResponsePayload
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if !resp.ReputationDisabled {
+		t.Fatalf("reputation_disabled = false, want true: %s", rr.Body.String())
+	}
+	if resp.Reputation == nil || len(resp.Reputation) != 0 {
+		t.Fatalf("reputation = %+v, want empty array", resp.Reputation)
+	}
+	if len(resp.Malicious) != 1 {
+		t.Fatalf("malicious rows = %d, want 1 (only reputation is gated)", len(resp.Malicious))
+	}
+	if resp.NextCursor == nil || !resp.NextCursor.ReputationDone || resp.NextCursor.ReputationCursor != "" {
+		t.Fatalf("next cursor = %+v, want reputation done without keyset cursor", resp.NextCursor)
+	}
+	if resp.NextCursor.MaliciousCursor != "mal" {
+		t.Fatalf("next cursor = %+v, want other datasets untouched", resp.NextCursor)
 	}
 }
 

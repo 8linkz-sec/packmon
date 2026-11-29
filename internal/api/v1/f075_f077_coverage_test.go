@@ -612,6 +612,13 @@ func (s *f075StreamingDBStore) ImportVulnCheckStreamWithAudit(_ context.Context,
 }
 
 func TestF075DispatchAndAdapterCapabilityGuards(t *testing.T) {
+	assertF075DispatchGuards(t)
+	genericErr := assertF075RecordImportGuards(t)
+	assertF075CapabilityGuards(t, genericErr)
+}
+
+func assertF075DispatchGuards(t *testing.T) {
+	t.Helper()
 	requestDispatch := feedImportRequestDispatch[epssImportRequest]{}
 	if got := requestDispatch.newRequest(); got != (*epssImportRequest)(nil) {
 		t.Fatalf("unconfigured request allocation = %#v, want typed nil", got)
@@ -650,7 +657,10 @@ func TestF075DispatchAndAdapterCapabilityGuards(t *testing.T) {
 	); err == nil {
 		t.Fatal("stream object without normalizer error = nil")
 	}
+}
 
+func assertF075RecordImportGuards(t *testing.T) error {
+	t.Helper()
 	identityNormalize := func(_ string, _ int, item db.Vulnerability) (db.Vulnerability, error) { return item, nil }
 	baseOptions := feedImportRecordOptions[db.Vulnerability]{normalize: identityNormalize}
 	if _, err := importFeedRecords(context.Background(), "osv", nil, []db.Vulnerability{{ID: "GHSA-1"}}, nil, func(int, int) db.AdminAuditEntry { return db.AdminAuditEntry{Action: "feed_import"} }, baseOptions); err == nil {
@@ -669,7 +679,11 @@ func TestF075DispatchAndAdapterCapabilityGuards(t *testing.T) {
 	if _, err := importFeedRecords(context.Background(), "osv", nil, []db.Vulnerability{{ID: "GHSA-1"}}, nil, func(int, int) db.AdminAuditEntry { return db.AdminAuditEntry{Action: "feed_import"} }, baseOptions); !errors.Is(err, genericErr) {
 		t.Fatalf("generic audited import error = %v, want %v", err, genericErr)
 	}
+	return genericErr
+}
 
+func assertF075CapabilityGuards(t *testing.T, genericErr error) {
+	t.Helper()
 	direct := &f075AtomicEPSSStore{}
 	if got, ok := epssStreamImporterFor(direct); !ok || got != direct {
 		t.Fatalf("direct EPSS capability = %#v/%v, want direct store", got, ok)
@@ -693,6 +707,12 @@ func TestF075DispatchAndAdapterCapabilityGuards(t *testing.T) {
 	if got, ok := vulnCheckStreamImporterFor(bufferedAdapter); ok || got != nil {
 		t.Fatalf("buffered adapted VulnCheck capability = %#v/%v, want nil/false", got, ok)
 	}
+	assertF075BufferedFallbacks(t, ctx)
+	assertF075GenericImportClassification(t, genericErr)
+}
+
+func assertF075BufferedFallbacks(t *testing.T, ctx context.Context) {
+	t.Helper()
 	bufferedStore := &stubStore{}
 	bufferedHandler := newTestFeedImportHandler(bufferedStore)
 	audit := func(int, int) db.AdminAuditEntry { return db.AdminAuditEntry{Action: "feed_import"} }
@@ -714,7 +734,10 @@ func TestF075DispatchAndAdapterCapabilityGuards(t *testing.T) {
 	if err != nil || vulnCheckTotal != 1 || vulnCheckResponse == nil || vulnCheckResponse.Imported != 1 || len(bufferedStore.vulnCheckEntries) != 1 {
 		t.Fatalf("buffered VulnCheck fallback response/total/entries = %+v/%d/%d, err=%v", vulnCheckResponse, vulnCheckTotal, len(bufferedStore.vulnCheckEntries), err)
 	}
+}
 
+func assertF075GenericImportClassification(t *testing.T, genericErr error) {
+	t.Helper()
 	classificationStore := &stubStore{auditErr: genericErr}
 	classificationHandler := newTestFeedImportHandler(classificationStore)
 	classificationRequest := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/osv/import", strings.NewReader(`{"vulnerabilities":[{"id":"GHSA-f075-generic"}]}`))
@@ -924,16 +947,18 @@ func TestF077AuditFailureDetachesContextAndSkipsExport(t *testing.T) {
 	}
 }
 
+type f077SyncFailureCase struct {
+	name            string
+	auditErr        error
+	exportErr       error
+	wantMessage     string
+	wantExportCalls int
+}
+
 func TestF077SyncStoreFailuresRedactAndBoundDiagnostics(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		name            string
-		auditErr        error
-		exportErr       error
-		wantMessage     string
-		wantExportCalls int
-	}{
+	for _, tc := range []f077SyncFailureCase{
 		{
 			name:            "audit failure",
 			auditErr:        f077HostileStoreError(),
@@ -949,45 +974,46 @@ func TestF077SyncStoreFailuresRedactAndBoundDiagnostics(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-
-			store := &f077AuditStore{auditErr: tc.auditErr, exportErr: tc.exportErr}
-			var logs bytes.Buffer
-			h := newLogCaptureHandler(store, &logs)
-			req := withCorrelationID(httptest.NewRequest(http.MethodGet, "/api/v1/sync", nil), "corr-f077-log-safe")
-			req.RemoteAddr = "203.0.113.77:4567"
-			recorder := httptest.NewRecorder()
-
-			h.HandleSync(recorder, req)
-
-			if recorder.Code != http.StatusInternalServerError {
-				t.Fatalf("status = %d, want 500: %s", recorder.Code, recorder.Body.String())
-			}
-			if store.auditCalls != 1 || store.exportCalls != tc.wantExportCalls {
-				t.Fatalf("audit/export calls = %d/%d, want 1/%d", store.auditCalls, store.exportCalls, tc.wantExportCalls)
-			}
-			for _, leaked := range []string{"db-password", "bearer-secret-token-123456", "assignment-secret", `C:\private\workspace\packmon\sync.go`, "private-tail-marker"} {
-				if strings.Contains(recorder.Body.String(), leaked) {
-					t.Fatalf("response leaked %q: %s", leaked, recorder.Body.String())
-				}
-			}
-
-			var logEntry map[string]any
-			if err := json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &logEntry); err != nil {
-				t.Fatalf("decode JSON log: %v; log=%s", err, logs.String())
-			}
-			if logEntry["msg"] != tc.wantMessage {
-				t.Fatalf("log message = %v, want %q", logEntry["msg"], tc.wantMessage)
-			}
-			if logEntry["correlation_id"] != "corr-f077-log-safe" {
-				t.Fatalf("correlation_id = %v, want corr-f077-log-safe", logEntry["correlation_id"])
-			}
-			loggedError, ok := logEntry["error"].(string)
-			if !ok {
-				t.Fatalf("error log field = %T, want string", logEntry["error"])
-			}
-			assertF077SafeDiagnostic(t, loggedError)
+			assertF077SyncFailureDiagnostic(t, tc)
 		})
 	}
+}
+
+func assertF077SyncFailureDiagnostic(t *testing.T, tc f077SyncFailureCase) {
+	t.Helper()
+	store := &f077AuditStore{auditErr: tc.auditErr, exportErr: tc.exportErr}
+	var logs bytes.Buffer
+	h := newLogCaptureHandler(store, &logs)
+	req := withCorrelationID(httptest.NewRequest(http.MethodGet, "/api/v1/sync", nil), "corr-f077-log-safe")
+	req.RemoteAddr = "203.0.113.77:4567"
+	recorder := httptest.NewRecorder()
+	h.HandleSync(recorder, req)
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500: %s", recorder.Code, recorder.Body.String())
+	}
+	if store.auditCalls != 1 || store.exportCalls != tc.wantExportCalls {
+		t.Fatalf("audit/export calls = %d/%d, want 1/%d", store.auditCalls, store.exportCalls, tc.wantExportCalls)
+	}
+	for _, leaked := range []string{"db-password", "bearer-secret-token-123456", "assignment-secret", `C:\private\workspace\packmon\sync.go`, "private-tail-marker"} {
+		if strings.Contains(recorder.Body.String(), leaked) {
+			t.Fatalf("response leaked %q: %s", leaked, recorder.Body.String())
+		}
+	}
+	var logEntry map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &logEntry); err != nil {
+		t.Fatalf("decode JSON log: %v; log=%s", err, logs.String())
+	}
+	if logEntry["msg"] != tc.wantMessage {
+		t.Fatalf("log message = %v, want %q", logEntry["msg"], tc.wantMessage)
+	}
+	if logEntry["correlation_id"] != "corr-f077-log-safe" {
+		t.Fatalf("correlation_id = %v, want corr-f077-log-safe", logEntry["correlation_id"])
+	}
+	loggedError, ok := logEntry["error"].(string)
+	if !ok {
+		t.Fatalf("error log field = %T, want string", logEntry["error"])
+	}
+	assertF077SafeDiagnostic(t, loggedError)
 }
 
 func TestF077InvalidCursorAndDoneValuesStopBeforeAudit(t *testing.T) {

@@ -1182,19 +1182,7 @@ func TestGETResourcesAllowHEADWithoutBody(t *testing.T) {
 		req := httptest.NewRequest(http.MethodHead, "/api/v1/feeds/status", nil)
 		rr := httptest.NewRecorder()
 		h.HandleFeedStatus(rr, req)
-
-		if rr.Code != http.StatusOK {
-			t.Fatalf("HEAD feed status = %d, want 200", rr.Code)
-		}
-		if rr.Body.Len() != 0 {
-			t.Fatalf("HEAD feed status wrote body %q", rr.Body.String())
-		}
-		if got := rr.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
-			t.Fatalf("HEAD feed status Content-Type = %q", got)
-		}
-		if store.feedStatusListCalls != 0 {
-			t.Fatalf("HEAD feed status listed feed rows %d times", store.feedStatusListCalls)
-		}
+		assertHEADFeedStatus(t, rr, store)
 	})
 
 	t.Run("package detail", func(t *testing.T) {
@@ -1210,19 +1198,7 @@ func TestGETResourcesAllowHEADWithoutBody(t *testing.T) {
 		req.SetPathValue("rest", "lodash")
 		rr := httptest.NewRecorder()
 		h.HandlePackageDetail(rr, req)
-
-		if rr.Code != http.StatusOK {
-			t.Fatalf("HEAD package detail = %d, want 200: %s", rr.Code, rr.Body.String())
-		}
-		if rr.Body.Len() != 0 {
-			t.Fatalf("HEAD package detail wrote body %q", rr.Body.String())
-		}
-		if got := rr.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
-			t.Fatalf("HEAD package detail Content-Type = %q", got)
-		}
-		if store.findVulnerabilitiesCalls != 0 || store.findMaliciousCalls != 0 {
-			t.Fatalf("HEAD package detail queried store: vulns=%d malicious=%d", store.findVulnerabilitiesCalls, store.findMaliciousCalls)
-		}
+		assertHEADPackageDetail(t, rr, store)
 	})
 
 	t.Run("sync", func(t *testing.T) {
@@ -1255,6 +1231,38 @@ func TestGETResourcesAllowHEADWithoutBody(t *testing.T) {
 			t.Fatalf("HEAD sync wrote audit entries: %+v", store.auditEntries)
 		}
 	})
+}
+
+func assertHEADFeedStatus(t *testing.T, rr *httptest.ResponseRecorder, store *stubStore) {
+	t.Helper()
+	if rr.Code != http.StatusOK {
+		t.Fatalf("HEAD feed status = %d, want 200", rr.Code)
+	}
+	if rr.Body.Len() != 0 {
+		t.Fatalf("HEAD feed status wrote body %q", rr.Body.String())
+	}
+	if got := rr.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
+		t.Fatalf("HEAD feed status Content-Type = %q", got)
+	}
+	if store.feedStatusListCalls != 0 {
+		t.Fatalf("HEAD feed status listed feed rows %d times", store.feedStatusListCalls)
+	}
+}
+
+func assertHEADPackageDetail(t *testing.T, rr *httptest.ResponseRecorder, store *stubStore) {
+	t.Helper()
+	if rr.Code != http.StatusOK {
+		t.Fatalf("HEAD package detail = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	if rr.Body.Len() != 0 {
+		t.Fatalf("HEAD package detail wrote body %q", rr.Body.String())
+	}
+	if got := rr.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
+		t.Fatalf("HEAD package detail Content-Type = %q", got)
+	}
+	if store.findVulnerabilitiesCalls != 0 || store.findMaliciousCalls != 0 {
+		t.Fatalf("HEAD package detail queried store: vulns=%d malicious=%d", store.findVulnerabilitiesCalls, store.findMaliciousCalls)
+	}
 }
 
 func TestRefreshAndPackageDispatcherErrors(t *testing.T) {
@@ -1798,7 +1806,13 @@ func TestHandleSyncAuditsAttemptBeforeExportFailure(t *testing.T) {
 
 func TestAPIHelperBranches(t *testing.T) {
 	t.Parallel()
+	assertAPIParsingHelpers(t)
+	assertAPIFeedHelpers(t)
+	assertAPIJSONHelpers(t)
+}
 
+func assertAPIParsingHelpers(t *testing.T) {
+	t.Helper()
 	if got := splitCSV(" npm, ,go ,, "); len(got) != 2 || got[0] != "npm" || got[1] != "go" {
 		t.Fatalf("splitCSV() = %#v", got)
 	}
@@ -1820,7 +1834,10 @@ func TestAPIHelperBranches(t *testing.T) {
 	if len(generateID()) != 16 {
 		t.Fatal("generateID should return 16 hex chars")
 	}
+}
 
+func assertAPIFeedHelpers(t *testing.T) {
+	t.Helper()
 	h := newTestHandler(&stubStore{feedStatusesErr: errors.New("db down")})
 	status, versions := h.feedState(context.Background(), "")
 	if status != "degraded" || len(versions) != 0 {
@@ -1839,7 +1856,10 @@ func TestAPIHelperBranches(t *testing.T) {
 	if err := normalizeImportedMalicious("openssf", &db.MaliciousFinding{}); err == nil {
 		t.Fatal("normalizeImportedMalicious without id error = nil")
 	}
+}
 
+func assertAPIJSONHelpers(t *testing.T) {
+	t.Helper()
 	var decoded struct {
 		Name string `json:"name"`
 	}
@@ -1863,6 +1883,12 @@ func TestAPIHelperBranches(t *testing.T) {
 			}
 		})
 	}
+	assertAPISanitizedJSONErrors(t)
+	assertAPIJSONBounds(t)
+}
+
+func assertAPISanitizedJSONErrors(t *testing.T) {
+	t.Helper()
 	for _, tc := range []struct {
 		name      string
 		body      string
@@ -1910,15 +1936,27 @@ func TestAPIHelperBranches(t *testing.T) {
 			if len(got) > 120 {
 				t.Fatalf("readJSONWithLimit(%s) error = %q, want bounded sanitized error", tc.name, got)
 			}
-			for _, forbidden := range tc.forbidden {
-				if strings.Contains(got, forbidden) {
-					t.Fatalf("readJSONWithLimit(%s) error = %q, contains raw decoder text %q", tc.name, got, forbidden)
-				}
-			}
+			assertAPISanitizedJSONText(t, tc.name, got, tc.forbidden)
 		})
 	}
+}
+
+func assertAPISanitizedJSONText(t *testing.T, name, got string, forbidden []string) {
+	t.Helper()
+	for _, text := range forbidden {
+		if strings.Contains(got, text) {
+			t.Fatalf("readJSONWithLimit(%s) error = %q, contains raw decoder text %q", name, got, text)
+		}
+	}
+}
+
+func assertAPIJSONBounds(t *testing.T) {
+	t.Helper()
+	var decoded struct {
+		Name string `json:"name"`
+	}
 	longField := strings.Repeat("secret-field-name-", 200)
-	req = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"`+longField+`":"value"}`))
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"`+longField+`":"value"}`))
 	if err := readJSONWithLimit(req, &decoded, 1024*1024); err == nil {
 		t.Fatal("readJSONWithLimit unknown field error = nil")
 	} else if strings.Contains(err.Error(), longField) || len(err.Error()) > 120 || !strings.Contains(err.Error(), "unknown field") {

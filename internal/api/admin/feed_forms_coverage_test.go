@@ -355,7 +355,11 @@ func TestFeedFormDefensiveBranches(t *testing.T) {
 	if !isHTMXRequest(hxReq) {
 		t.Fatal("trimmed mixed-case HX header was rejected")
 	}
+	assertFeedFormRuntimeDefensiveBranches(t)
+}
 
+func assertFeedFormRuntimeDefensiveBranches(t *testing.T) {
+	t.Helper()
 	feed := config.FeedSettings{Name: "osv", Mode: config.FeedModeSelf, SupportsSyncInterval: true}
 	parsed, err := parseFeedSettingsForm(feed, url.Values{"mode": {"self"}})
 	if err != nil || parsed.SyncInterval != 0 {

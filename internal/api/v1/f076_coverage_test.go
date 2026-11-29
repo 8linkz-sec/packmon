@@ -201,18 +201,20 @@ func f076DecodeScanResult(t *testing.T, recorder *httptest.ResponseRecorder) dom
 	return result
 }
 
+type f076LookupFailureCase struct {
+	name         string
+	failAt       int
+	lookupErr    error
+	wantStatus   int
+	wantCode     string
+	wantInserts  int
+	wantSchedule int
+}
+
 func TestHandleCheckIdempotencyLookupFailuresAreSanitizedAndNotCached(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		name         string
-		failAt       int
-		lookupErr    error
-		wantStatus   int
-		wantCode     string
-		wantInserts  int
-		wantSchedule int
-	}{
+	for _, tc := range []f076LookupFailureCase{
 		{name: "initial generic failure", failAt: 1, lookupErr: errors.New("database lookup diagnostic"), wantStatus: http.StatusInternalServerError, wantCode: "internal_error", wantInserts: 0, wantSchedule: 0},
 		{name: "initial deadline", failAt: 1, lookupErr: context.DeadlineExceeded, wantStatus: http.StatusServiceUnavailable, wantCode: "service_unavailable", wantInserts: 0, wantSchedule: 0},
 		// Post-insert verification occurs after finding collection has scheduled
@@ -223,45 +225,48 @@ func TestHandleCheckIdempotencyLookupFailuresAreSanitizedAndNotCached(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			store := &f076LookupFailureStore{stubStore: &stubStore{}, failAt: tc.failAt, lookupErr: tc.lookupErr}
-			scheduler := &f076CountingScheduler{}
-			h := NewHandlerWithBlockThreshold(store, newDiscardLogger(), defaultBlockThreshold)
-			h.ConfigureReputationScheduler(scheduler)
-			h.ConfigureReversingLabs(config.FeedsConfig{
-				ReversingLabsEnabled: true,
-				ReversingLabsMode:    config.FeedModeSelf,
-				ReversingLabsAPIKey:  "configured",
-			})
-			key := "private-idempotency-key"
-			recorder := httptest.NewRecorder()
-
-			h.HandleCheck(recorder, f076CheckRequest(key, "corr-idempotency-failure"))
-
-			if recorder.Code != tc.wantStatus {
-				t.Fatalf("status = %d, want %d; body=%s", recorder.Code, tc.wantStatus, recorder.Body.String())
-			}
-			var response errorJSON
-			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
-				t.Fatalf("decode error response: %v; body=%q", err, recorder.Body.String())
-			}
-			if response.Code != tc.wantCode {
-				t.Fatalf("error code = %q, want %q", response.Code, tc.wantCode)
-			}
-			for _, sensitive := range []string{key, "private-package", f076CheckBody, "database lookup diagnostic", "database verification diagnostic"} {
-				if strings.Contains(recorder.Body.String(), sensitive) {
-					t.Fatalf("error response leaked %q: %s", sensitive, recorder.Body.String())
-				}
-			}
-			if store.scanLogInsertCalls != tc.wantInserts {
-				t.Fatalf("scan log inserts = %d, want %d", store.scanLogInsertCalls, tc.wantInserts)
-			}
-			if got := scheduler.calls(); got != tc.wantSchedule {
-				t.Fatalf("scheduler calls = %d, want %d", got, tc.wantSchedule)
-			}
-			if got := len(h.checkResponseCache.entries); got != 0 {
-				t.Fatalf("cached responses = %d, want 0", got)
-			}
+			assertF076LookupFailure(t, tc)
 		})
+	}
+}
+
+func assertF076LookupFailure(t *testing.T, tc f076LookupFailureCase) {
+	t.Helper()
+	store := &f076LookupFailureStore{stubStore: &stubStore{}, failAt: tc.failAt, lookupErr: tc.lookupErr}
+	scheduler := &f076CountingScheduler{}
+	h := NewHandlerWithBlockThreshold(store, newDiscardLogger(), defaultBlockThreshold)
+	h.ConfigureReputationScheduler(scheduler)
+	h.ConfigureReversingLabs(config.FeedsConfig{
+		ReversingLabsEnabled: true,
+		ReversingLabsMode:    config.FeedModeSelf,
+		ReversingLabsAPIKey:  "configured",
+	})
+	key := "private-idempotency-key"
+	recorder := httptest.NewRecorder()
+	h.HandleCheck(recorder, f076CheckRequest(key, "corr-idempotency-failure"))
+	if recorder.Code != tc.wantStatus {
+		t.Fatalf("status = %d, want %d; body=%s", recorder.Code, tc.wantStatus, recorder.Body.String())
+	}
+	var response errorJSON
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode error response: %v; body=%q", err, recorder.Body.String())
+	}
+	if response.Code != tc.wantCode {
+		t.Fatalf("error code = %q, want %q", response.Code, tc.wantCode)
+	}
+	for _, sensitive := range []string{key, "private-package", f076CheckBody, "database lookup diagnostic", "database verification diagnostic"} {
+		if strings.Contains(recorder.Body.String(), sensitive) {
+			t.Fatalf("error response leaked %q: %s", sensitive, recorder.Body.String())
+		}
+	}
+	if store.scanLogInsertCalls != tc.wantInserts {
+		t.Fatalf("scan log inserts = %d, want %d", store.scanLogInsertCalls, tc.wantInserts)
+	}
+	if got := scheduler.calls(); got != tc.wantSchedule {
+		t.Fatalf("scheduler calls = %d, want %d", got, tc.wantSchedule)
+	}
+	if got := len(h.checkResponseCache.entries); got != 0 {
+		t.Fatalf("cached responses = %d, want 0", got)
 	}
 }
 
@@ -331,6 +336,11 @@ func TestHandleCheckIdempotencyReplayAfterHandlerRestartPreservesDurableIdentity
 	if third.Body.String() != second.Body.String() {
 		t.Fatalf("cached response changed:\nsecond: %s\nthird: %s", second.Body.String(), third.Body.String())
 	}
+	assertF076CachedReplayCounts(t, store, scheduler)
+}
+
+func assertF076CachedReplayCounts(t *testing.T, store *f076DurableStore, scheduler *f076CountingScheduler) {
+	t.Helper()
 	if store.lookupCalls != 5 || store.scanLogInsertCalls != 1 || len(store.vulnerabilityQueriesSnapshot()) != 2 || len(store.maliciousQueriesSnapshot()) != 2 || len(store.lifecycleQueriesSnapshot()) != 2 || len(store.reputationQueries) != 2 || store.feedStatusListCalls != 2 || scheduler.calls() != 1 {
 		t.Fatalf("cache-hit counts changed: lookups %d inserts %d vuln %d malicious %d lifecycle %d reputation %d feed %d scheduler %d",
 			store.lookupCalls, store.scanLogInsertCalls, len(store.vulnerabilityQueriesSnapshot()), len(store.maliciousQueriesSnapshot()), len(store.lifecycleQueriesSnapshot()), len(store.reputationQueries), store.feedStatusListCalls, scheduler.calls())
@@ -624,7 +634,11 @@ func TestHandlerValidationHelpersRejectMalformedBoundaries(t *testing.T) {
 			t.Errorf("validSemVerIdentifierList(%q) = true, want false", identifiers)
 		}
 	}
+	assertScanLogIdentityHelpers(t)
+}
 
+func assertScanLogIdentityHelpers(t *testing.T) {
+	t.Helper()
 	if got := scanLogIdempotencyLookupKeys(" ", "raw"); got != nil {
 		t.Errorf("blank stored lookup keys = %#v, want nil", got)
 	}
