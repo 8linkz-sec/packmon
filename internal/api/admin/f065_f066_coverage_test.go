@@ -111,28 +111,7 @@ func assertNoAdminSessionCookie(t *testing.T, sm *auth.SessionManager, rec *http
 }
 
 func TestF065LoginFailuresRemainUnauthenticated(t *testing.T) {
-	t.Run("malformed and oversized forms", func(t *testing.T) {
-		for _, tc := range []struct {
-			name string
-			body string
-			want int
-		}{
-			{name: "malformed", body: "%zz", want: http.StatusBadRequest},
-			{name: "oversized", body: "x=" + strings.Repeat("a", maxAdminFormBytes+1), want: http.StatusRequestEntityTooLarge},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				h, sm := testHandler(t, &adminStoreStub{})
-				req := httptest.NewRequest(http.MethodPost, "/admin/login", strings.NewReader(tc.body))
-				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-				rec := httptest.NewRecorder()
-				h.HandleLogin(rec, req)
-				if rec.Code != tc.want || !strings.Contains(rec.Body.String(), "invalid form payload") {
-					t.Fatalf("status/body = %d %q, want %d and generic form error", rec.Code, rec.Body.String(), tc.want)
-				}
-				assertNoAdminSessionCookie(t, sm, rec)
-			})
-		}
-	})
+	t.Run("malformed and oversized forms", assertF065MalformedLoginForms)
 
 	t.Run("csrf generation seam", func(t *testing.T) {
 		h, sm := testHandler(t, &adminStoreStub{})
@@ -181,6 +160,30 @@ func TestF065LoginFailuresRemainUnauthenticated(t *testing.T) {
 		}
 		assertNoAdminSessionCookie(t, sm, rec)
 	})
+}
+
+func assertF065MalformedLoginForms(t *testing.T) {
+	t.Helper()
+	for _, tc := range []struct {
+		name string
+		body string
+		want int
+	}{
+		{name: "malformed", body: "%zz", want: http.StatusBadRequest},
+		{name: "oversized", body: "x=" + strings.Repeat("a", maxAdminFormBytes+1), want: http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, sm := testHandler(t, &adminStoreStub{})
+			req := httptest.NewRequest(http.MethodPost, "/admin/login", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+			h.HandleLogin(rec, req)
+			if rec.Code != tc.want || !strings.Contains(rec.Body.String(), "invalid form payload") {
+				t.Fatalf("status/body = %d %q, want %d and generic form error", rec.Code, rec.Body.String(), tc.want)
+			}
+			assertNoAdminSessionCookie(t, sm, rec)
+		})
+	}
 }
 
 func TestF065DashboardAndAuthenticatedNotFoundFailures(t *testing.T) {

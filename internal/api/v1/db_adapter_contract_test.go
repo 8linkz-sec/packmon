@@ -419,6 +419,12 @@ func TestDBStoreAdapterPreservesMutationAuditAndMultiValueResults(t *testing.T) 
 	ctx := context.WithValue(context.Background(), adapterContextKey{}, "mutations")
 	store := newAdapterContractStore(ctx)
 	adapter := NewDBStoreAdapter(store)
+	assertAdapterQueueMutations(t, ctx, adapter, store)
+	assertAdapterDirectMutations(t, ctx, adapter, store)
+}
+
+func assertAdapterQueueMutations(t *testing.T, ctx context.Context, adapter *DBStoreAdapter, store *adapterContractStore) {
+	t.Helper()
 	job := &db.RefreshJob{ID: 1, Ecosystem: "npm", Name: "one", Source: "socket"}
 	created, position, err := adapter.EnqueueRefresh(ctx, job)
 	if err != nil || !created || position != 21 || store.args["EnqueueRefresh"] != job {
@@ -438,7 +444,10 @@ func TestDBStoreAdapterPreservesMutationAuditAndMultiValueResults(t *testing.T) 
 	if got := store.args["EnqueueRefreshWithAudit.audit"].(db.AdminAuditEntry).Action; got != "queue-audit" {
 		t.Fatalf("persisted queue audit action = %q", got)
 	}
+}
 
+func assertAdapterDirectMutations(t *testing.T, ctx context.Context, adapter *DBStoreAdapter, store *adapterContractStore) {
+	t.Helper()
 	scan := &db.ScanLogEntry{ScanID: "scan"}
 	vuln := &db.Vulnerability{ID: "CVE-test"}
 	malicious := &db.MaliciousFinding{ID: "MAL-test"}
@@ -463,7 +472,12 @@ func TestDBStoreAdapterPreservesMutationAuditAndMultiValueResults(t *testing.T) 
 	if store.args["DeleteVulnerability"] != "CVE-delete" || store.args["DeleteMaliciousFinding"] != "MAL-delete" {
 		t.Fatalf("delete IDs were not preserved: vulnerability=%v malicious=%v", store.args["DeleteVulnerability"], store.args["DeleteMaliciousFinding"])
 	}
+	assertAdapterAuditedImports(t, ctx, adapter, store, status)
+	assertAdapterEnrichmentMutations(t, ctx, adapter, store)
+}
 
+func assertAdapterAuditedImports(t *testing.T, ctx context.Context, adapter *DBStoreAdapter, store *adapterContractStore, status *db.FeedSyncStatus) {
+	t.Helper()
 	assertAuditedImport := func(name string, wantArgs any, wantImported, wantDeleted int, call func(db.FeedImportAuditBuilder) (int, int, error)) {
 		t.Helper()
 		calls := 0
@@ -504,7 +518,10 @@ func TestDBStoreAdapterPreservesMutationAuditAndMultiValueResults(t *testing.T) 
 	assertAuditedImport("ImportEPSSWithAudit", []any{"epss", []db.EPSSEntry{{CVEID: "CVE-epss"}}, status}, 19, 20, func(audit db.FeedImportAuditBuilder) (int, int, error) {
 		return adapter.ImportEPSSWithAudit(ctx, "epss", []db.EPSSEntry{{CVEID: "CVE-epss"}}, status, audit)
 	})
+}
 
+func assertAdapterEnrichmentMutations(t *testing.T, ctx context.Context, adapter *DBStoreAdapter, store *adapterContractStore) {
+	t.Helper()
 	if got, err := adapter.EnrichVulnCheck(ctx, []db.VulnCheckEntry{{CVEID: "CVE-enrich"}}); err != nil || got != 23 {
 		t.Fatalf("EnrichVulnCheck() = %d, %v", got, err)
 	}

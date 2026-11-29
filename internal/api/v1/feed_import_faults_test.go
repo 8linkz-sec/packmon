@@ -87,49 +87,51 @@ func TestHandleFeedImportRejectedStatusPersistenceFailures(t *testing.T) {
 	for index, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-
-			store := &rejectedStatusFailureStore{statusErr: errStatus}
-			var logs bytes.Buffer
-			h := newLogCaptureFeedImportHandler(store, &logs)
-			correlationID := fmt.Sprintf("corr-reject-status-%d", index)
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/"+tt.feed+"/import", strings.NewReader(tt.body))
-			req.SetPathValue("feed", tt.feed)
-			req.Header.Set("Content-Type", "application/json")
-			req = withCorrelationID(req, correlationID)
-			rr := httptest.NewRecorder()
-
-			h.HandleImport(rr, req)
-
-			if rr.Code != http.StatusInternalServerError {
-				t.Fatalf("status = %d, want 500: %s", rr.Code, rr.Body.String())
-			}
-			var body errorJSON
-			if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
-				t.Fatalf("decode error response: %v; body=%q", err, rr.Body.String())
-			}
-			if body.Error != "feed import rejected but reject status could not be recorded" {
-				t.Fatalf("error = %q, want fixed status-recording diagnostic", body.Error)
-			}
-			for _, forbidden := range []string{"RAW-BODY-MARKER", "internal-store-detail", errStatus.Error()} {
-				if strings.Contains(rr.Body.String(), forbidden) {
-					t.Fatalf("client response leaked %q: %s", forbidden, rr.Body.String())
-				}
-			}
-			if store.statusCalls != 1 || store.importCalls != tt.wantImports {
-				t.Fatalf("store calls status/import = %d/%d, want 1/%d", store.statusCalls, store.importCalls, tt.wantImports)
-			}
-			if len(store.upsertedVulns) != 0 || len(store.upsertedMalicious) != 0 || len(store.deletedVulnIDs) != 0 || len(store.deletedMaliciousIDs) != 0 || len(store.auditEntries) != 0 {
-				t.Fatalf("rejected request mutated state or audit: vulns=%d malicious=%d deleteV=%d deleteM=%d audits=%d",
-					len(store.upsertedVulns), len(store.upsertedMalicious), len(store.deletedVulnIDs), len(store.deletedMaliciousIDs), len(store.auditEntries))
-			}
-			logText := logs.String()
-			if !strings.Contains(logText, "feed import reject status failed") || !strings.Contains(logText, correlationID) || !strings.Contains(logText, errStatus.Error()) {
-				t.Fatalf("logs do not identify the safe persistence failure and correlation ID: %s", logText)
-			}
-			if strings.Contains(logText, "RAW-BODY-MARKER") {
-				t.Fatalf("logs leaked raw request data: %s", logText)
-			}
+			assertRejectedStatusPersistenceFailure(t, tt.feed, tt.body, tt.wantImports, errStatus, index)
 		})
+	}
+}
+
+func assertRejectedStatusPersistenceFailure(t *testing.T, feed, requestBody string, wantImports int, errStatus error, index int) {
+	t.Helper()
+	store := &rejectedStatusFailureStore{statusErr: errStatus}
+	var logs bytes.Buffer
+	h := newLogCaptureFeedImportHandler(store, &logs)
+	correlationID := fmt.Sprintf("corr-reject-status-%d", index)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/"+feed+"/import", strings.NewReader(requestBody))
+	req.SetPathValue("feed", feed)
+	req.Header.Set("Content-Type", "application/json")
+	req = withCorrelationID(req, correlationID)
+	rr := httptest.NewRecorder()
+	h.HandleImport(rr, req)
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500: %s", rr.Code, rr.Body.String())
+	}
+	var body errorJSON
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode error response: %v; body=%q", err, rr.Body.String())
+	}
+	if body.Error != "feed import rejected but reject status could not be recorded" {
+		t.Fatalf("error = %q, want fixed status-recording diagnostic", body.Error)
+	}
+	for _, forbidden := range []string{"RAW-BODY-MARKER", "internal-store-detail", errStatus.Error()} {
+		if strings.Contains(rr.Body.String(), forbidden) {
+			t.Fatalf("client response leaked %q: %s", forbidden, rr.Body.String())
+		}
+	}
+	if store.statusCalls != 1 || store.importCalls != wantImports {
+		t.Fatalf("store calls status/import = %d/%d, want 1/%d", store.statusCalls, store.importCalls, wantImports)
+	}
+	if len(store.upsertedVulns) != 0 || len(store.upsertedMalicious) != 0 || len(store.deletedVulnIDs) != 0 || len(store.deletedMaliciousIDs) != 0 || len(store.auditEntries) != 0 {
+		t.Fatalf("rejected request mutated state or audit: vulns=%d malicious=%d deleteV=%d deleteM=%d audits=%d",
+			len(store.upsertedVulns), len(store.upsertedMalicious), len(store.deletedVulnIDs), len(store.deletedMaliciousIDs), len(store.auditEntries))
+	}
+	logText := logs.String()
+	if !strings.Contains(logText, "feed import reject status failed") || !strings.Contains(logText, correlationID) || !strings.Contains(logText, errStatus.Error()) {
+		t.Fatalf("logs do not identify the safe persistence failure and correlation ID: %s", logText)
+	}
+	if strings.Contains(logText, "RAW-BODY-MARKER") {
+		t.Fatalf("logs leaked raw request data: %s", logText)
 	}
 }
 

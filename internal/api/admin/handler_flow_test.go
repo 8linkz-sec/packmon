@@ -2487,14 +2487,18 @@ func TestAdminSystemSettingsPasswordAndAdvisoryFlows(t *testing.T) {
 	if runtimeRetention.ScanLog != 45*24*time.Hour || runtimeRetention.AdminAuditLog != 14*24*time.Hour {
 		t.Fatalf("runtime retention = scan %s admin %s, want 1080h/336h", runtimeRetention.ScanLog, runtimeRetention.AdminAuditLog)
 	}
+	assertAdminPasswordAndAdvisoryFlows(t, store, handler, sm, currentPassword)
+}
 
+func assertAdminPasswordAndAdvisoryFlows(t *testing.T, store *adminFlowStoreStub, handler *AdminHandler, sm *auth.SessionManager, currentPassword string) {
+	t.Helper()
 	newPassword := "newpass12345"
-	req, _ = authenticatedAdminFormRequest(t, sm, "/admin/settings/password", url.Values{
+	req, _ := authenticatedAdminFormRequest(t, sm, "/admin/settings/password", url.Values{
 		"current_password": {currentPassword},
 		"new_password":     {newPassword},
 		"confirm_password": {newPassword},
 	})
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
 	handler.HandlePasswordChange(rec, req)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("HandlePasswordChange status = %d, want 303", rec.Code)
@@ -3358,43 +3362,46 @@ func TestAdminAdvisoryCreateRejectsInventoryOnlyEcosystems(t *testing.T) {
 		{domain.EcosystemChocolatey, "7zip"},
 	} {
 		t.Run(string(tt.ecosystem), func(t *testing.T) {
-			if !tt.ecosystem.InventoryOnly() {
-				t.Fatalf("%q is not inventory-only; update the test", tt.ecosystem)
-			}
-			store := newAdminStoreStub()
-			handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
-
-			req, _ := authenticatedAdminFormRequest(t, sm, "/admin/advisories/create", url.Values{
-				"finding_type": {"vulnerability"},
-				"ecosystem":    {string(tt.ecosystem)},
-				"name":         {tt.name},
-				"severity":     {"HIGH"},
-				"summary":      {"inventory-only ecosystems must be rejected"},
-			})
-			rec := httptest.NewRecorder()
-			handler.HandleAdvisoryCreate(rec, req)
-
-			if rec.Code != http.StatusBadRequest {
-				t.Fatalf("HandleAdvisoryCreate status = %d, want 400; location=%q body=%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
-			}
-			if location := rec.Header().Get("Location"); location != "" {
-				t.Fatalf("validation error redirected to %q", location)
-			}
-			body := rec.Body.String()
-			if !strings.Contains(body, "inventory-only and cannot be used") {
-				t.Fatalf("body missing inventory-only error:\n%s", body)
-			}
-			if !strings.Contains(body, "Unsupported: "+string(tt.ecosystem)) {
-				t.Fatalf("form does not echo %q as an unsupported ecosystem:\n%s", tt.ecosystem, body)
-			}
-			advisories, err := store.ListManualAdvisories(context.Background(), 10)
-			if err != nil {
-				t.Fatalf("ListManualAdvisories() error = %v", err)
-			}
-			if len(advisories) != 0 {
-				t.Fatalf("advisories = %+v, want no %s advisory", advisories, tt.ecosystem)
-			}
+			assertInventoryOnlyAdvisoryRejected(t, tt.ecosystem, tt.name)
 		})
+	}
+}
+
+func assertInventoryOnlyAdvisoryRejected(t *testing.T, ecosystem domain.Ecosystem, name string) {
+	t.Helper()
+	if !ecosystem.InventoryOnly() {
+		t.Fatalf("%q is not inventory-only; update the test", ecosystem)
+	}
+	store := newAdminStoreStub()
+	handler, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
+	req, _ := authenticatedAdminFormRequest(t, sm, "/admin/advisories/create", url.Values{
+		"finding_type": {"vulnerability"},
+		"ecosystem":    {string(ecosystem)},
+		"name":         {name},
+		"severity":     {"HIGH"},
+		"summary":      {"inventory-only ecosystems must be rejected"},
+	})
+	rec := httptest.NewRecorder()
+	handler.HandleAdvisoryCreate(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("HandleAdvisoryCreate status = %d, want 400; location=%q body=%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	if location := rec.Header().Get("Location"); location != "" {
+		t.Fatalf("validation error redirected to %q", location)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "inventory-only and cannot be used") {
+		t.Fatalf("body missing inventory-only error:\n%s", body)
+	}
+	if !strings.Contains(body, "Unsupported: "+string(ecosystem)) {
+		t.Fatalf("form does not echo %q as an unsupported ecosystem:\n%s", ecosystem, body)
+	}
+	advisories, err := store.ListManualAdvisories(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListManualAdvisories() error = %v", err)
+	}
+	if len(advisories) != 0 {
+		t.Fatalf("advisories = %+v, want no %s advisory", advisories, ecosystem)
 	}
 }
 

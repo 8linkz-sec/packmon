@@ -120,47 +120,52 @@ func TestF067ListQueueJobsPageFallsBackForNonPagingStores(t *testing.T) {
 	}
 }
 
+type f067InvalidQueueCase struct {
+	name       string
+	target     string
+	action     string
+	startState string
+	call       func(*AdminHandler, http.ResponseWriter, *http.Request)
+}
+
 func TestF067QueueJobActionsRejectInvalidIDsWithoutMutation(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		target     string
-		action     string
-		startState string
-		call       func(*AdminHandler, http.ResponseWriter, *http.Request)
-	}{
+	for _, tc := range []f067InvalidQueueCase{
 		{name: "pause", target: "/admin/queue/pause", action: "queue_pause", startState: db.RefreshStatusPending, call: (*AdminHandler).HandleQueuePause},
 		{name: "resume", target: "/admin/queue/resume", action: "queue_resume", startState: db.RefreshStatusPaused, call: (*AdminHandler).HandleQueueResume},
 		{name: "retry", target: "/admin/queue/retry", action: "queue_retry", startState: db.RefreshStatusError, call: (*AdminHandler).HandleQueueRetry},
 	} {
 		for _, invalidID := range []string{"not-an-id", "0", "-1"} {
 			t.Run(tc.name+"/"+invalidID, func(t *testing.T) {
-				store := newAdminStoreStub()
-				jobID := store.addQueueJob(tc.startState)
-				h, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
-				req, _ := authenticatedAdminFormRequest(t, sm, tc.target, url.Values{"job_id": {invalidID}})
-				rec := httptest.NewRecorder()
-
-				tc.call(h, rec, req)
-
-				if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "Invalid+queue+job+ID") {
-					t.Fatalf("invalid %s ID %q response = %d %q, want invalid-ID redirect", tc.name, invalidID, rec.Code, rec.Header().Get("Location"))
-				}
-				jobs, err := store.ListQueueJobs(context.Background(), "", 10)
-				if err != nil {
-					t.Fatalf("ListQueueJobs: %v", err)
-				}
-				if len(jobs) != 1 || jobs[0].ID != jobID || jobs[0].Status != tc.startState {
-					t.Fatalf("jobs after invalid %s ID %q = %+v, want unchanged %s job %d", tc.name, invalidID, jobs, tc.startState, jobID)
-				}
-				audit, err := store.ListAdminAuditLog(context.Background(), 10)
-				if err != nil {
-					t.Fatalf("ListAdminAuditLog: %v", err)
-				}
-				if adminFlowAuditContains(audit, tc.action) {
-					t.Fatalf("invalid %s ID %q recorded %s audit: %+v", tc.name, invalidID, tc.action, audit)
-				}
+				assertF067InvalidQueueID(t, tc, invalidID)
 			})
 		}
+	}
+}
+
+func assertF067InvalidQueueID(t *testing.T, tc f067InvalidQueueCase, invalidID string) {
+	t.Helper()
+	store := newAdminStoreStub()
+	jobID := store.addQueueJob(tc.startState)
+	h, sm, _ := newAdminFlowHandler(t, store, adminFlowConfig())
+	req, _ := authenticatedAdminFormRequest(t, sm, tc.target, url.Values{"job_id": {invalidID}})
+	rec := httptest.NewRecorder()
+	tc.call(h, rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "Invalid+queue+job+ID") {
+		t.Fatalf("invalid %s ID %q response = %d %q, want invalid-ID redirect", tc.name, invalidID, rec.Code, rec.Header().Get("Location"))
+	}
+	jobs, err := store.ListQueueJobs(context.Background(), "", 10)
+	if err != nil {
+		t.Fatalf("ListQueueJobs: %v", err)
+	}
+	if len(jobs) != 1 || jobs[0].ID != jobID || jobs[0].Status != tc.startState {
+		t.Fatalf("jobs after invalid %s ID %q = %+v, want unchanged %s job %d", tc.name, invalidID, jobs, tc.startState, jobID)
+	}
+	audit, err := store.ListAdminAuditLog(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListAdminAuditLog: %v", err)
+	}
+	if adminFlowAuditContains(audit, tc.action) {
+		t.Fatalf("invalid %s ID %q recorded %s audit: %+v", tc.name, invalidID, tc.action, audit)
 	}
 }
 
@@ -559,12 +564,17 @@ func f068AssertLogoutCSRFContracts(t *testing.T, passwordHash string) {
 			f068AssertRejectedAudit(t, store, correlationID, "logout", "/admin/logout")
 			f068AssertBusinessUnchanged(t, store, before)
 			f068AssertCallbackCounts(t, callbacks, "")
-			if sess != nil {
-				if got := sm.Get(req); got == nil || got.ID != sess.ID || !got.Admin {
-					t.Fatalf("bad-CSRF logout changed authenticated session: got %+v, want %s", got, sess.ID)
-				}
-			}
+			f068AssertLogoutSessionUnchanged(t, sm, req, sess)
 		})
+	}
+}
+
+func f068AssertLogoutSessionUnchanged(t *testing.T, sm *auth.SessionManager, req *http.Request, sess *auth.Session) {
+	t.Helper()
+	if sess != nil {
+		if got := sm.Get(req); got == nil || got.ID != sess.ID || !got.Admin {
+			t.Fatalf("bad-CSRF logout changed authenticated session: got %+v, want %s", got, sess.ID)
+		}
 	}
 }
 
@@ -766,26 +776,31 @@ func f068QueueRouteCase(name, path, action, startStatus, priority, wantStatus st
 			return values
 		},
 		assertState: func(t *testing.T, store *adminFlowStoreStub, _ *auth.SessionManager, _ *http.Request, _ *httptest.ResponseRecorder) {
-			jobs, err := store.ListQueueJobs(context.Background(), "", 10)
-			if err != nil {
-				t.Fatalf("ListQueueJobs after %s: %v", action, err)
-			}
-			if wantStatus == "" {
-				if len(jobs) != 0 {
-					t.Fatalf("jobs after %s = %+v, want empty", action, jobs)
-				}
-				return
-			}
-			if len(jobs) != 1 || jobs[0].Status != wantStatus {
-				t.Fatalf("jobs after %s = %+v, want one %s job", action, jobs, wantStatus)
-			}
-			if priority != "" {
-				want, _ := strconv.Atoi(priority)
-				if jobs[0].Priority != want {
-					t.Fatalf("priority after %s = %d, want %d", action, jobs[0].Priority, want)
-				}
-			}
+			f068AssertQueueRouteState(t, store, action, wantStatus, priority)
 		},
+	}
+}
+
+func f068AssertQueueRouteState(t *testing.T, store *adminFlowStoreStub, action, wantStatus, priority string) {
+	t.Helper()
+	jobs, err := store.ListQueueJobs(context.Background(), "", 10)
+	if err != nil {
+		t.Fatalf("ListQueueJobs after %s: %v", action, err)
+	}
+	if wantStatus == "" {
+		if len(jobs) != 0 {
+			t.Fatalf("jobs after %s = %+v, want empty", action, jobs)
+		}
+		return
+	}
+	if len(jobs) != 1 || jobs[0].Status != wantStatus {
+		t.Fatalf("jobs after %s = %+v, want one %s job", action, jobs, wantStatus)
+	}
+	if priority != "" {
+		want, _ := strconv.Atoi(priority)
+		if jobs[0].Priority != want {
+			t.Fatalf("priority after %s = %d, want %d", action, jobs[0].Priority, want)
+		}
 	}
 }
 
