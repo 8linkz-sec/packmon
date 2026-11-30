@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"strconv"
@@ -23,9 +24,9 @@ import (
 func startPostgresStore(t *testing.T) *postgres.Store {
 	t.Helper()
 
-	dbHost, dbPort := "127.0.0.1", 0
+	dbHost, dbPort, dbPassword := "127.0.0.1", 0, "packmon"
 	if serviceDSN, ok := serviceTestPostgresDSN(t, testPostgresURLEnv); ok {
-		dbHost, dbPort = serviceTestPostgresHostPort(t, serviceDSN)
+		dbHost, dbPort, dbPassword = serviceTestPostgresConnection(t, serviceDSN)
 	} else {
 		if _, err := exec.LookPath("docker"); err != nil {
 			t.Fatalf("docker not available; tagged integration tests require Docker: %v", err)
@@ -41,7 +42,7 @@ func startPostgresStore(t *testing.T) *postgres.Store {
 		fmt.Sprintf("PACKMON_DB_PORT=%d", dbPort),
 		"PACKMON_DB_NAME=packmon",
 		"PACKMON_DB_USER=packmon",
-		"PACKMON_DB_PASSWORD=packmon",
+		"PACKMON_DB_PASSWORD=" + dbPassword,
 		"PACKMON_DB_SSLMODE=disable",
 		"PACKMON_ADMIN_INITIAL_PASSWORD=integration-admin",
 		"PACKMON_ENCRYPTION_KEY=integration-encryption-key",
@@ -53,7 +54,10 @@ func startPostgresStore(t *testing.T) *postgres.Store {
 	}
 	runMigrateWithRetry(t, serverBinaryPath(t), env)
 
-	dsn := fmt.Sprintf("postgres://packmon:packmon@%s/packmon?sslmode=disable", net.JoinHostPort(dbHost, strconv.Itoa(dbPort)))
+	dsn := (&url.URL{
+		Scheme: "postgres", User: url.UserPassword("packmon", dbPassword),
+		Host: net.JoinHostPort(dbHost, strconv.Itoa(dbPort)), Path: "/packmon", RawQuery: "sslmode=disable",
+	}).String()
 	store, err := postgres.New(context.Background(), dsn, nil, nil)
 	if err != nil {
 		t.Fatalf("connect store: %v", err)

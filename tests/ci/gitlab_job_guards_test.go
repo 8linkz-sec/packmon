@@ -13,7 +13,7 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-func TestIntegrationPostgresUsesDisposableJobOnlyAuthentication(t *testing.T) {
+func TestIntegrationPostgresUsesJobTokenForAuthentication(t *testing.T) {
 	t.Parallel()
 	var pipeline map[string]yaml.Node
 	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".gitlab-ci.yml")), &pipeline); err != nil {
@@ -32,9 +32,12 @@ func TestIntegrationPostgresUsesDisposableJobOnlyAuthentication(t *testing.T) {
 	if len(job.Services) != 2 {
 		t.Fatalf("PostgreSQL services = %d, want two", len(job.Services))
 	}
+	if job.Variables["POSTGRES_PASSWORD"] != "$CI_JOB_TOKEN" {
+		t.Fatal("integration PostgreSQL must use the per-job token as its password")
+	}
 	for _, service := range job.Services {
-		if service.Variables["POSTGRES_HOST_AUTH_METHOD"] != "trust" || service.Variables["POSTGRES_PASSWORD"] != "" {
-			t.Errorf("integration PostgreSQL must use isolated-job trust auth without a static password")
+		if service.Variables["POSTGRES_HOST_AUTH_METHOD"] != "" || service.Variables["POSTGRES_PASSWORD"] != "" {
+			t.Error("integration PostgreSQL service must inherit job-level password authentication")
 		}
 	}
 	for _, name := range []string{"PACKMON_TEST_POSTGRES_URL", "PACKMON_TEST_POSTGRES_PLAIN_URL"} {
@@ -42,8 +45,8 @@ func TestIntegrationPostgresUsesDisposableJobOnlyAuthentication(t *testing.T) {
 		if err != nil || dsn.User == nil {
 			t.Fatalf("%s is not a PostgreSQL DSN: %v", name, err)
 		}
-		if _, hasPassword := dsn.User.Password(); hasPassword {
-			t.Errorf("%s embeds a static password", name)
+		if password, hasPassword := dsn.User.Password(); !hasPassword || password != job.Variables["POSTGRES_PASSWORD"] {
+			t.Errorf("%s must refer to the per-job password", name)
 		}
 	}
 }

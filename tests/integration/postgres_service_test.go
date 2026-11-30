@@ -16,7 +16,7 @@ import (
 // The Docker-backed tests start one throwaway PostgreSQL container per test. The GitLab runners have no Docker
 // daemon, so the integration job runs the server as a job service and names it in these variables instead. Each
 // holds the URL of the server's maintenance database (for example .../postgres?sslmode=disable) with the user
-// packmon with no password, because the disposable CI service uses trust authentication. The server must be a
+// packmon and the job token as its password. The server must be a
 // throwaway one: serviceTestPostgresDSN drops its packmon database and the serviceTestRoles.
 const (
 	// testPostgresURLEnv names a server started with pg_stat_statements preloaded, like the default container.
@@ -35,8 +35,15 @@ func serviceTestPostgresDSN(t *testing.T, envName string) (string, bool) {
 		return "", false
 	}
 	target, err := url.Parse(raw)
-	if err != nil || target.Scheme != "postgres" || target.User == nil || target.User.String() != "packmon" {
-		t.Fatalf("%s must be a postgres:// URL with the user packmon and no password", envName)
+	if err != nil || target.Scheme != "postgres" || target.User == nil || target.User.Username() != "packmon" {
+		t.Fatalf("%s must be a postgres:// URL with the user packmon", envName)
+	}
+	password, hasPassword := target.User.Password()
+	if !hasPassword || password == "" {
+		t.Fatalf("%s must contain a password", envName)
+	}
+	if jobToken := os.Getenv("CI_JOB_TOKEN"); jobToken != "" && password != jobToken {
+		t.Fatalf("%s must use the current job token as its password", envName)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -90,9 +97,9 @@ func resetServiceTestPostgres(ctx context.Context, t *testing.T, conn *pgx.Conn,
 	}
 }
 
-// serviceTestPostgresHostPort splits a serviceTestPostgresDSN result into the PACKMON_DB_HOST and
-// PACKMON_DB_PORT values the server binary reads.
-func serviceTestPostgresHostPort(t *testing.T, dsn string) (string, int) {
+// serviceTestPostgresConnection splits a serviceTestPostgresDSN result into the host, port,
+// and password values the server binary reads.
+func serviceTestPostgresConnection(t *testing.T, dsn string) (string, int, string) {
 	t.Helper()
 
 	parsed, err := url.Parse(dsn)
@@ -105,5 +112,6 @@ func serviceTestPostgresHostPort(t *testing.T, dsn string) (string, int) {
 			t.Fatalf("parse the %s port: %v", testPostgresURLEnv, err)
 		}
 	}
-	return parsed.Hostname(), port
+	password, _ := parsed.User.Password() // serviceTestPostgresDSN already checked the password.
+	return parsed.Hostname(), port, password
 }
