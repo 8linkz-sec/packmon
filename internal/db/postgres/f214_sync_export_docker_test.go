@@ -35,6 +35,10 @@ func TestF214SyncSnapshotAndExporterFailuresAgainstPostgres(t *testing.T) {
 	t.Run("lifecycle iteration failure discards the partial page and releases rows", func(t *testing.T) {
 		assertF214LifecycleIterationFailure(t, store, ctx)
 	})
+
+	t.Run("cancelled split completion check fails closed", func(t *testing.T) {
+		assertSplitAdvisoryCheckFailsClosedAfterCancellation(t, store)
+	})
 }
 
 func assertF214PoolReleased(t *testing.T, store *Store) {
@@ -238,6 +242,17 @@ func assertF214LifecycleIterationFailure(t *testing.T, store *Store, ctx context
 	}
 	if len(page.rows) != 0 || page.hasMore {
 		t.Fatalf("iteration failure leaked partial page: %#v", page)
+	}
+	assertF214PoolReleased(t, store)
+}
+
+func assertSplitAdvisoryCheckFailsClosedAfterCancellation(t *testing.T, store *Store) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	unchanged, err := store.syncSplitAdvisoryUnchanged(ctx, "GHSA-cancelled", time.Now().UTC(), 42)
+	if unchanged || err == nil || !strings.Contains(err.Error(), "postgres: check split sync advisory") {
+		t.Fatalf("cancelled split check = %v, %v; want false and a wrapped query error", unchanged, err)
 	}
 	assertF214PoolReleased(t, store)
 }
