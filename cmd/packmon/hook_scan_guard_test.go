@@ -535,6 +535,39 @@ func TestPathInsideAnyRootResolvesARelativeDanglingTargetFromThePhysicalDir(t *t
 	}
 }
 
+func TestHookGuardAppendRawPreservesUnresolvedParents(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "alias")
+	sep := string(filepath.Separator)
+	path := "nested" + sep + ".." + sep + "report.json"
+
+	for _, test := range []struct {
+		name   string
+		base   string
+		suffix string
+		want   string
+	}{
+		{name: "parent after alias", base: base, suffix: path, want: base + sep + path},
+		{name: "leading separators", base: base, suffix: sep + sep + path, want: base + sep + path},
+		{name: "base ends in separator", base: base + sep, suffix: path, want: base + sep + path},
+		{name: "empty suffix", base: base, want: base},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := hookGuardAppendRaw(test.base, test.suffix); got != test.want {
+				t.Fatalf("hookGuardAppendRaw(%q, %q) = %q, want %q", test.base, test.suffix, got, test.want)
+			}
+		})
+	}
+}
+
+func TestAbsoluteDanglingSymlinkTargetPreservesAbsoluteParentSteps(t *testing.T) {
+	sep := string(filepath.Separator)
+	target := filepath.Join(t.TempDir(), "alias") + sep + ".." + sep + "report.json"
+	got, ok := absoluteDanglingSymlinkTarget(t.TempDir(), target)
+	if !ok || got != target {
+		t.Fatalf("absoluteDanglingSymlinkTarget() = %q, %v; want %q, true", got, ok, target)
+	}
+}
+
 func TestApplyHookScanWriteGuardRejectsReportAfterSymlinkParent(t *testing.T) {
 	root := hookGuardRepo(t)
 	nested := filepath.Join(root, "nested")
