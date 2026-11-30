@@ -353,50 +353,40 @@ func TestApplyHookScanWriteGuardUsesTheGitReportedRepositoryDirectories(t *testi
 
 func externalHookGuardFixture(t *testing.T) string {
 	t.Helper()
-	// Keep the fake repository outside this checkout; otherwise the real .git
-	// ancestor would make every test destination appear protected.
-	worktreeRoot := filepath.Clean(filepath.Join(mustGetwd(t), "..", ".."))
-	if _, err := os.Stat(filepath.Join(worktreeRoot, "go.mod")); err != nil {
-		t.Fatalf("find checkout root: %v", err)
-	}
-	parent := filepath.Dir(worktreeRoot)
 	isolateCLIConfigDiscovery(t)
-	base, err := os.MkdirTemp(parent, "packmon-hook-guard-")
-	if err != nil {
-		t.Fatalf("create external fixture: %v", err)
-	}
-	t.Cleanup(func() {
-		if filepath.Dir(base) == parent {
-			_ = os.RemoveAll(base)
-		}
-	})
-	return base
+	// The existing helper skips when CI cannot create a writable fixture
+	// outside every Git ancestor of the test checkout.
+	return tempDirOutsideGit(t)
 }
 
 func TestApplyHookScanWriteGuardProtectsRelativeGitCommonDirectory(t *testing.T) {
 	base := externalHookGuardFixture(t)
 	work := filepath.Join(base, "work")
 	common := filepath.Join(base, "metadata")
-	for _, dir := range []string{work, common} {
+	runner := filepath.Join(base, "runner", "nested")
+	for _, dir := range []string{work, common, runner} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			t.Fatalf("mkdir %s: %v", dir, err)
 		}
 	}
-	t.Chdir(work)
+	t.Chdir(runner)
 	stubGitCommandOutput(t, func(_ context.Context, args ...string) ([]byte, error) {
-		if !strings.Contains(strings.Join(args, " "), "rev-parse --show-toplevel --absolute-git-dir --git-common-dir") {
+		if len(args) < 2 || args[0] != "-C" || filepath.Clean(args[1]) != work ||
+			!strings.Contains(strings.Join(args, " "), "rev-parse --show-toplevel --absolute-git-dir --git-common-dir") {
 			return nil, errors.New("unexpected git call")
 		}
 		return []byte(filepath.ToSlash(work) + "\n \n" + filepath.ToSlash(filepath.Join(common, "worktree")) + "\n../metadata\n"), nil
 	})
 
 	settings, flags := hookGuardResolve(t, scanFlagValues{OutputJSON: filepath.Join(common, "result.json")})
+	settings.Path = work
 	_, _, err := applyHookGuard(t, settings, flags)
 	if err == nil || !strings.Contains(err.Error(), "--output-json") {
 		t.Fatalf("relative Git common directory: error = %v, want the report blocked", err)
 	}
 	outside := filepath.Join(base, "outside", "result.json")
 	settings, flags = hookGuardResolve(t, scanFlagValues{OutputJSON: outside})
+	settings.Path = work
 	if _, _, err := applyHookGuard(t, settings, flags); err != nil {
 		t.Fatalf("unrelated report destination was blocked: %v", err)
 	}
