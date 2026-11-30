@@ -1,6 +1,7 @@
 package ci
 
 import (
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,44 @@ import (
 
 	"go.yaml.in/yaml/v4"
 )
+
+func TestIntegrationPostgresUsesJobTokenForAuthentication(t *testing.T) {
+	t.Parallel()
+	var pipeline map[string]yaml.Node
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".gitlab-ci.yml")), &pipeline); err != nil {
+		t.Fatalf("parse .gitlab-ci.yml: %v", err)
+	}
+	var job struct {
+		Services []struct {
+			Variables map[string]string `yaml:"variables"`
+		} `yaml:"services"`
+		Variables map[string]string `yaml:"variables"`
+	}
+	integrationNode := pipeline["go-test-integration"]
+	if err := integrationNode.Decode(&job); err != nil {
+		t.Fatalf("decode integration job: %v", err)
+	}
+	if len(job.Services) != 2 {
+		t.Fatalf("PostgreSQL services = %d, want two", len(job.Services))
+	}
+	if job.Variables["POSTGRES_PASSWORD"] != "$CI_JOB_TOKEN" {
+		t.Fatal("integration PostgreSQL must use the per-job token as its password")
+	}
+	for _, service := range job.Services {
+		if service.Variables["POSTGRES_HOST_AUTH_METHOD"] != "" || service.Variables["POSTGRES_PASSWORD"] != "" {
+			t.Error("integration PostgreSQL service must inherit job-level password authentication")
+		}
+	}
+	for _, name := range []string{"PACKMON_TEST_POSTGRES_URL", "PACKMON_TEST_POSTGRES_PLAIN_URL"} {
+		dsn, err := url.Parse(job.Variables[name])
+		if err != nil || dsn.User == nil {
+			t.Fatalf("%s is not a PostgreSQL DSN: %v", name, err)
+		}
+		if password, hasPassword := dsn.User.Password(); !hasPassword || password != job.Variables["POSTGRES_PASSWORD"] {
+			t.Errorf("%s must refer to the per-job password", name)
+		}
+	}
+}
 
 const (
 	skippedTestsScript = "scripts/fail-on-skipped-tests.sh"
@@ -139,6 +178,13 @@ func TestGitLabImportsTaggedDatabaseCoverage(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".gitlab-ci.yml")), &pipeline); err != nil {
 		t.Fatalf("parse .gitlab-ci.yml: %v", err)
 	}
+	assertIntegrationCoverageProducer(t, pipeline)
+	assertSonarIntegrationArtifact(t, pipeline)
+	assertSonarCoverageImport(t, pipeline)
+}
+
+func assertIntegrationCoverageProducer(t *testing.T, pipeline map[string]yaml.Node) {
+	t.Helper()
 	integration := jobScriptLines(t, pipeline, "go-test-integration")
 	if !lineWithFields(integration, "go", "test", "-tags", "integration", "-coverpkg=./internal/db/...", "-coverprofile=/tmp/packmon-integration-coverage.out") ||
 		!slices.Contains(integration, "cp /tmp/packmon-integration-coverage.out integration-coverage.out || status=1") {
@@ -157,7 +203,10 @@ func TestGitLabImportsTaggedDatabaseCoverage(t *testing.T) {
 	if integrationJob.Artifacts.When != "always" || !slices.Contains(integrationJob.Artifacts.Paths, "integration-coverage.out") {
 		t.Fatalf("integration coverage artifact unavailable after test failures: %+v", integrationJob.Artifacts)
 	}
+}
 
+func assertSonarIntegrationArtifact(t *testing.T, pipeline map[string]yaml.Node) {
+	t.Helper()
 	var sonarJob struct {
 		Needs []struct {
 			Job       string `yaml:"job"`
@@ -180,7 +229,10 @@ func TestGitLabImportsTaggedDatabaseCoverage(t *testing.T) {
 			t.Errorf("sonarqube lacks optional artifact need for %s", want)
 		}
 	}
+}
 
+func assertSonarCoverageImport(t *testing.T, pipeline map[string]yaml.Node) {
+	t.Helper()
 	var variables struct {
 		SonarExtraArgs string `yaml:"SONAR_EXTRA_ARGS"`
 	}
