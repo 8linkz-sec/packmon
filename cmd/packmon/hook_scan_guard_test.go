@@ -602,6 +602,44 @@ func TestApplyHookScanWriteGuardRejectsReportAfterSymlinkParent(t *testing.T) {
 	})
 }
 
+func TestApplyHookScanWriteGuardRejectsDanglingLinkWithSymlinkParentTarget(t *testing.T) {
+	root := hookGuardRepo(t)
+	nested := filepath.Join(root, "nested")
+	if err := os.Mkdir(nested, 0o750); err != nil {
+		t.Fatalf("create repository directory: %v", err)
+	}
+	outside := t.TempDir()
+	alias := filepath.Join(outside, "alias")
+	if err := os.Symlink(nested, alias); err != nil {
+		skipOrFailSymlink(t, err)
+	}
+	link := filepath.Join(outside, "report-link.json")
+	if err := os.Symlink("alias"+string(filepath.Separator)+".."+string(filepath.Separator)+"report.json", link); err != nil {
+		skipOrFailSymlink(t, err)
+	}
+	parent := alias + string(filepath.Separator) + ".."
+	parentInfo, err := os.Stat(parent)
+	if err != nil {
+		t.Fatalf("stat link target parent: %v", err)
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		t.Fatalf("stat repository: %v", err)
+	}
+	if !os.SameFile(parentInfo, rootInfo) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows resolves this parent step before following the link")
+		}
+		t.Fatal("link target parent did not resolve to the repository")
+	}
+	settings, flags := hookGuardResolve(t, scanFlagValues{OutputJSON: link})
+
+	_, _, err = applyHookGuard(t, settings, flags)
+	if err == nil || !strings.Contains(err.Error(), "--output-json") {
+		t.Fatalf("dangling link with symlink parent: error = %v, want the repository write rejected", err)
+	}
+}
+
 func TestAncestorIsSameFileAsAnyMatchesAnAliasedExistingParent(t *testing.T) {
 	root := t.TempDir()
 	alias := filepath.Join(t.TempDir(), "alias")

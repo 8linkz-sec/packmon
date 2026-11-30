@@ -227,7 +227,7 @@ func resolveHookGuardPath(path string) string {
 		if !ok {
 			return abs
 		}
-		abs = filepath.Join(target, rest)
+		abs = hookGuardAppendRaw(target, rest)
 	}
 	return abs
 }
@@ -290,6 +290,21 @@ func hookGuardRawParent(path string) (string, string) {
 	return dir, base
 }
 
+// hookGuardAppendRaw joins path components without discarding parent steps
+// that must be interpreted after following a symlink.
+func hookGuardAppendRaw(base, suffix string) string {
+	for len(suffix) > 0 && os.IsPathSeparator(suffix[0]) {
+		suffix = suffix[1:]
+	}
+	if suffix == "" {
+		return base
+	}
+	if len(base) > 0 && os.IsPathSeparator(base[len(base)-1]) {
+		return base + suffix
+	}
+	return base + string(filepath.Separator) + suffix
+}
+
 // danglingSymlinkTarget returns the absolute target of the symlink at path
 // when filepath.EvalSymlinks could not resolve it.
 func danglingSymlinkTarget(path string) (string, bool) {
@@ -309,9 +324,9 @@ func danglingSymlinkTarget(path string) (string, bool) {
 		if physical, err := filepath.EvalSymlinks(dir); err == nil {
 			dir = physical
 		}
-		target = filepath.Join(dir, target)
+		target = hookGuardAppendRaw(dir, target)
 	}
-	return filepath.Clean(target), true
+	return target, true
 }
 
 // pathWithinDir reports whether target is dir or below it by name.
