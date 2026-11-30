@@ -198,9 +198,7 @@ func (s *Store) ImportVulnerabilityFeedWithAudit(_ context.Context, feed string,
 	}
 	if audit != nil {
 		entry := audit(imported, deleted)
-		if err := s.insertAdminAuditLogLocked(&entry); err != nil {
-			return imported, deleted, err
-		}
+		s.insertAdminAuditLogLocked(&entry)
 	}
 	return imported, deleted, nil
 }
@@ -221,9 +219,7 @@ func (s *Store) importVulnerabilityFeedLocked(feed string, items []db.Vulnerabil
 		deleted++
 	}
 	if status != nil {
-		if err := s.upsertFeedSyncStatusLocked(status); err != nil {
-			return imported, deleted, err
-		}
+		s.upsertFeedSyncStatusLocked(status)
 	}
 	return imported, deleted, nil
 }
@@ -245,9 +241,7 @@ func (s *Store) ImportMaliciousFeedWithAudit(_ context.Context, feed string, ite
 	}
 	if audit != nil {
 		entry := audit(imported, deleted)
-		if err := s.insertAdminAuditLogLocked(&entry); err != nil {
-			return imported, deleted, err
-		}
+		s.insertAdminAuditLogLocked(&entry)
 	}
 	return imported, deleted, nil
 }
@@ -269,9 +263,7 @@ func (s *Store) importMaliciousFeedLocked(feed string, items []db.MaliciousFindi
 		deleted++
 	}
 	if status != nil {
-		if err := s.upsertFeedSyncStatusLocked(status); err != nil {
-			return imported, deleted, err
-		}
+		s.upsertFeedSyncStatusLocked(status)
 	}
 	return imported, deleted, nil
 }

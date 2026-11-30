@@ -72,9 +72,7 @@ func (s *Store) CreateAPIKeyWithAudit(_ context.Context, name, keyHash string, e
 	if err := db.SetAdminAuditDetail(audit, "key_id", fmt.Sprint(id)); err != nil {
 		return 0, err
 	}
-	if err := s.insertAdminAuditLogLocked(audit); err != nil {
-		return 0, fmt.Errorf("%w: %v", db.ErrAdminAuditLog, err)
-	}
+	s.insertAdminAuditLogLocked(audit)
 	return s.createAPIKeyLocked(name, keyHash, expiresAt), nil
 }
 
@@ -114,9 +112,7 @@ func (s *Store) RevokeAPIKeyWithAudit(_ context.Context, keyID int, audit *db.Ad
 	if audit == nil {
 		return fmt.Errorf("%w: missing API key revoke audit entry", db.ErrAdminAuditLog)
 	}
-	if err := s.insertAdminAuditLogLocked(audit); err != nil {
-		return fmt.Errorf("%w: %v", db.ErrAdminAuditLog, err)
-	}
+	s.insertAdminAuditLogLocked(audit)
 	now := time.Now().UTC()
 	s.apiKeys[index].RevokedAt = &now
 	return nil
@@ -161,9 +157,7 @@ func (s *Store) DeleteAPIKeyWithAudit(_ context.Context, keyID int, audit *db.Ad
 	if audit == nil {
 		return fmt.Errorf("%w: missing API key delete audit entry", db.ErrAdminAuditLog)
 	}
-	if err := s.insertAdminAuditLogLocked(audit); err != nil {
-		return fmt.Errorf("%w: %v", db.ErrAdminAuditLog, err)
-	}
+	s.insertAdminAuditLogLocked(audit)
 	s.apiKeys = append(s.apiKeys[:index], s.apiKeys[index+1:]...)
 	return nil
 }
@@ -214,9 +208,7 @@ func (s *Store) UpsertAdminAuthWithAudit(_ context.Context, passwordHash string,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := s.insertAdminAuditLogLocked(audit); err != nil {
-		return fmt.Errorf("%w: %v", db.ErrAdminAuditLog, err)
-	}
+	s.insertAdminAuditLogLocked(audit)
 	s.upsertAdminAuthLocked(passwordHash, isBootstrap)
 	return nil
 }
@@ -228,9 +220,7 @@ func (s *Store) ChangeAdminPasswordWithAudit(_ context.Context, newHash, expecte
 	if s.adminAuth == nil || s.adminAuth.PasswordHash != expectedOldHash {
 		return db.ErrAdminAuthConflict
 	}
-	if err := s.insertAdminAuditLogLocked(audit); err != nil {
-		return fmt.Errorf("%w: %v", db.ErrAdminAuditLog, err)
-	}
+	s.insertAdminAuditLogLocked(audit)
 	s.upsertAdminAuthLocked(newHash, false)
 	return nil
 }
@@ -260,12 +250,13 @@ func (s *Store) upsertAdminAuthLocked(passwordHash string, isBootstrap bool) {
 func (s *Store) InsertAdminAuditLog(_ context.Context, entry *db.AdminAuditEntry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.insertAdminAuditLogLocked(entry)
+	s.insertAdminAuditLogLocked(entry)
+	return nil
 }
 
-func (s *Store) insertAdminAuditLogLocked(entry *db.AdminAuditEntry) error {
+func (s *Store) insertAdminAuditLogLocked(entry *db.AdminAuditEntry) {
 	if entry == nil {
-		return nil
+		return
 	}
 	s.nextAuditID++
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -288,8 +279,6 @@ func (s *Store) insertAdminAuditLogLocked(entry *db.AdminAuditEntry) error {
 	if entry.Action == "login_success" && s.adminAuth != nil {
 		s.adminAuth.LastLoginAt = &now
 	}
-
-	return nil
 }
 
 func (s *Store) ListAdminAuditLog(_ context.Context, limit int) ([]db.AdminAuditLogEntry, error) {

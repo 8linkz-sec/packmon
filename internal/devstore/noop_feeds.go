@@ -27,15 +27,11 @@ func (s *Store) ImportVulnCheckWithAudit(_ context.Context, _ string, _ []db.Vul
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if status != nil {
-		if err := s.upsertFeedSyncStatusLocked(status); err != nil {
-			return 0, err
-		}
+		s.upsertFeedSyncStatusLocked(status)
 	}
 	if audit != nil {
 		entry := audit(0, 0)
-		if err := s.insertAdminAuditLogLocked(&entry); err != nil {
-			return 0, err
-		}
+		s.insertAdminAuditLogLocked(&entry)
 	}
 	return 0, nil
 }
@@ -44,15 +40,11 @@ func (s *Store) ImportCISAKEVWithAudit(_ context.Context, _ string, _ []string, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if status != nil {
-		if err := s.upsertFeedSyncStatusLocked(status); err != nil {
-			return 0, err
-		}
+		s.upsertFeedSyncStatusLocked(status)
 	}
 	if audit != nil {
 		entry := audit(0, 0)
-		if err := s.insertAdminAuditLogLocked(&entry); err != nil {
-			return 0, err
-		}
+		s.insertAdminAuditLogLocked(&entry)
 	}
 	return 0, nil
 }
@@ -61,15 +53,11 @@ func (s *Store) ReplaceCISAKEVWithAudit(_ context.Context, _ string, _ []string,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if status != nil {
-		if err := s.upsertFeedSyncStatusLocked(status); err != nil {
-			return 0, 0, err
-		}
+		s.upsertFeedSyncStatusLocked(status)
 	}
 	if audit != nil {
 		entry := audit(0, 0)
-		if err := s.insertAdminAuditLogLocked(&entry); err != nil {
-			return 0, 0, err
-		}
+		s.insertAdminAuditLogLocked(&entry)
 	}
 	return 0, 0, nil
 }
@@ -78,15 +66,11 @@ func (s *Store) ImportEPSSWithAudit(_ context.Context, _ string, _ []db.EPSSEntr
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if status != nil {
-		if err := s.upsertFeedSyncStatusLocked(status); err != nil {
-			return 0, 0, err
-		}
+		s.upsertFeedSyncStatusLocked(status)
 	}
 	if audit != nil {
 		entry := audit(0, 0)
-		if err := s.insertAdminAuditLogLocked(&entry); err != nil {
-			return 0, 0, err
-		}
+		s.insertAdminAuditLogLocked(&entry)
 	}
 	return 0, 0, nil
 }
@@ -107,12 +91,13 @@ func (s *Store) UpsertFeedSyncStatus(_ context.Context, status *db.FeedSyncStatu
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.upsertFeedSyncStatusLocked(status)
+	s.upsertFeedSyncStatusLocked(status)
+	return nil
 }
 
-func (s *Store) upsertFeedSyncStatusLocked(status *db.FeedSyncStatus) error {
+func (s *Store) upsertFeedSyncStatusLocked(status *db.FeedSyncStatus) {
 	if status == nil || strings.TrimSpace(status.FeedName) == "" {
-		return nil
+		return
 	}
 
 	copyValue := cloneFeedSyncStatus(*status)
@@ -120,7 +105,6 @@ func (s *Store) upsertFeedSyncStatusLocked(status *db.FeedSyncStatus) error {
 		copyValue.UpdatedAt = time.Now().UTC()
 	}
 	s.feedStatuses[copyValue.FeedName] = copyValue
-	return nil
 }
 
 func (s *Store) ListFeedSyncStatuses(context.Context) ([]db.FeedSyncStatus, error) {
@@ -171,9 +155,7 @@ func (s *Store) UpsertFeedConfigWithAudit(_ context.Context, cfg *db.FeedConfig,
 			return err
 		}
 	}
-	if err := s.insertAdminAuditLogLocked(audit); err != nil {
-		return err
-	}
+	s.insertAdminAuditLogLocked(audit)
 	s.upsertFeedConfigLocked(cfg)
 	return nil
 }
@@ -211,9 +193,7 @@ func (s *Store) DeleteFeedConfigWithAudit(_ context.Context, feedName string, ex
 			return err
 		}
 	}
-	if err := s.insertAdminAuditLogLocked(audit); err != nil {
-		return err
-	}
+	s.insertAdminAuditLogLocked(audit)
 	s.deleteFeedConfigLocked(feedName)
 	return nil
 }
@@ -302,9 +282,7 @@ func (s *Store) UpsertSystemSettingsWithAudit(_ context.Context, settings *db.Sy
 		}
 	}
 	s.upsertSystemSettingsLocked(settings)
-	if err := s.insertAdminAuditLogLocked(audit); err != nil {
-		return err
-	}
+	s.insertAdminAuditLogLocked(audit)
 	return nil
 }
 
