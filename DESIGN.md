@@ -1787,6 +1787,9 @@ redaction fixtures.
 SonarQube analyzes `eslint.config.mjs` and `scripts/build-web-assets.mjs` for
 code smells, but excludes these build-only files from product line coverage.
 The five browser scripts remain in both source analysis and the LCOV report.
+`internal/testutil/posix_modes.go` also remains in source analysis but is
+excluded from product coverage: it is a test-only helper invoked by other
+packages, so the per-package Go profile attributes no hits to it.
 
 The SonarQube analysis ignores two accepted findings, each for one rule in one
 file; the reasons sit next to the entries in `sonar-project.properties`:

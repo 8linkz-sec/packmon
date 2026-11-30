@@ -51,7 +51,6 @@ func (p *GemParser) Parse(r io.Reader) ([]domain.Package, error) {
 	scanner := newLineScanner(r)
 	state := gemParseState{}
 	for scanner.Scan() {
-		state.lineNumber++
 		state.consume(scanner.Text())
 	}
 
@@ -64,21 +63,14 @@ func (p *GemParser) Parse(r io.Reader) ([]domain.Package, error) {
 		return nil, scanErr
 	}
 
-	var retErr error
-	if len(state.errs) > 0 {
-		retErr = fmt.Errorf("gem: %d entries skipped: %s", len(state.errs), strings.Join(state.errs, "; "))
-	}
-
-	return state.packages, retErr
+	return state.packages, nil
 }
 
 type gemParseState struct {
-	packages   []domain.Package
-	errs       []string
-	inGEM      bool
-	inSpecs    bool
-	remotes    []string
-	lineNumber int
+	packages []domain.Package
+	inGEM    bool
+	inSpecs  bool
+	remotes  []string
 }
 
 func (s *gemParseState) consume(line string) {
@@ -113,14 +105,6 @@ func (s *gemParseState) appendSpec(line string) {
 		return
 	}
 	name, version := matches[1], matches[2]
-	if name == "" {
-		s.errs = append(s.errs, fmt.Sprintf("line %d: empty package name", s.lineNumber))
-		return
-	}
-	if version == "" {
-		s.errs = append(s.errs, fmt.Sprintf("line %d: empty version", s.lineNumber))
-		return
-	}
 	s.packages = append(s.packages, domain.Package{
 		Name: name, Version: version, Ecosystem: domain.EcosystemGem,
 		SourceRefs: cleanSourceRefs(s.remotes...),
