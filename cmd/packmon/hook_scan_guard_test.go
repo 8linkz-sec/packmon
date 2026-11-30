@@ -568,6 +568,18 @@ func TestAbsoluteDanglingSymlinkTargetPreservesAbsoluteParentSteps(t *testing.T)
 	}
 }
 
+func TestDanglingSymlinkTargetIgnoresRegularAndMissingFiles(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "regular")
+	if err := os.WriteFile(file, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{file, file + ".missing"} {
+		if target, ok := danglingSymlinkTarget(path); ok || target != "" {
+			t.Fatalf("danglingSymlinkTarget(%q) = (%q, %v), want no target", path, target, ok)
+		}
+	}
+}
+
 func TestApplyHookScanWriteGuardRejectsReportAfterSymlinkParent(t *testing.T) {
 	root := hookGuardRepo(t)
 	nested := filepath.Join(root, "nested")

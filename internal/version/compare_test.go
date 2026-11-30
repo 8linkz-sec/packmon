@@ -707,6 +707,13 @@ func TestVersionAffected_InvalidJSON(t *testing.T) {
 	}
 }
 
+func TestVersionAffectedInvalidExplicitVersionsFailClosed(t *testing.T) {
+	got, err := VersionAffected("1.0.0", `[]`, `["1.0.0",false]`, "npm")
+	if err == nil || !got {
+		t.Fatalf("VersionAffected() = (%v, %v), want affected with parse error", got, err)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // VersionAffected -- flat format (local sync)
 // ---------------------------------------------------------------------------

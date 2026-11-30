@@ -52,6 +52,15 @@ func TestRateLimitConfigFallsBackToDefaults(t *testing.T) {
 	}
 }
 
+func TestServerHelpersUseSecureDefaultsWithoutConfiguration(t *testing.T) {
+	if !sessionCookieSecure(nil) {
+		t.Fatal("nil server config must default to secure session cookies")
+	}
+	if newHTTPServerErrorLog(nil) == nil {
+		t.Fatal("nil logger must fall back to the default HTTP error logger")
+	}
+}
+
 func TestNewWiresServersAndRoutes(t *testing.T) {
 	t.Parallel()
 

@@ -19,11 +19,15 @@ type Result[T any] struct {
 // Collect opens a confined root once and parses each discovered file without
 // letting one malformed inventory file suppress healthy siblings.
 func Collect[F, T any](root string, maxDepth int, discover func(string, int) ([]F, []string, error), parse func(*os.Root, F) ([]T, error), dedup func([]T) []T) (Result[T], error) {
+	return collectWithRootResolver(root, maxDepth, discover, parse, dedup, filepath.Abs)
+}
+
+func collectWithRootResolver[F, T any](root string, maxDepth int, discover func(string, int) ([]F, []string, error), parse func(*os.Root, F) ([]T, error), dedup func([]T) []T, resolveRoot func(string) (string, error)) (Result[T], error) {
 	files, warnings, err := discover(root, maxDepth)
 	if err != nil {
 		return Result[T]{}, err
 	}
-	absRoot, err := filepath.Abs(root)
+	absRoot, err := resolveRoot(root)
 	if err != nil {
 		return Result[T]{}, err
 	}

@@ -14,6 +14,15 @@ import (
 	"github.com/8linkz-sec/packmon/internal/db"
 )
 
+func TestFeedImportBodyNameUsesSafeFallback(t *testing.T) {
+	if got := feedImportBodyName(""); got != "request" {
+		t.Fatalf("feedImportBodyName(empty) = %q, want request", got)
+	}
+	if got := feedImportBodyName("epss"); got != "epss" {
+		t.Fatalf("feedImportBodyName(epss) = %q, want epss", got)
+	}
+}
+
 func TestFeedImportHandlerNilConfigurationAndStoreBehavior(t *testing.T) {
 	t.Parallel()
 

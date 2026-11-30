@@ -1,6 +1,7 @@
 package ioutils
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -83,5 +84,27 @@ func TestOpenPrivateFileReturnsCreateError(t *testing.T) {
 	if file, err := OpenPrivateFile(path); err == nil {
 		CloseSilently(file)
 		t.Fatal("OpenPrivateFile(missing parent) error = nil")
+	}
+}
+
+func TestOpenPrivateFileClosesFileWhenPermissionTighteningFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.json")
+	wantErr := errors.New("chmod failed")
+	var opened *os.File
+	file, err := openPrivateFile(path, func(candidate *os.File, mode os.FileMode) error {
+		opened = candidate
+		if mode != 0o600 {
+			t.Errorf("chmod mode = %o, want 0600", mode)
+		}
+		return wantErr
+	})
+	if file != nil || !errors.Is(err, wantErr) {
+		t.Fatalf("openPrivateFile() = (%v, %v), want (nil, chmod error)", file, err)
+	}
+	if opened == nil {
+		t.Fatal("chmod was not attempted")
+	}
+	if err := opened.Close(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("opened file Close() error = %v, want os.ErrClosed", err)
 	}
 }

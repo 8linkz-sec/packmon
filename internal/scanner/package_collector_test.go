@@ -13,6 +13,36 @@ import (
 	"github.com/8linkz-sec/packmon/internal/sbom"
 )
 
+func TestCollectPackagesTreatsBlankRootAsCurrentDirectory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	got, err := CollectPackages(CollectConfig{Root: "", MaxDepth: 0})
+	if err != nil || got == nil {
+		t.Fatalf("CollectPackages(blank root) = (%v, %v), want collection", got, err)
+	}
+}
+
+func TestStaleGoSumVersionKeepsModuleWithoutSelectedGoModName(t *testing.T) {
+	entry := CollectedPackage{
+		Package:    domain.Package{Name: "example.com/module", Version: "v1.0.0", Ecosystem: domain.EcosystemGo},
+		SourceFile: "go.sum",
+	}
+	if staleGoSumVersion(entry, map[string]struct{}{}, map[string]struct{}{}) {
+		t.Fatal("go.sum package without a selected go.mod module was dropped")
+	}
+}
+
+func TestCollectPackagesFailsWhenExplicitSBOMCannotBeOpened(t *testing.T) {
+	root := t.TempDir()
+	missing := filepath.Join(root, "missing.cdx.json")
+	got, err := CollectPackages(CollectConfig{Root: root, SBOMFiles: []string{missing}})
+	if got != nil || err == nil || !strings.Contains(err.Error(), "open SBOM") {
+		t.Fatalf("CollectPackages(missing SBOM) = (%v, %v), want input error", got, err)
+	}
+	if strings.Contains(err.Error(), root) {
+		t.Fatalf("input error leaked absolute root: %v", err)
+	}
+}
+
 func TestCollectPackagesIncludesExplicitSBOM(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "package-lock.json"), []byte(`{
