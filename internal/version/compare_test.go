@@ -1091,3 +1091,47 @@ func TestVersionAffected_ChocolateyExplicitVersionsUseNuGetEquality(t *testing.T
 		t.Fatalf("Compare(Chocolatey mixed case) = %d, want 0", got)
 	}
 }
+
+func TestComparePythonAndMavenReleaseBoundariesInBothDirections(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, ecosystem, lower, higher string
+	}{
+		{name: "Python epoch", ecosystem: "pypi", lower: "1!9.0", higher: "2!1.0"},
+		{name: "Python phase number", ecosystem: "pypi", lower: "1.0rc1", higher: "1.0rc2"},
+		{name: "Python post release", ecosystem: "pypi", lower: "1.0", higher: "1.0.post1"},
+		{name: "Maven phase", ecosystem: "maven", lower: "1.0-beta2", higher: "1.0-rc1"},
+		{name: "Maven qualifier number", ecosystem: "maven", lower: "1.0-rc1", higher: "1.0-rc2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Compare(tc.lower, tc.higher, "ECOSYSTEM", tc.ecosystem); got != -1 {
+				t.Errorf("Compare(%q, %q) = %d, want -1", tc.lower, tc.higher, got)
+			}
+			if got := Compare(tc.higher, tc.lower, "ECOSYSTEM", tc.ecosystem); got != 1 {
+				t.Errorf("Compare(%q, %q) = %d, want 1", tc.higher, tc.lower, got)
+			}
+		})
+	}
+}
+
+func TestFlatRangeLastAffectedBoundaryIsInclusive(t *testing.T) {
+	t.Parallel()
+	ranges := `[{"introduced":"1.0","last_affected":"1.2"}]`
+	for _, tc := range []struct {
+		version string
+		want    bool
+	}{
+		{version: "0.9", want: false},
+		{version: "1.0", want: true},
+		{version: "1.2", want: true},
+		{version: "1.3", want: false},
+	} {
+		got, err := VersionAffected(tc.version, ranges, `[]`, "npm")
+		if err != nil {
+			t.Fatalf("VersionAffected(%q) error = %v", tc.version, err)
+		}
+		if got != tc.want {
+			t.Errorf("VersionAffected(%q) = %v, want %v", tc.version, got, tc.want)
+		}
+	}
+}
