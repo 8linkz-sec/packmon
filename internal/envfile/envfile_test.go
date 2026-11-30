@@ -92,3 +92,30 @@ func TestLoadMissingReturnsNil(t *testing.T) {
 		t.Fatalf("Load(missing) = %#v, %v; want nil, nil", got, err)
 	}
 }
+
+func TestWriteAtomicRenameFailurePreservesTargetAndRemovesTemp(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, ".env")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatalf("Mkdir target: %v", err)
+	}
+	sentinel := filepath.Join(target, "keep")
+	if err := os.WriteFile(sentinel, []byte("original"), 0o600); err != nil {
+		t.Fatalf("WriteFile sentinel: %v", err)
+	}
+
+	if err := WriteAtomic(target, []byte("new secret\n"), 0o600); err == nil {
+		t.Fatal("WriteAtomic(directory target) error = nil")
+	}
+	got, err := os.ReadFile(sentinel) // #nosec G304 -- path is built from t.TempDir and a fixed filename.
+	if err != nil || string(got) != "original" {
+		t.Fatalf("sentinel after failed rename = %q, %v; want original", got, err)
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, ".env-*.tmp"))
+	if err != nil {
+		t.Fatalf("Glob temporary files: %v", err)
+	}
+	if len(matches) != 0 {
+		t.Fatalf("temporary files after failed rename: %v", matches)
+	}
+}
