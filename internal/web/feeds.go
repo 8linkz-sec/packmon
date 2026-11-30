@@ -73,19 +73,13 @@ func HandleFeeds(store Store, renderer *Renderer, logger *slog.Logger) http.Hand
 }
 
 func renderFeeds(w http.ResponseWriter, r *http.Request, renderer *Renderer, logger *slog.Logger, partial string, data FeedStatusData) {
-	// Partial response for HTMX polling.
-	if partial == "status" && isHTMXRequest(r) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := renderer.RenderPartial(w, "feeds.html", "feed-status-partial", data); err != nil {
-			logger.Error("feeds: partial render failed", requestLogAttrs(r, "error", err)...)
-			http.Error(w, "internal server error", http.StatusInternalServerError)
-		}
-		return
-	}
-	if err := renderer.Render(w, "feeds.html", data); err != nil {
-		logger.Error("feeds: render failed", requestLogAttrs(r, "error", err)...)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-	}
+	renderPageOrPartial(w, r, renderer, logger, pageRenderSpec{
+		templateName: "feeds.html",
+		partialName:  "feed-status-partial",
+		logLabel:     "feeds",
+		data:         data,
+		partial:      partial == "status" && isHTMXRequest(r),
+	})
 }
 
 func feedStatusRow(s db.FeedSyncStatus) FeedRow {
