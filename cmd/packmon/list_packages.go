@@ -45,7 +45,6 @@ func runListPackagesWithSettings(settings scanSettings) error {
 		LockFile  string `json:"lock_file"`
 	}
 
-	seen := make(map[string]struct{})
 	var packages []pkgEntry
 
 	for _, parseErr := range collection.ParseErrors {
@@ -53,11 +52,6 @@ func runListPackagesWithSettings(settings scanSettings) error {
 	}
 	for _, entry := range collection.Entries {
 		p := entry.Package
-		key := string(p.Ecosystem) + "/" + p.Name + "@" + p.Version
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
 		packages = append(packages, pkgEntry{
 			Name:      termtext.Sanitize(p.Name),
 			Version:   termtext.Sanitize(p.Version),
