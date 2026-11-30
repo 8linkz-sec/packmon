@@ -535,6 +535,111 @@ func TestPathInsideAnyRootResolvesARelativeDanglingTargetFromThePhysicalDir(t *t
 	}
 }
 
+func TestApplyHookScanWriteGuardRejectsReportAfterSymlinkParent(t *testing.T) {
+	root := hookGuardRepo(t)
+	nested := filepath.Join(root, "nested")
+	if err := os.Mkdir(nested, 0o750); err != nil {
+		t.Fatalf("create repository directory: %v", err)
+	}
+	link := filepath.Join(t.TempDir(), "repository-link")
+	if err := os.Symlink(nested, link); err != nil {
+		skipOrFailSymlink(t, err)
+	}
+	// Join would erase the parent step before the filesystem follows the link.
+	parent := link + string(filepath.Separator) + ".."
+	parentInfo, err := os.Stat(parent)
+	if err != nil {
+		t.Fatalf("stat symlink parent: %v", err)
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		t.Fatalf("stat repository: %v", err)
+	}
+	if !os.SameFile(parentInfo, rootInfo) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows resolves this parent step before following the link")
+		}
+		t.Fatal("symlink parent did not resolve to the repository")
+	}
+	if err := os.Mkdir(filepath.Join(root, "reports"), 0o750); err != nil {
+		t.Fatalf("create report directory: %v", err)
+	}
+	if err := os.Symlink(filepath.Join("reports", "result.json"), filepath.Join(root, "alias.json")); err != nil {
+		skipOrFailSymlink(t, err)
+	}
+	for _, name := range []string{"report.json", "alias.json"} {
+		t.Run(name, func(t *testing.T) {
+			report := parent + string(filepath.Separator) + name
+			settings, flags := hookGuardResolve(t, scanFlagValues{OutputJSON: report})
+
+			_, _, err := applyHookGuard(t, settings, flags)
+			if err == nil || !strings.Contains(err.Error(), "--output-json") {
+				t.Fatalf("report through symlink parent: error = %v, want the repository write rejected", err)
+			}
+		})
+	}
+	t.Run("scan root", func(t *testing.T) {
+		settings, flags := hookGuardResolve(t, scanFlagValues{OutputJSON: filepath.Join(root, "direct.json")})
+		settings.Path = parent
+
+		_, _, err := applyHookGuard(t, settings, flags)
+		if err == nil || !strings.Contains(err.Error(), "--output-json") {
+			t.Fatalf("scan root through symlink parent: error = %v, want the repository write rejected", err)
+		}
+	})
+	t.Run("scan root symlink points outside", func(t *testing.T) {
+		away := filepath.Join(root, "outside-link")
+		if err := os.Symlink(t.TempDir(), away); err != nil {
+			skipOrFailSymlink(t, err)
+		}
+		settings, flags := hookGuardResolve(t, scanFlagValues{OutputJSON: filepath.Join(root, "direct.json")})
+		settings.Path = away
+
+		_, _, err := applyHookGuard(t, settings, flags)
+		if err == nil || !strings.Contains(err.Error(), "--output-json") {
+			t.Fatalf("scan root symlink points outside: error = %v, want the original repository protected", err)
+		}
+	})
+}
+
+func TestApplyHookScanWriteGuardRejectsDanglingLinkWithSymlinkParentTarget(t *testing.T) {
+	root := hookGuardRepo(t)
+	nested := filepath.Join(root, "nested")
+	if err := os.Mkdir(nested, 0o750); err != nil {
+		t.Fatalf("create repository directory: %v", err)
+	}
+	outside := t.TempDir()
+	alias := filepath.Join(outside, "alias")
+	if err := os.Symlink(nested, alias); err != nil {
+		skipOrFailSymlink(t, err)
+	}
+	link := filepath.Join(outside, "report-link.json")
+	if err := os.Symlink("alias"+string(filepath.Separator)+".."+string(filepath.Separator)+"report.json", link); err != nil {
+		skipOrFailSymlink(t, err)
+	}
+	parent := alias + string(filepath.Separator) + ".."
+	parentInfo, err := os.Stat(parent)
+	if err != nil {
+		t.Fatalf("stat link target parent: %v", err)
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		t.Fatalf("stat repository: %v", err)
+	}
+	if !os.SameFile(parentInfo, rootInfo) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows resolves this parent step before following the link")
+		}
+		t.Fatal("link target parent did not resolve to the repository")
+	}
+	settings, flags := hookGuardResolve(t, scanFlagValues{OutputJSON: link})
+
+	_, _, err = applyHookGuard(t, settings, flags)
+	if err == nil || !strings.Contains(err.Error(), "--output-json") {
+		t.Fatalf("dangling link with symlink parent: error = %v, want the repository write rejected", err)
+	}
+}
+
 func TestAncestorIsSameFileAsAnyMatchesAnAliasedExistingParent(t *testing.T) {
 	root := t.TempDir()
 	alias := filepath.Join(t.TempDir(), "alias")

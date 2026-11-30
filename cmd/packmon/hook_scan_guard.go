@@ -104,17 +104,24 @@ func hookScanProtectedRoots(scanPath string) []string {
 	if err != nil {
 		absScan = filepath.Clean(scanPath)
 	}
-	roots := []string{absScan}
-	if root := findGitRoot(absScan); root != "" {
-		roots = append(roots, root)
-		if gitDir := gitDirFileTarget(root); gitDir != "" {
-			roots = append(roots, gitDir)
+	resolvedScan := resolveHookGuardPath(scanPath)
+	scanRoots := []string{absScan}
+	if resolvedScan != absScan {
+		scanRoots = append(scanRoots, resolvedScan)
+	}
+	roots := append([]string(nil), scanRoots...)
+	for _, scanRoot := range scanRoots {
+		if root := findGitRoot(scanRoot); root != "" {
+			roots = append(roots, root)
+			if gitDir := gitDirFileTarget(root); gitDir != "" {
+				roots = append(roots, gitDir)
+			}
 		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), gitMetadataTimeout)
 	defer cancel()
-	out, err := gitCommandOutput(ctx, "-C", absScan, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
+	out, err := gitCommandOutput(ctx, "-C", resolvedScan, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
 	if err != nil {
 		return roots
 	}
@@ -125,7 +132,7 @@ func hookScanProtectedRoots(scanPath string) []string {
 		}
 		if !filepath.IsAbs(dir) {
 			// --git-common-dir may be relative to the directory git ran in.
-			dir = filepath.Join(absScan, dir)
+			dir = filepath.Join(resolvedScan, dir)
 		}
 		roots = append(roots, filepath.Clean(dir))
 	}
@@ -204,7 +211,7 @@ func ancestorIsSameFileAsAny(target string, roots []os.FileInfo) bool {
 // symlink in that prefix is followed to its (missing) target, because writing
 // through it creates that target.
 func resolveHookGuardPath(path string) string {
-	abs, err := filepath.Abs(path)
+	abs, err := hookGuardAbsolutePath(path)
 	if err != nil {
 		return filepath.Clean(path)
 	}
@@ -220,9 +227,33 @@ func resolveHookGuardPath(path string) string {
 		if !ok {
 			return abs
 		}
-		abs = filepath.Join(target, rest)
+		abs = hookGuardAppendRaw(target, rest)
 	}
 	return abs
+}
+
+// hookGuardAbsolutePath keeps parent components until symlinks have been
+// resolved. filepath.Abs cleans them too early: link/.. may refer to the
+// parent of the link's target rather than the parent of the link itself.
+func hookGuardAbsolutePath(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	if volume := filepath.VolumeName(path); volume != "" {
+		base, err := filepath.Abs(volume + ".")
+		if err != nil {
+			return "", err
+		}
+		return hookGuardAppendRaw(base, path[len(volume):]), nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	if len(path) > 0 && os.IsPathSeparator(path[0]) {
+		return filepath.VolumeName(wd) + path, nil
+	}
+	return wd + string(filepath.Separator) + path, nil
 }
 
 // longestLstatPrefix splits abs into its longest prefix that exists (without
@@ -233,13 +264,45 @@ func longestLstatPrefix(abs string) (string, string) {
 		if _, err := os.Lstat(existing); err == nil {
 			return existing, rest
 		}
-		parent := filepath.Dir(existing)
-		if parent == existing {
+		parent, base := hookGuardRawParent(existing)
+		if parent == "" || parent == existing {
 			return "", ""
 		}
-		rest = filepath.Join(filepath.Base(existing), rest)
+		if base != "" {
+			if rest == "" {
+				rest = base
+			} else {
+				rest = base + string(filepath.Separator) + rest
+			}
+		}
 		existing = parent
 	}
+}
+
+// hookGuardRawParent removes only the final path component, preserving earlier
+// parent steps for EvalSymlinks to interpret after each symlink.
+func hookGuardRawParent(path string) (string, string) {
+	dir, base := filepath.Split(path)
+	minimum := len(filepath.VolumeName(dir)) + 1
+	for len(dir) > minimum && os.IsPathSeparator(dir[len(dir)-1]) {
+		dir = dir[:len(dir)-1]
+	}
+	return dir, base
+}
+
+// hookGuardAppendRaw joins path components without discarding parent steps
+// that must be interpreted after following a symlink.
+func hookGuardAppendRaw(base, suffix string) string {
+	for len(suffix) > 0 && os.IsPathSeparator(suffix[0]) {
+		suffix = suffix[1:]
+	}
+	if suffix == "" {
+		return base
+	}
+	if len(base) > 0 && os.IsPathSeparator(base[len(base)-1]) {
+		return base + suffix
+	}
+	return base + string(filepath.Separator) + suffix
 }
 
 // danglingSymlinkTarget returns the absolute target of the symlink at path
@@ -253,17 +316,31 @@ func danglingSymlinkTarget(path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	if !filepath.IsAbs(target) {
-		// A relative target is resolved against the link's physical
-		// directory: through a symlinked ancestor, "../x" climbs out of the
-		// real directory, not out of the symlinked spelling of the path.
-		dir := filepath.Dir(path)
-		if physical, err := filepath.EvalSymlinks(dir); err == nil {
-			dir = physical
-		}
-		target = filepath.Join(dir, target)
+	dir, _ := hookGuardRawParent(path)
+	if physical, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = physical
 	}
-	return filepath.Clean(target), true
+	return absoluteDanglingSymlinkTarget(dir, target)
+}
+
+// absoluteDanglingSymlinkTarget preserves Windows's three non-absolute forms:
+// drive-relative targets use that drive's working directory, root-relative
+// targets use the link's physical volume, and ordinary relative targets use
+// the link's physical directory. Parent steps remain for later resolution.
+func absoluteDanglingSymlinkTarget(dir, target string) (string, bool) {
+	if filepath.IsAbs(target) {
+		return target, true
+	}
+	if filepath.VolumeName(target) != "" {
+		abs, err := hookGuardAbsolutePath(target)
+		return abs, err == nil
+	}
+	if len(target) > 0 && os.IsPathSeparator(target[0]) {
+		return filepath.VolumeName(dir) + target, true
+	}
+	// Through a symlinked ancestor, "../x" climbs out of the real directory,
+	// not out of the symlinked spelling of the link path.
+	return hookGuardAppendRaw(dir, target), true
 }
 
 // pathWithinDir reports whether target is dir or below it by name.
