@@ -150,6 +150,14 @@ func TestMavenDependencyWalkValidatesModulesAndScopes(t *testing.T) {
 	}
 }
 
+func TestMavenModuleWalkRejectsMissingScanRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "missing-root")
+	declares, err := mavenModuleDeclaresDependencies(root, t.TempDir(), GenerateOptions{}, map[string]struct{}{}, []string{"child"})
+	if err == nil || declares {
+		t.Fatalf("mavenModuleDeclaresDependencies(missing root) = %t, %v; want error", declares, err)
+	}
+}
+
 func TestMavenGeneratorReportsStagingAndDestinationFailures(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, root, "pom.xml", `<project/>`)
@@ -305,6 +313,31 @@ func TestReadOpenedFileLimitedReportsClosedHandle(t *testing.T) {
 	}
 }
 
+func TestReadOpenedFileLimitedBoundsStreamingInput(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Close() }()
+	writeResult := make(chan error, 1)
+	go func() {
+		_, writeErr := writer.Write([]byte("exceeds"))
+		closeErr := writer.Close()
+		if writeErr != nil {
+			writeResult <- writeErr
+			return
+		}
+		writeResult <- closeErr
+	}()
+	data, err := readOpenedFileLimited(reader, "stream", 3, "manifest")
+	if err == nil || data != nil || !strings.Contains(err.Error(), "exceeds maximum") {
+		t.Fatalf("readOpenedFileLimited(stream) = %q, %v; want bounded failure", data, err)
+	}
+	if err := <-writeResult; err != nil {
+		t.Fatalf("write pipe: %v", err)
+	}
+}
+
 func TestManifestSupportRejectsMalformedRows(t *testing.T) {
 	t.Parallel()
 
@@ -329,9 +362,6 @@ func TestManifestSupportRejectsMalformedRows(t *testing.T) {
 
 // TestScopedReadFailureBoundaries covers stable cross-platform scoped-read errors.
 // TestScopedReadRejectsUnixSocketManifest covers the os.Root.Open error on Linux.
-// The two remaining path_scope.go blocks return filepath.Abs errors for the
-// scan root or candidate path. They require an unavailable working directory
-// for relative inputs, which is unsafe to induce in a parallel test.
 func TestScopedReadFailureBoundaries(t *testing.T) {
 	t.Parallel()
 
@@ -366,6 +396,35 @@ func TestScopedReadFailureBoundaries(t *testing.T) {
 		if err := bounds.requireExisting(link); !errors.Is(err, errScanRootEscape) {
 			t.Fatalf("requireExisting(outside symlink) error = %v, want scan-root sentinel", err)
 		}
+	}
+}
+
+func TestScanRootBoundsRejectUnavailableWorkingDirectory(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("removing the current directory is only portable on Linux")
+	}
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed := t.TempDir()
+	if err := os.Chdir(removed); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Chdir(previous); err != nil {
+			t.Errorf("restore working directory: %v", err)
+		}
+	}()
+	if err := os.Remove(removed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newScanRootBounds("relative-root"); err == nil {
+		t.Fatal("newScanRootBounds accepted a relative root without a working directory")
+	}
+	bounds := scanRootBounds{absRoot: previous, realRoot: previous}
+	if _, err := bounds.scopedRelativePath("relative-manifest", true); err == nil {
+		t.Fatal("scopedRelativePath accepted a relative path without a working directory")
 	}
 }
 
@@ -463,6 +522,100 @@ func TestRunEnvironmentAndPostInstallChecks(t *testing.T) {
 	assertRunPostInstallVersionMismatch(t)
 	assertRunPythonPostInstallFailure(t)
 	assertRunSanitizedEnv(t)
+}
+
+func TestGenerateDetectionStopsBeforeGeneratorWhenOutputCannotBeReserved(t *testing.T) {
+	gen := &fakeGenerator{tool: "mvn"}
+	detection := Detection{Ecosystem: domain.EcosystemMaven, DisplayPath: "pom.xml"}
+	cfg := Config{
+		Registry: map[domain.Ecosystem]Generator{domain.EcosystemMaven: gen},
+		LookPath: func(string) (string, error) { return "mvn", nil },
+		Timeout:  time.Second,
+	}
+	_, err := generateDetection(context.Background(), cfg, detection, filepath.Join(t.TempDir(), "missing"), map[string]int{}, "", GenerateOptions{})
+	if err == nil || !strings.Contains(err.Error(), "reserve SBOM output") {
+		t.Fatalf("generateDetection(missing output directory) error = %v", err)
+	}
+	if gen.generateCalls != 0 {
+		t.Fatalf("generator calls = %d, want zero", gen.generateCalls)
+	}
+}
+
+func TestEnsurePythonToolRejectsInvalidCachePath(t *testing.T) {
+	t.Setenv("PATH", os.Getenv("PATH"))
+	lookups := 0
+	gen := &fakeGenerator{tool: "cyclonedx-py", install: InstallSpec{Package: "cyclonedx-bom", PythonPackage: true}}
+	err := ensureTool(context.Background(), Config{
+		ToolCacheDir: "invalid\x00cache",
+		LookPath: func(string) (string, error) {
+			lookups++
+			return "cyclonedx-py", nil
+		},
+	}, gen)
+	if err == nil {
+		t.Fatal("ensureTool accepted a cache path containing a NUL byte")
+	}
+	if lookups != 0 {
+		t.Fatalf("tool lookups = %d, want zero before cache path validation", lookups)
+	}
+}
+
+func TestEnsurePythonToolChecksPostInstallState(t *testing.T) {
+	gen := &fakeGenerator{tool: "cyclonedx-py", install: InstallSpec{
+		Package: "cyclonedx-bom", Args: []string{"python"}, CanAutoInstall: true,
+		PythonPackage: true, ExpectedVersion: "7.3.0", VersionArgs: []string{"--version"},
+	}}
+	for _, tc := range []struct {
+		name      string
+		toolFound bool
+		want      string
+	}{
+		{name: "tool remains missing", want: "still not on PATH"},
+		{name: "installed version differs", toolFound: true, want: "required SBOM generator"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", os.Getenv("PATH"))
+			installed := false
+			err := ensureTool(context.Background(), Config{
+				InstallTools: true, ToolCacheDir: t.TempDir(), Timeout: time.Second,
+				LookPath: func(name string) (string, error) {
+					if name == "python" || name == "python3" {
+						return name, nil
+					}
+					if name == gen.Tool() && installed && tc.toolFound {
+						return name, nil
+					}
+					return "", errors.New("missing")
+				},
+				Runner: func(_ context.Context, opts RunOptions) ([]byte, error) {
+					if len(opts.Args) >= 2 && opts.Args[0] == "-m" && opts.Args[1] == "pip" {
+						installed = true
+					}
+					if opts.Name == gen.Tool() {
+						return []byte("9.9.9"), nil
+					}
+					return nil, nil
+				},
+			}, gen)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ensureTool() error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestPrepareOutputDirReportsTemporaryDirectoryFailure(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("os.TempDir uses a different environment variable on this platform")
+	}
+	path := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(path, []byte("occupied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", path)
+	if _, _, _, err := prepareOutputDir(""); err == nil || !strings.Contains(err.Error(), "create temporary SBOM directory") {
+		t.Fatalf("prepareOutputDir(invalid TMPDIR) error = %v", err)
+	}
 }
 
 func assertRunPathEnvironment(t *testing.T) {

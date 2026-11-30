@@ -1,6 +1,7 @@
 package feed
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -11,6 +12,49 @@ import (
 	"testing"
 	"time"
 )
+
+func TestGitRepoChangedFilesSinceFallsBackAfterDiffFailure(t *testing.T) {
+	oldExecutable, oldArgs := gitExecutable, gitExecutableArgs
+	gitExecutable = os.Args[0]
+	gitExecutableArgs = []string{"-test.run=^TestGitRepoSelectiveFailureHelper$", "--"}
+	t.Cleanup(func() { gitExecutable, gitExecutableArgs = oldExecutable, oldArgs })
+	t.Setenv("PACKMON_FAKE_GIT_FAIL_COMMAND", "diff")
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	repo := &GitRepo{Dir: t.TempDir(), Logger: logger}
+	files, available := repo.changedFilesSince(context.Background(), "baseline", logger)
+	if available || files != nil || !strings.Contains(logs.String(), "delta sync not available") {
+		t.Fatalf("changedFilesSince(failed diff) = %v, %t; log %q", files, available, logs.String())
+	}
+	if strings.Contains(logs.String(), repo.Dir) {
+		t.Fatalf("diff failure leaked checkout path: %q", logs.String())
+	}
+}
+
+func TestGitRepoReleaseSyncLockReportsRemovalFailure(t *testing.T) {
+	var logs bytes.Buffer
+	dir := t.TempDir()
+	repo := &GitRepo{Dir: dir, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	release, err := repo.acquireSyncLock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(dir, gitSyncLockFileName)
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lockPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lockPath, "held"), []byte("occupied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if !strings.Contains(logs.String(), "removing git sync lock failed") || strings.Contains(logs.String(), dir) {
+		t.Fatalf("lock release diagnostic = %q; want bounded error without checkout path", logs.String())
+	}
+}
 
 func TestGitRepoCommandFailureBranches(t *testing.T) {
 	oldExecutable := gitExecutable

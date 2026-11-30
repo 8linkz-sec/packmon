@@ -1,7 +1,9 @@
 package auth
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -263,6 +265,12 @@ func TestLoginEqualizerHashKeepsAGeneratedProductionCostHash(t *testing.T) {
 	}
 	if got := loginEqualizerHash(func() ([]byte, error) { return generated, nil }); string(got) != string(generated) {
 		t.Fatal("loginEqualizerHash() replaced a valid generated hash")
+	}
+}
+
+func TestGenerateLoginEqualizerHashFailsOnMissingEntropy(t *testing.T) {
+	if hash, err := generateLoginEqualizerHashWithEntropy(bytes.NewReader(nil)); !errors.Is(err, io.EOF) || hash != nil {
+		t.Fatalf("generateLoginEqualizerHashWithEntropy() = %q, %v; want no hash and EOF", hash, err)
 	}
 }
 

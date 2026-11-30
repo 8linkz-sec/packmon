@@ -101,6 +101,14 @@ func TestParseFileRejectsRelativeEscape(t *testing.T) {
 	}
 }
 
+func TestParseFileRejectsMissingInventoryRoot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "Dockerfile")
+	images, err := parseFile(File{Path: path, RelPath: "Dockerfile", Kind: KindDockerfile})
+	if err == nil || images != nil {
+		t.Fatalf("parseFile(missing root) = %+v, %v; want no images and an error", images, err)
+	}
+}
+
 func TestParseFileRejectsOversizedInventoryBeforeParsing(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "compose.yaml")

@@ -81,11 +81,7 @@ func WithRepoURL(url string) Option {
 
 // NewSyncerWithOptions creates a GHSA Syncer with optional overrides.
 func NewSyncerWithOptions(logger *slog.Logger, dataDir string, opts ...Option) *Syncer {
-	s := NewSyncer(logger, dataDir)
-	for _, opt := range opts {
-		opt(s)
-	}
-	return s
+	return feed.ApplyGitSyncOptions(NewSyncer(logger, dataDir), opts...)
 }
 
 // Name implements feed.FeedSyncer.

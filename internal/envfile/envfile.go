@@ -106,6 +106,21 @@ func Load(path string) ([]Entry, error) {
 // WriteAtomic writes data to path via a temp file in the same directory plus a
 // rename, so readers never observe a half-written file.
 func WriteAtomic(path string, data []byte, perm os.FileMode) error {
+	return writeAtomicWithOps(path, data, perm, defaultAtomicFileOps())
+}
+
+type atomicFileOps struct {
+	write  func(*os.File, []byte) (int, error)
+	close  func(*os.File) error
+	chmod  func(string, os.FileMode) error
+	rename func(string, string) error
+}
+
+func defaultAtomicFileOps() atomicFileOps {
+	return atomicFileOps{write: (*os.File).Write, close: (*os.File).Close, chmod: os.Chmod, rename: os.Rename}
+}
+
+func writeAtomicWithOps(path string, data []byte, perm os.FileMode, ops atomicFileOps) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".env-*.tmp")
 	if err != nil {
@@ -113,15 +128,15 @@ func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 	}
 	tmpName := tmp.Name()
 	defer func() { _ = os.Remove(tmpName) }()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
+	if _, err := ops.write(tmp, data); err != nil {
+		_ = ops.close(tmp)
 		return err
 	}
-	if err := tmp.Close(); err != nil {
+	if err := ops.close(tmp); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpName, perm); err != nil {
+	if err := ops.chmod(tmpName, perm); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	return ops.rename(tmpName, path)
 }

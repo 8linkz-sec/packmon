@@ -116,6 +116,18 @@ func TestBootstrapAdminBranches(t *testing.T) {
 	assertFailedBootstrapWrites(t, logger)
 }
 
+func TestBootstrapAdminHashFailureDoesNotWrite(t *testing.T) {
+	store := &bootstrapStoreStub{}
+	failure := errors.New("hash unavailable")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	err := bootstrapAdminWithHash(context.Background(), store, "a-valid-password", logger, func(string) (string, error) {
+		return "", failure
+	})
+	if !errors.Is(err, failure) || store.auditedAttempts != 0 || store.auth != nil {
+		t.Fatalf("bootstrapAdminWithHash() = %v, attempts %d, auth %+v; want no write", err, store.auditedAttempts, store.auth)
+	}
+}
+
 func assertExistingAndEmptyBootstrap(t *testing.T, logger *slog.Logger) {
 	t.Helper()
 	existing := &bootstrapStoreStub{auth: &AdminBootstrapAuth{PasswordHash: "hash"}}

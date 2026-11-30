@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"sync"
 	"unicode/utf8"
@@ -124,8 +125,12 @@ func EqualizePasswordCheck(password string) {
 }
 
 func generateLoginEqualizerHash() ([]byte, error) {
+	return generateLoginEqualizerHashWithEntropy(rand.Reader)
+}
+
+func generateLoginEqualizerHashWithEntropy(entropy io.Reader) ([]byte, error) {
 	secret := make([]byte, 32)
-	if _, err := rand.Read(secret); err != nil {
+	if _, err := io.ReadFull(entropy, secret); err != nil {
 		return nil, err
 	}
 	return bcrypt.GenerateFromPassword([]byte(hex.EncodeToString(secret)), bcryptCost)
@@ -150,6 +155,10 @@ func loginEqualizerHash(generate func() ([]byte, error)) []byte {
 //
 // This function must only be called once during server startup.
 func BootstrapAdmin(ctx context.Context, store AdminBootstrapStore, initialPassword string, logger *slog.Logger) error {
+	return bootstrapAdminWithHash(ctx, store, initialPassword, logger, HashPassword)
+}
+
+func bootstrapAdminWithHash(ctx context.Context, store AdminBootstrapStore, initialPassword string, logger *slog.Logger, hashPassword func(string) (string, error)) error {
 	existing, err := store.GetAdminBootstrapAuth(ctx)
 	if err != nil {
 		return fmt.Errorf("auth: check existing admin: %w", err)
@@ -169,7 +178,7 @@ func BootstrapAdmin(ctx context.Context, store AdminBootstrapStore, initialPassw
 		return err
 	}
 
-	hash, err := HashPassword(initialPassword)
+	hash, err := hashPassword(initialPassword)
 	if err != nil {
 		return fmt.Errorf("auth: bootstrap admin: %w", err)
 	}

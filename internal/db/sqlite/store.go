@@ -643,31 +643,18 @@ func (s *Store) queryReputationFindings(ctx context.Context, ecosystem, name, ve
 		args = append(args, version)
 	}
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("sqlite: query reputation findings: %w", err)
-	}
-	defer ioutils.CloseSilently(rows)
-
-	var findings []domain.Finding
-	for rows.Next() {
-		finding, err := scanLocalReputationFinding(rows)
-		if err != nil {
-			return nil, fmt.Errorf("sqlite: scan reputation finding row: %w", err)
-		}
-		findings = append(findings, finding)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("sqlite: iterate reputation finding rows: %w", err)
-	}
-	return findings, nil
+	return s.queryLocalReputationRows(ctx, query, "reputation findings", "reputation finding", args...)
 }
 
 func (s *Store) findReputationFindingsBatch(ctx context.Context, chunk localReputationPackagePredicateChunk) ([]domain.Finding, error) {
 	query := reputationBatchQuery(chunk)
-	rows, err := s.db.QueryContext(ctx, query, chunk.args...)
+	return s.queryLocalReputationRows(ctx, query, "reputation batch", "reputation batch", chunk.args...)
+}
+
+func (s *Store) queryLocalReputationRows(ctx context.Context, query, queryLabel, rowLabel string, args ...any) ([]domain.Finding, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("sqlite: query reputation batch: %w", err)
+		return nil, fmt.Errorf("sqlite: query %s: %w", queryLabel, err)
 	}
 	defer ioutils.CloseSilently(rows)
 
@@ -675,12 +662,12 @@ func (s *Store) findReputationFindingsBatch(ctx context.Context, chunk localRepu
 	for rows.Next() {
 		finding, err := scanLocalReputationFinding(rows)
 		if err != nil {
-			return nil, fmt.Errorf("sqlite: scan reputation batch row: %w", err)
+			return nil, fmt.Errorf("sqlite: scan %s row: %w", rowLabel, err)
 		}
 		findings = append(findings, finding)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("sqlite: iterate reputation batch rows: %w", err)
+		return nil, fmt.Errorf("sqlite: iterate %s rows: %w", rowLabel, err)
 	}
 	return findings, nil
 }
