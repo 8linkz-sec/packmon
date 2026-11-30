@@ -12,8 +12,18 @@ const browserGlobals = {
 
 const nodeGlobals = {
   console: "readonly",
+  Date: "readonly",
+  Error: "readonly",
+  Intl: "readonly",
+  Map: "readonly",
   module: "readonly",
+  Number: "readonly",
+  Object: "readonly",
   process: "readonly",
+  Promise: "readonly",
+  Set: "readonly",
+  setImmediate: "readonly",
+  String: "readonly",
   URL: "readonly",
 };
 
@@ -41,7 +51,7 @@ export default [
     },
   },
   {
-    files: ["scripts/build-web-assets.mjs"],
+    files: ["scripts/build-web-assets.mjs", "tests/js/*.test.mjs"],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: "module",

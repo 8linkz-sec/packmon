@@ -20,14 +20,15 @@ variables:
   # The two Dockerfile targets that ship (name:context:dockerfile:target); compose builds both from the root.
   CONTAINER_IMAGES: "server:.:Dockerfile:server cli:.:Dockerfile:cli"
   # package.json only has these scripts; build:web regenerates the committed tailwind.css and htmx.min.js.
-  NODE_SCRIPTS: "lint:web lint:openapi build:web"
+  NODE_SCRIPTS: "lint:web lint:openapi build:web test:js"
   # As in templates/go.yml, plus the generated/vendored web assets.
   SONAR_EXTRA_ARGS: >-
     -Dsonar.sources=.
-    -Dsonar.exclusions=**/*_test.go,**/testdata/**,**/vendor/**,**/node_modules/**,.go/**,.cache/**,internal/web/static/htmx.min.js,internal/web/static/tailwind.css
+    -Dsonar.exclusions=**/*_test.go,**/testdata/**,**/vendor/**,**/node_modules/**,.go/**,.cache/**,internal/web/static/htmx.min.js,internal/web/static/tailwind.css,eslint.config.mjs,scripts/build-web-assets.mjs
     -Dsonar.tests=.
-    -Dsonar.test.inclusions=**/*_test.go
+    -Dsonar.test.inclusions=**/*_test.go,tests/js/*.test.mjs
     -Dsonar.go.coverage.reportPaths=coverage.out,integration-coverage.out
+    -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info
 
 # The test suites require these tools and fail (by design) when one is missing:
 #   Chromium            HTML report browser tests in cmd/packmon (PACKMON_BROWSER_BIN)
@@ -171,7 +172,14 @@ go-test-integration:
     paths:
       - integration-coverage.out
 
-# Override only the template's needs list to import the tagged database profile as well as the existing
+# Keep first-party browser coverage from the Node job available to the Sonar job.
+node-check:
+  artifacts:
+    when: always
+    paths:
+      - coverage/lcov.info
+
+# Override only the template's needs list to import tagged database and browser coverage alongside the
 # untagged Go, lint, and Python artifacts. Keep this list aligned with templates/sonarqube.yml.
 sonarqube:
   needs:
@@ -187,6 +195,8 @@ sonarqube:
     - job: pytest
       artifacts: true
       optional: true
+    - job: node-check
+      artifacts: true
 
 # The remaining gates of `make verify` that no template job runs. Each repeats its Makefile recipe with the
 # Makefile's pins (tests/ci TestGitLabLocalGateJobsMatchMakefilePins), as a separate job so one finding never
