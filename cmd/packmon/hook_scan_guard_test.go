@@ -559,6 +559,23 @@ func TestPathInsideAnyRootIgnoresCaseOnCaseInsensitiveFilesystems(t *testing.T) 
 	}
 }
 
+func TestHookGuardTreatsReportOnAnotherVolumeAsOutside(t *testing.T) {
+	repoRoot, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("get working directory: %v", err)
+	}
+	outside := filepath.Join(os.TempDir(), "report.json")
+	if filepath.VolumeName(repoRoot) == filepath.VolumeName(outside) {
+		t.Skip("separate filesystem volumes are unavailable")
+	}
+	if pathWithinDir(repoRoot, outside) {
+		t.Fatalf("pathWithinDir(%q, %q) = true across volumes", repoRoot, outside)
+	}
+	if pathInsideAnyRoot([]string{repoRoot}, outside) {
+		t.Fatalf("pathInsideAnyRoot(%q, %q) = true across volumes", repoRoot, outside)
+	}
+}
+
 func TestScanCommandRejectsHookWithOtherReportModes(t *testing.T) {
 	isolateCLIConfigDiscovery(t)
 
