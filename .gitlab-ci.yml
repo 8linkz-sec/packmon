@@ -123,9 +123,10 @@ go-test-e2e:
 # have no Docker daemon). The harnesses read PACKMON_TEST_POSTGRES_URL / PACKMON_TEST_POSTGRES_PLAIN_URL and reset
 # the server like a fresh container for every test, so the packages run one at a time (-p 1). The services start
 # exactly like the harness containers: same image, same user, and the same -c options for the preloaded one; the
-# password is the job's short-lived CI_JOB_TOKEN, which GitLab expands in job variables and passes to services.
-# Tests that need a Docker daemon are
-# skipped by name from .gitlab/integration-docker-only.txt (each with its reason) through
+# first service generates a random password file outside the checkout in the build volume shared with the job and
+# both services. The job ID keeps the path unique in a runner volume reused by later jobs. No GitLab token or
+# predictable bootstrap password is passed to the PostgreSQL image.
+# Tests that need a Docker daemon are skipped by name from .gitlab/integration-docker-only.txt (each with its reason) through
 # scripts/integration-skip-pattern.sh; tests/ci tests the script and pins -p 1 and -skip.
 # Every push: the run takes about 3 minutes (local measurement 2026-11-26, TESTING.md "CI integration and e2e
 # jobs"), comparable to go-test-race.
@@ -138,36 +139,79 @@ go-test-integration:
   services:
     - name: &packmon-test-postgres-image cgr.dev/chainguard/postgres:18@sha256:f4b066118f70efeb519d2aac94507f898698f4a145ecb43dd8fd4076f21b1124
       alias: postgres
+      entrypoint: ["/usr/bin/sh", "-ec"]
       command:
-        - "-c"
-        - "shared_preload_libraries=pg_stat_statements"
-        - "-c"
-        - "compute_query_id=on"
-        - "-c"
-        - "track_io_timing=on"
-        - "-c"
-        - "pg_stat_statements.track=top"
-        - "-c"
-        - "pg_stat_statements.track_utility=off"
+        - |
+          case "$POSTGRES_PASSWORD_FILE" in
+            /builds/.packmon-ci-postgres-password-[0-9]*)
+              case "${POSTGRES_PASSWORD_FILE#/builds/.packmon-ci-postgres-password-}" in
+                *[!0-9]*) echo "integration database password path has an invalid job ID" >&2; exit 1 ;;
+              esac
+              ;;
+            *) echo "integration database password path lacks an expanded job ID" >&2; exit 1 ;;
+          esac
+          umask 077
+          temporary="$(mktemp "${POSTGRES_PASSWORD_FILE}.XXXXXX")"
+          trap 'rm -f -- "$temporary" "$POSTGRES_PASSWORD_FILE"' EXIT
+          trap 'exit 1' INT TERM
+          od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]' > "$temporary"
+          test "$(wc -c < "$temporary")" -eq 64
+          mv "$temporary" "$POSTGRES_PASSWORD_FILE"
+          exec /usr/bin/docker-entrypoint.sh postgres \
+            -c shared_preload_libraries=pg_stat_statements \
+            -c compute_query_id=on \
+            -c track_io_timing=on \
+            -c pg_stat_statements.track=top \
+            -c pg_stat_statements.track_utility=off
       variables: &packmon-test-postgres-env
         POSTGRES_DB: packmon
         POSTGRES_USER: packmon
     - name: *packmon-test-postgres-image
       alias: postgres-plain
+      entrypoint: ["/usr/bin/sh", "-ec"]
+      command:
+        - |
+          case "$POSTGRES_PASSWORD_FILE" in
+            /builds/.packmon-ci-postgres-password-[0-9]*) ;;
+            *) echo "integration database password path lacks an expanded job ID" >&2; exit 1 ;;
+          esac
+          case "${POSTGRES_PASSWORD_FILE#/builds/.packmon-ci-postgres-password-}" in
+            ''|*[!0-9]*) echo "integration database password path lacks an expanded job ID" >&2; exit 1 ;;
+          esac
+          attempts=0
+          until [ -s "$POSTGRES_PASSWORD_FILE" ]; do
+            attempts=$((attempts + 1))
+            if [ "$attempts" -ge 600 ]; then
+              echo "integration database password was not generated" >&2
+              exit 1
+            fi
+            sleep 0.1
+          done
+          exec /usr/bin/docker-entrypoint.sh postgres
       variables: *packmon-test-postgres-env
   variables:
-    POSTGRES_PASSWORD: "$CI_JOB_TOKEN"
-    PACKMON_TEST_POSTGRES_URL: "postgres://packmon:$CI_JOB_TOKEN@postgres:5432/postgres?sslmode=disable"
-    PACKMON_TEST_POSTGRES_PLAIN_URL: "postgres://packmon:$CI_JOB_TOKEN@postgres-plain:5432/postgres?sslmode=disable"
+    POSTGRES_PASSWORD_FILE: "/builds/.packmon-ci-postgres-password-$CI_JOB_ID"
   script:
-    - make build build-server
-    - packages=$(bash scripts/tagged-test-packages.sh integration)
-    - skip_pattern=$(bash scripts/integration-skip-pattern.sh)
     - |
+      case "$CI_JOB_ID" in
+        ''|*[!0-9]*) echo "integration job ID must be numeric" >&2; exit 1 ;;
+      esac
+      test "$POSTGRES_PASSWORD_FILE" = "/builds/.packmon-ci-postgres-password-$CI_JOB_ID" || { echo "integration database password path does not match this job" >&2; exit 1; }
+      trap 'rm -f -- "$POSTGRES_PASSWORD_FILE"' EXIT
+      test -s "$POSTGRES_PASSWORD_FILE" || { echo "integration database password was not generated" >&2; exit 1; }
+      database_password="$(cat "$POSTGRES_PASSWORD_FILE")"
+      export PACKMON_TEST_POSTGRES_URL="postgres://packmon:${database_password}@postgres:5432/postgres?sslmode=disable"
+      export PACKMON_TEST_POSTGRES_PLAIN_URL="postgres://packmon:${database_password}@postgres-plain:5432/postgres?sslmode=disable"
+      unset database_password
+      make build build-server
+      packages=$(bash scripts/tagged-test-packages.sh integration)
+      skip_pattern=$(bash scripts/integration-skip-pattern.sh)
       status=0
       PACKMON_TEST_BIN_DIR="$CI_PROJECT_DIR" go test -count=1 -p 1 -timeout=30m -tags integration -coverpkg=./internal/db/... -coverprofile=/tmp/packmon-integration-coverage.out -skip "$skip_pattern" $packages || status=1
       cp /tmp/packmon-integration-coverage.out integration-coverage.out || status=1
       exit "$status"
+  after_script:
+    - 'test "$POSTGRES_PASSWORD_FILE" = "/builds/.packmon-ci-postgres-password-$CI_JOB_ID" && rm -f -- "$POSTGRES_PASSWORD_FILE"'
   artifacts:
     when: always
     expire_in: 7 days
