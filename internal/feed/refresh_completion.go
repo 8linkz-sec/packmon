@@ -33,3 +33,20 @@ func CompleteClaimedRefresh(ctx context.Context, store any, job *db.RefreshJob, 
 	}
 	return errUnsupportedRefreshCompleter
 }
+
+// CompleteClaimedRefreshAndRecord emits throughput only after a real job was
+// successfully completed in the store.
+func CompleteClaimedRefreshAndRecord(ctx context.Context, store any, job *db.RefreshJob, jobErr error, feedName string, recorder MetricsRecorder) error {
+	if err := CompleteClaimedRefresh(ctx, store, job, jobErr); err != nil {
+		return err
+	}
+	if job == nil {
+		return nil
+	}
+	result := QueueJobResultSuccess
+	if jobErr != nil {
+		result = QueueJobResultError
+	}
+	MetricsRecorderOrNoop(recorder).IncQueueJobCompleted(feedName, result)
+	return nil
+}

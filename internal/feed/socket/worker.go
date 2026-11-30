@@ -353,7 +353,7 @@ func (w *Worker) processNextJobWithoutReset(ctx context.Context) bool {
 		checkErr := unsupportedEcosystemError(job.Ecosystem)
 		completeCtx, cancel := context.WithTimeout(context.Background(), completeTimeout)
 		defer cancel()
-		if completeErr := completeQueueJob(completeCtx, w.store, job, checkErr, w.metrics); completeErr != nil {
+		if completeErr := feedqueue.CompleteClaimedRefreshAndRecord(completeCtx, w.store, job, checkErr, FeedName, w.metrics); completeErr != nil {
 			w.logger.Error(jobCompleteFailedLogMessage,
 				slog.Int("job_id", job.ID),
 				slog.String("error", completeErr.Error()),
@@ -373,7 +373,7 @@ func (w *Worker) processNextJobWithoutReset(ctx context.Context) bool {
 		checkErr := privateNamespaceError(job.Ecosystem, job.Name)
 		completeCtx, cancel := context.WithTimeout(context.Background(), completeTimeout)
 		defer cancel()
-		if completeErr := completeQueueJob(completeCtx, w.store, job, checkErr, w.metrics); completeErr != nil {
+		if completeErr := feedqueue.CompleteClaimedRefreshAndRecord(completeCtx, w.store, job, checkErr, FeedName, w.metrics); completeErr != nil {
 			w.logger.Error(jobCompleteFailedLogMessage,
 				slog.Int("job_id", job.ID),
 				slog.String("error", completeErr.Error()),
@@ -408,7 +408,7 @@ func (w *Worker) processNextJobWithoutReset(ctx context.Context) bool {
 	}
 	completeCtx, cancel := context.WithTimeout(context.Background(), completeTimeout)
 	defer cancel()
-	if completeErr := completeQueueJob(completeCtx, w.store, job, checkErr, w.metrics); completeErr != nil {
+	if completeErr := feedqueue.CompleteClaimedRefreshAndRecord(completeCtx, w.store, job, checkErr, FeedName, w.metrics); completeErr != nil {
 		w.logger.Error(jobCompleteFailedLogMessage,
 			slog.Int("job_id", job.ID),
 			slog.String("error", completeErr.Error()),
@@ -425,22 +425,6 @@ func (w *Worker) processNextJobWithoutReset(ctx context.Context) bool {
 		)
 	}
 	return true
-}
-
-func completeQueueJob(ctx context.Context, store socketStore, job *db.RefreshJob, jobErr error, recorder feedqueue.MetricsRecorder) error {
-	err := feedqueue.CompleteClaimedRefresh(ctx, store, job, jobErr)
-	if err != nil || job == nil {
-		return err
-	}
-	feedqueue.MetricsRecorderOrNoop(recorder).IncQueueJobCompleted(FeedName, queueJobCompletionResult(jobErr))
-	return nil
-}
-
-func queueJobCompletionResult(jobErr error) string {
-	if jobErr != nil {
-		return feedqueue.QueueJobResultError
-	}
-	return feedqueue.QueueJobResultSuccess
 }
 
 // checkPackage calls the Socket.dev API for a single package and stores
