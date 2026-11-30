@@ -437,6 +437,14 @@ func TestFindVulnerabilitiesMatchesRangesAndFailsSafeOnInvalidJSON(t *testing.T)
 	if len(findings) != 1 || findings[0].AdvisoryID != "V-3" {
 		t.Fatalf("FindVulnerabilities(unaffected) = %+v, want only fail-safe invalid JSON finding", findings)
 	}
+
+	batch, err := store.FindVulnerabilitiesBatch(ctx, []db.PackageQuery{{Ecosystem: "npm", Name: "lodash", Version: "2.5.0"}})
+	if err != nil {
+		t.Fatalf("FindVulnerabilitiesBatch(unaffected) error = %v", err)
+	}
+	if len(batch) != 1 || batch[0].AdvisoryID != "V-3" {
+		t.Fatalf("FindVulnerabilitiesBatch(unaffected) = %+v, want fail-safe parity with the single lookup", batch)
+	}
 }
 
 func TestFindLocalSecurityRowsNormalizeNuGetNames(t *testing.T) {

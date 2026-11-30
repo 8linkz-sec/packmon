@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 
@@ -229,6 +230,38 @@ func TestSyncRefetchesReputationAfterServerReenablesIt(t *testing.T) {
 	requests := recorder.requests()
 	assertReputationRefetchRequests(t, requests)
 	assertCompletedReputationRefetch(t, store, ctx)
+}
+
+func TestSyncKeepsReputationRefetchPendingAfterInvalidRefetchPage(t *testing.T) {
+	t.Parallel()
+
+	store := newReputationParityStore(t)
+	ctx := context.Background()
+	seedPendingReputationRefetch(t, store, ctx)
+
+	recorder := &scriptedSyncServer{}
+	server := recorder.start(t,
+		syncResponse{SyncedAt: "2026-11-01T10:00:00Z", SyncedXID: 700, FeedStatus: "healthy"},
+		syncResponse{Reputation: []syncReputation{leftoverMaliciousReputation()}},
+	)
+	err := Sync(ctx, store, SyncConfig{ServerURL: server.URL, AllowInsecureHTTP: true})
+	if err == nil || !strings.Contains(err.Error(), "refetch reputation after server re-enabled it") ||
+		!strings.Contains(err.Error(), "response missing synced_at") {
+		t.Fatalf("Sync() error = %v, want invalid reputation refetch context", err)
+	}
+	if got := len(recorder.requests()); got != 2 {
+		t.Fatalf("sync requests = %d, want delta and failed refetch", got)
+	}
+	if got := reputationResyncMeta(t, store); got != "true" {
+		t.Fatalf("reputation resync meta = %q, want pending for the next sync", got)
+	}
+	if got := countLocalReputation(t, store); got != 0 {
+		t.Fatalf("local reputation rows = %d, want no partially applied refetch", got)
+	}
+	lastSync, err := store.GetSyncMeta(ctx, syncMetaKeyLastSync)
+	if err != nil || lastSync != "2026-11-01T10:00:00Z" {
+		t.Fatalf("last sync = %q, %v, want committed delta snapshot", lastSync, err)
+	}
 }
 
 func seedPendingReputationRefetch(t *testing.T, store *Store, ctx context.Context) {
