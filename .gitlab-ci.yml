@@ -123,7 +123,7 @@ go-test-e2e:
 # have no Docker daemon). The harnesses read PACKMON_TEST_POSTGRES_URL / PACKMON_TEST_POSTGRES_PLAIN_URL and reset
 # the server like a fresh container for every test, so the packages run one at a time (-p 1). The services start
 # exactly like the harness containers: same image, same user, and the same -c options for the preloaded one; the
-# throwaway password belongs to job-local services without a published port. Tests that need a Docker daemon are
+# trust authentication is confined to disposable job-local services without a published port. Tests that need a Docker daemon are
 # skipped by name from .gitlab/integration-docker-only.txt (each with its reason) through
 # scripts/integration-skip-pattern.sh; tests/ci tests the script and pins -p 1 and -skip.
 # Every push: the run takes about 3 minutes (local measurement 2026-11-26, TESTING.md "CI integration and e2e
@@ -151,13 +151,14 @@ go-test-integration:
       variables: &packmon-test-postgres-env
         POSTGRES_DB: packmon
         POSTGRES_USER: packmon
-        POSTGRES_PASSWORD: packmon
+        # Disposable services are reachable only within this integration job.
+        POSTGRES_HOST_AUTH_METHOD: trust
     - name: *packmon-test-postgres-image
       alias: postgres-plain
       variables: *packmon-test-postgres-env
   variables:
-    PACKMON_TEST_POSTGRES_URL: postgres://packmon:packmon@postgres:5432/postgres?sslmode=disable
-    PACKMON_TEST_POSTGRES_PLAIN_URL: postgres://packmon:packmon@postgres-plain:5432/postgres?sslmode=disable
+    PACKMON_TEST_POSTGRES_URL: postgres://packmon@postgres:5432/postgres?sslmode=disable
+    PACKMON_TEST_POSTGRES_PLAIN_URL: postgres://packmon@postgres-plain:5432/postgres?sslmode=disable
   script:
     - make build build-server
     - packages=$(bash scripts/tagged-test-packages.sh integration)

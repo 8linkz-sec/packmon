@@ -5,8 +5,22 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
+
+func TestApplyGitSyncOptionsPreservesOrderAndPointer(t *testing.T) {
+	type target struct{ applied []int }
+	value := &target{}
+	if got := ApplyGitSyncOptions[target, func(*target)](value); got != value || len(value.applied) != 0 {
+		t.Fatalf("no-option syncer = %p with %v, want original untouched pointer", got, value.applied)
+	}
+	first := func(v *target) { v.applied = append(v.applied, 1) }
+	second := func(v *target) { v.applied = append(v.applied, 2) }
+	if got := ApplyGitSyncOptions(value, first, second); got != value || !slices.Equal(value.applied, []int{1, 2}) {
+		t.Fatalf("ordered options = %p with %v, want original pointer and [1 2]", got, value.applied)
+	}
+}
 
 func TestGitSyncDefaultsAndMirrorOverride(t *testing.T) {
 	logger, dir := GitSyncDefaults(nil, "", "ghsa")

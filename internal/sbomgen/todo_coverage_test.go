@@ -560,47 +560,59 @@ func TestEnsurePythonToolRejectsInvalidCachePath(t *testing.T) {
 	}
 }
 
+type pythonPostInstallCase struct {
+	name      string
+	toolFound bool
+	want      string
+}
+
 func TestEnsurePythonToolChecksPostInstallState(t *testing.T) {
 	gen := &fakeGenerator{tool: "cyclonedx-py", install: InstallSpec{
 		Package: "cyclonedx-bom", Args: []string{"python"}, CanAutoInstall: true,
 		PythonPackage: true, ExpectedVersion: "7.3.0", VersionArgs: []string{"--version"},
 	}}
-	for _, tc := range []struct {
-		name      string
-		toolFound bool
-		want      string
-	}{
+	for _, tc := range []pythonPostInstallCase{
 		{name: "tool remains missing", want: "still not on PATH"},
 		{name: "installed version differs", toolFound: true, want: "required SBOM generator"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("PATH", os.Getenv("PATH"))
-			installed := false
-			err := ensureTool(context.Background(), Config{
-				InstallTools: true, ToolCacheDir: t.TempDir(), Timeout: time.Second,
-				LookPath: func(name string) (string, error) {
-					if name == "python" || name == "python3" {
-						return name, nil
-					}
-					if name == gen.Tool() && installed && tc.toolFound {
-						return name, nil
-					}
-					return "", errors.New("missing")
-				},
-				Runner: func(_ context.Context, opts RunOptions) ([]byte, error) {
-					if len(opts.Args) >= 2 && opts.Args[0] == "-m" && opts.Args[1] == "pip" {
-						installed = true
-					}
-					if opts.Name == gen.Tool() {
-						return []byte("9.9.9"), nil
-					}
-					return nil, nil
-				},
-			}, gen)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("ensureTool() error = %v, want %q", err, tc.want)
-			}
+			assertPythonToolPostInstall(t, gen, tc)
 		})
+	}
+}
+
+func assertPythonToolPostInstall(t *testing.T, gen *fakeGenerator, tc pythonPostInstallCase) {
+	t.Helper()
+	t.Setenv("PATH", os.Getenv("PATH"))
+	installed := false
+	err := ensureTool(context.Background(), pythonPostInstallConfig(t, gen, tc, &installed), gen)
+	if err == nil || !strings.Contains(err.Error(), tc.want) {
+		t.Fatalf("ensureTool() error = %v, want %q", err, tc.want)
+	}
+}
+
+func pythonPostInstallConfig(t *testing.T, gen *fakeGenerator, tc pythonPostInstallCase, installed *bool) Config {
+	t.Helper()
+	return Config{
+		InstallTools: true, ToolCacheDir: t.TempDir(), Timeout: time.Second,
+		LookPath: func(name string) (string, error) {
+			if name == "python" || name == "python3" {
+				return name, nil
+			}
+			if name == gen.Tool() && *installed && tc.toolFound {
+				return name, nil
+			}
+			return "", errors.New("missing")
+		},
+		Runner: func(_ context.Context, opts RunOptions) ([]byte, error) {
+			if len(opts.Args) >= 2 && opts.Args[0] == "-m" && opts.Args[1] == "pip" {
+				*installed = true
+			}
+			if opts.Name == gen.Tool() {
+				return []byte("9.9.9"), nil
+			}
+			return nil, nil
+		},
 	}
 }
 
