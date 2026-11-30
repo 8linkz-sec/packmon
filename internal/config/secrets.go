@@ -39,20 +39,17 @@ func RequiredSecrets() []SecretSpec {
 
 // Generate returns a fresh value satisfying the spec.
 func (s SecretSpec) Generate() (string, error) {
-	switch s.Kind {
-	case SecretBase64Bytes:
-		buf := make([]byte, s.Bytes)
-		if _, err := rand.Read(buf); err != nil {
-			return "", fmt.Errorf("generate %s: %w", s.Key, err)
-		}
-		return base64.StdEncoding.EncodeToString(buf), nil
-	default:
-		buf := make([]byte, 24)
-		if _, err := rand.Read(buf); err != nil {
-			return "", fmt.Errorf("generate %s: %w", s.Key, err)
-		}
-		return base64.RawURLEncoding.EncodeToString(buf), nil
+	size := 24
+	encoding := base64.RawURLEncoding
+	if s.Kind == SecretBase64Bytes {
+		size = s.Bytes
+		encoding = base64.StdEncoding
 	}
+	buf := make([]byte, size)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate %s: %w", s.Key, err)
+	}
+	return encoding.EncodeToString(buf), nil
 }
 
 // Validate returns a human-readable reason string via error when value is
