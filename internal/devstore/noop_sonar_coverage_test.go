@@ -2,6 +2,8 @@ package devstore
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -142,5 +144,58 @@ func TestNoopRetryPendingJobRejectsWithoutAudit(t *testing.T) {
 	audit, err := store.ListAdminAuditLog(ctx, 10)
 	if err != nil || len(audit) != 0 {
 		t.Fatalf("ListAdminAuditLog() = %+v, %v; want no false retry audit", audit, err)
+	}
+}
+
+func TestNoopQueueAuditFailurePreservesJobs(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		mutate func(context.Context, *Store, *db.AdminAuditEntry) (int, error)
+	}{
+		{
+			name: "purge",
+			mutate: func(ctx context.Context, store *Store, audit *db.AdminAuditEntry) (int, error) {
+				return store.PurgeQueueWithAudit(ctx, audit)
+			},
+		},
+		{
+			name: "clear",
+			mutate: func(ctx context.Context, store *Store, audit *db.AdminAuditEntry) (int, error) {
+				return store.ClearQueueWithAudit(ctx, []string{db.RefreshStatusPending}, audit)
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			store := newNoopStore()
+			ctx := context.Background()
+			for _, job := range []db.RefreshJob{
+				{Ecosystem: "npm", Name: "queued", Source: "socket"},
+				{Ecosystem: "npm", Name: "finished", Source: "socket", Status: db.RefreshStatusDone},
+			} {
+				if _, _, err := store.EnqueueRefresh(ctx, &job); err != nil {
+					t.Fatalf("EnqueueRefresh(%s) error = %v", job.Name, err)
+				}
+			}
+			before, err := store.ListQueueJobs(ctx, "", 10)
+			if err != nil || len(before) != 2 {
+				t.Fatalf("ListQueueJobs(before) = %+v, %v; want two jobs", before, err)
+			}
+			audit := &db.AdminAuditEntry{Action: "queue." + test.name, Details: json.RawMessage("{")}
+			removed, err := test.mutate(ctx, store, audit)
+			if err == nil || removed != 0 {
+				t.Fatalf("%s with malformed audit = %d, %v; want failure without deletion", test.name, removed, err)
+			}
+			after, err := store.ListQueueJobs(ctx, "", 10)
+			if err != nil || !reflect.DeepEqual(after, before) {
+				t.Fatalf("ListQueueJobs(after) = %+v, %v; want unchanged %+v", after, err, before)
+			}
+			entries, err := store.ListAdminAuditLog(ctx, 10)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("ListAdminAuditLog() = %+v, %v; want no partial audit", entries, err)
+			}
+		})
 	}
 }
