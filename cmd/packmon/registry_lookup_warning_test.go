@@ -512,7 +512,9 @@ func TestGitRemoteTagsRecordsRefusalOnCommandError(t *testing.T) {
 	// Not parallel: swaps the package-level gitCommandOutput stub.
 	original := gitCommandOutput
 	t.Cleanup(func() { gitCommandOutput = original })
+	calls := 0
 	gitCommandOutput = func(context.Context, ...string) ([]byte, error) {
+		calls++
 		return nil, errors.New("git command failed")
 	}
 
@@ -524,12 +526,24 @@ func TestGitRemoteTagsRecordsRefusalOnCommandError(t *testing.T) {
 		t.Fatalf("refusedCount() = %d, want 1 after a git command error", got)
 	}
 
-	ctx, phase = withRegistryLookupPhase(context.Background(), 0)
-	if _, err := gitRemoteTags(ctx, "not a safe remote"); err == nil {
-		t.Fatal("gitRemoteTags(unsafe remote) error = nil, want a rejection")
+	for _, remote := range []string{
+		"not a safe remote",
+		"https://%zz/repo.git",
+		"https:///repo.git",
+		"https://-host.example/repo.git",
+		"https://example.test/repo.git?token=secret",
+		"https://example.test/repo.git#fragment",
+	} {
+		ctx, phase = withRegistryLookupPhase(context.Background(), 0)
+		if _, err := gitRemoteTags(ctx, remote); err == nil {
+			t.Fatalf("gitRemoteTags(%q) error = nil, want a policy rejection", remote)
+		}
+		if got := phase.refusedCount(); got != 0 {
+			t.Fatalf("refusedCount() = %d for %q, want 0 because no git request was made", got, remote)
+		}
 	}
-	if got := phase.refusedCount(); got != 0 {
-		t.Fatalf("refusedCount() = %d, want 0 for a policy rejection that never reached git", got)
+	if calls != 1 {
+		t.Fatalf("git command calls = %d, want only the initial valid remote", calls)
 	}
 }
 

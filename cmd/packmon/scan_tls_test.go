@@ -115,6 +115,12 @@ func TestResolveScanSettingsRejectsInvalidBooleanEnv(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "PACKMON_REQUIRE_REMOTE") {
 		t.Fatalf("resolveScanSettings() error = %v, want invalid PACKMON_REQUIRE_REMOTE rejection", err)
 	}
+	t.Setenv("PACKMON_REQUIRE_REMOTE", "")
+	t.Setenv("PACKMON_INSECURE_ALLOW_HTTP", "ture")
+	_, err = resolveScanSettings(cmd, nil, target, scanFlagValues{})
+	if err == nil || !strings.Contains(err.Error(), "PACKMON_INSECURE_ALLOW_HTTP") {
+		t.Fatalf("resolveScanSettings() error = %v, want invalid PACKMON_INSECURE_ALLOW_HTTP rejection", err)
+	}
 }
 
 func TestResolveScanSettingsRepoMetadataPrivacyPrecedence(t *testing.T) {
@@ -213,6 +219,10 @@ func TestResolveScanSettings_APIKeyEnvFromCLIConfig(t *testing.T) {
 	}
 	if settings.APIKey != "secret-from-env-ref" {
 		t.Fatalf("APIKey = %q, want value from api_key_env", settings.APIKey)
+	}
+	t.Setenv("PACKMON_CI_KEY", "")
+	if _, err := resolveScanSettings(cmd, cfg, target, scanFlagValues{}); err == nil || !strings.Contains(err.Error(), "api_key_env") {
+		t.Fatalf("resolveScanSettings(missing config api_key_env) error = %v, want the missing secret reported", err)
 	}
 }
 

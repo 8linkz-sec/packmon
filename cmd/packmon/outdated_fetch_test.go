@@ -736,6 +736,7 @@ func TestLatestVersionResolversSkipPrivateSourceRefs(t *testing.T) {
 		{"maven", domain.EcosystemMaven, "https://maven.internal.example/repository/releases"},
 		{"hex", domain.EcosystemHex, "repo=internal_hex"},
 		{"nuget", domain.EcosystemNuGet, "https://nuget.internal.example/v3/index.json"},
+		{"malformed npm provenance", domain.EcosystemNPM, "url=https://%zz"},
 	}
 
 	for _, tt := range cases {
@@ -767,6 +768,37 @@ func TestLatestVersionResolversSkipPrivateSourceRefs(t *testing.T) {
 			}
 			if called.Load() {
 				t.Fatal("private source triggered a public latest-version lookup")
+			}
+		})
+	}
+}
+
+func TestLatestVersionResolversAcceptRecognizedPublicSources(t *testing.T) {
+	cases := []struct {
+		name      string
+		ecosystem domain.Ecosystem
+		sourceRef string
+	}{
+		{"maven central", domain.EcosystemMaven, "https://repo.maven.apache.org/maven2/com/acme/sdk"},
+		{"nuget public feed", domain.EcosystemNuGet, "https://api.nuget.org/v3/index.json"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			lookup := directPackageUpdateLookupWithResolver(packageUpdateResolver{
+				fetchLatest: func(_ context.Context, ecosystem domain.Ecosystem, name string) string {
+					calls++
+					if ecosystem != tc.ecosystem || name != "public-package" {
+						t.Fatalf("lookup arguments = (%s, %q), want (%s, public-package)", ecosystem, name, tc.ecosystem)
+					}
+					return "2.0.0"
+				},
+			})
+			status := resolveOutdatedLatestWithLookup(context.Background(), outdatedPackage{
+				Name: "public-package", Version: "1.0.0", Ecosystem: tc.ecosystem, SourceRefs: []string{tc.sourceRef},
+			}, lookup)
+			if calls != 1 || status.Unknown || status.Latest != "2.0.0" || status.Update != "yes" {
+				t.Fatalf("public source lookup calls = %d, status = %+v; want one lookup and an available update", calls, status)
 			}
 		})
 	}
