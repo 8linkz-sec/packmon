@@ -432,3 +432,35 @@ func TestQueueProcessorRestartsUnexpectedNilWorkerExit(t *testing.T) {
 		t.Fatal("Run() did not exit after cancellation")
 	}
 }
+
+func TestQueueProcessorReportsWorkerErrorDuringShutdown(t *testing.T) {
+	t.Parallel()
+
+	var logs strings.Builder
+	q := NewQueueProcessor(&queueStoreStub{}, slog.New(slog.NewTextHandler(&logs, nil)),
+		[]AsyncWorker{&queueWorkerStub{name: "socket"}})
+	done := make(chan workerResult, 1)
+	done <- workerResult{name: "socket", err: errors.New("worker failed")}
+	q.drainWorkersOnShutdown(done, 0)
+	if output := logs.String(); !strings.Contains(output, "worker failed") || !strings.Contains(output, "socket") {
+		t.Fatalf("shutdown warning = %q, want worker name and error", output)
+	}
+}
+
+func TestQueueProcessorDoesNotRestartUnknownWorker(t *testing.T) {
+	t.Parallel()
+
+	q := NewQueueProcessor(&queueStoreStub{}, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		[]AsyncWorker{&queueWorkerStub{name: "socket"}})
+	lifecycle := newWorkerLifecycleState(1)
+	done := make(chan workerResult, 1)
+	if q.restartWorker(context.Background(), workerResult{name: "missing", err: errors.New("worker failed")}, done, lifecycle) {
+		t.Fatal("restartWorker(missing) scheduled a worker outside the registry")
+	}
+	if got := lifecycle.restartCounts["missing"]; got != 1 {
+		t.Fatalf("missing worker restart attempts = %d, want one bounded attempt", got)
+	}
+	if len(done) != 0 {
+		t.Fatal("restartWorker(missing) sent a completion for a worker that was never started")
+	}
+}

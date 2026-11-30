@@ -68,6 +68,24 @@ func TestGitRepoCommandFailureBranches(t *testing.T) {
 	}
 }
 
+func TestGitRepoEnsureClonedReturnsInitialCloneError(t *testing.T) {
+	oldExecutable, oldArgs := gitExecutable, gitExecutableArgs
+	gitExecutable = os.Args[0]
+	gitExecutableArgs = []string{"-test.run=^TestGitRepoSelectiveFailureHelper$", "--"}
+	t.Cleanup(func() {
+		gitExecutable, gitExecutableArgs = oldExecutable, oldArgs
+	})
+	t.Setenv("PACKMON_FAKE_GIT_FAIL_COMMAND", "clone")
+
+	repo := &GitRepo{
+		URL: "https://example.test/repo.git", Dir: filepath.Join(t.TempDir(), "repo"),
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	if hash, err := repo.EnsureCloned(context.Background()); err == nil || !strings.Contains(err.Error(), "git clone") || hash != "" {
+		t.Fatalf("EnsureCloned(initial clone failure) = %q, %v; want an empty hash and clone error", hash, err)
+	}
+}
+
 func TestGitRepoSelectiveFailureHelper(t *testing.T) {
 	fail := os.Getenv("PACKMON_FAKE_GIT_FAIL_COMMAND")
 	if fail == "" {

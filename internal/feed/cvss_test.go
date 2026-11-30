@@ -140,6 +140,20 @@ func TestParseCVSSVectorNeverNegative(t *testing.T) {
 	}
 }
 
+func TestParseCVSSv2RejectsMissingExploitabilityMetric(t *testing.T) {
+	t.Parallel()
+
+	for _, vector := range []string{
+		"AV:X/AC:L/Au:N/C:P/I:P/A:P",
+		"AV:N/AC:X/Au:N/C:P/I:P/A:P",
+		"AV:N/AC:L/Au:X/C:P/I:P/A:P",
+	} {
+		if got := ParseCVSSVector(vector); got != 0 {
+			t.Errorf("ParseCVSSVector(%q) = %v, want zero for an unknown CVSS v2 exploitability metric", vector, got)
+		}
+	}
+}
+
 func TestCVSSToSeverity(t *testing.T) {
 	t.Parallel()
 

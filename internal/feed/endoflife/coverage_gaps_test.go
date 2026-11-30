@@ -3,6 +3,7 @@ package endoflife
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -46,6 +47,44 @@ func TestFetchProductsFullErrorAndDefaultBranches(t *testing.T) {
 	}
 	if got := client.httpClient().Timeout; got == 0 {
 		t.Fatal("httpClient() default timeout = 0")
+	}
+}
+
+func TestFetchProductsFullPreservesETagAndClassifiesInvalidResponses(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, body, etag, wantError string
+		status                      int
+		wantNotModified             bool
+	}{
+		{name: "304 without ETag", status: http.StatusNotModified, etag: "previous", wantNotModified: true},
+		{name: "upstream unavailable", status: http.StatusServiceUnavailable, etag: "next", wantError: "endoflife http status"},
+		{name: "invalid JSON", status: http.StatusOK, body: `{"result":`, wantError: "decode endoflife products response"},
+		{name: "missing result", status: http.StatusOK, body: `{"total":0}`, wantError: "result array is required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &Client{BaseURL: "https://example.test/api/v1", HTTPClient: &http.Client{
+				Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					response := &http.Response{StatusCode: tc.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body))}
+					if tc.etag == "next" {
+						response.Header.Set("ETag", tc.etag)
+					}
+					return response, nil
+				}),
+			}}
+			_, gotETag, notModified, err := client.FetchProductsFull(context.Background(), "previous")
+			if notModified != tc.wantNotModified || gotETag != tc.etag {
+				t.Fatalf("FetchProductsFull() ETag=%q notModified=%v, want %q and %v", gotETag, notModified, tc.etag, tc.wantNotModified)
+			}
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatalf("FetchProductsFull() error = %v, want nil", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("FetchProductsFull() error = %v, want %q", err, tc.wantError)
+			}
+		})
 	}
 }
 
