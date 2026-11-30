@@ -586,8 +586,15 @@ func comparePEP440(a, b string) int {
 		return 1
 	}
 
-	// Compare dev suffix (post1.dev2 < post1.dev3).
+	// A development build precedes its own pre- or post-release. Missing
+	// development suffixes sort after numbered ones.
 	if pa.devNum != pb.devNum {
+		if pa.devNum < 0 {
+			return 1
+		}
+		if pb.devNum < 0 {
+			return -1
+		}
 		if pa.devNum < pb.devNum {
 			return -1
 		}
@@ -602,7 +609,7 @@ type pep440Version struct {
 	release  []int
 	phase    int // see pep440Phase; 0 = release
 	phaseNum int
-	devNum   int // -1 = no dev suffix
+	devNum   int // -1 = no dev suffix after a pre- or post-release
 }
 
 func parsePEP440(v string) pep440Version {
@@ -616,6 +623,16 @@ func parsePEP440(v string) pep440Version {
 	if idx := strings.IndexByte(v, '!'); idx >= 0 {
 		result.epoch = parseInt(v[:idx])
 		v = v[idx+1:]
+	}
+
+	// A pre- or post-release may itself have a .devN suffix. Peel it before
+	// parsing the parent phase; otherwise .devN hides a preceding pre-release
+	// or is swallowed into a post-release's number.
+	if idx := strings.LastIndex(v, ".dev"); idx >= 0 {
+		if _, parentPhase, _ := splitPEP440Suffix(v[:idx]); parentPhase != 0 {
+			result.devNum = parseInt(v[idx+len(".dev"):])
+			v = v[:idx]
+		}
 	}
 
 	// Split off any trailing pre/post/dev suffix.
