@@ -144,13 +144,15 @@ func TestMaliciousSnapshotMutationLockFailure(t *testing.T) {
 	}
 }
 
+type stagedMaliciousSnapshotCase struct {
+	name string
+	rows []snapshotTestRow
+	want string
+}
+
 func TestValidateStagedMaliciousSnapshot(t *testing.T) {
 	want := errors.New("query failed")
-	for _, tc := range []struct {
-		name string
-		rows []snapshotTestRow
-		want string
-	}{
+	for _, tc := range []stagedMaliciousSnapshotCase{
 		{name: "disjoint and owned", rows: []snapshotTestRow{{err: pgx.ErrNoRows}, {err: pgx.ErrNoRows}}},
 		{name: "active and withdrawn", rows: []snapshotTestRow{{values: []any{"id-1"}}}, want: "both active and withdrawn"},
 		{name: "overlap lookup failure", rows: []snapshotTestRow{{err: want}}, want: "active/withdrawn sets"},
@@ -158,21 +160,26 @@ func TestValidateStagedMaliciousSnapshot(t *testing.T) {
 		{name: "owner lookup failure", rows: []snapshotTestRow{{err: pgx.ErrNoRows}, {err: want}}, want: "source ownership"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tx := &snapshotTestTx{rows: tc.rows}
-			err := validateStagedMaliciousSnapshot(context.Background(), tx, "openssf")
-			if tc.want == "" {
-				if err != nil || len(tx.queries) != 2 {
-					t.Fatalf("validation = %v, queries = %d", err, len(tx.queries))
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("validation = %v, want %q", err, tc.want)
-			}
-			if strings.Contains(tc.name, "failure") && !errors.Is(err, want) {
-				t.Fatalf("validation lost cause: %v", err)
-			}
+			assertStagedMaliciousSnapshotCase(t, tc, want)
 		})
+	}
+}
+
+func assertStagedMaliciousSnapshotCase(t *testing.T, tc stagedMaliciousSnapshotCase, wantCause error) {
+	t.Helper()
+	tx := &snapshotTestTx{rows: tc.rows}
+	err := validateStagedMaliciousSnapshot(context.Background(), tx, "openssf")
+	if tc.want == "" {
+		if err != nil || len(tx.queries) != 2 {
+			t.Fatalf("validation = %v, queries = %d", err, len(tx.queries))
+		}
+		return
+	}
+	if err == nil || !strings.Contains(err.Error(), tc.want) {
+		t.Fatalf("validation = %v, want %q", err, tc.want)
+	}
+	if strings.Contains(tc.name, "failure") && !errors.Is(err, wantCause) {
+		t.Fatalf("validation lost cause: %v", err)
 	}
 }
 
