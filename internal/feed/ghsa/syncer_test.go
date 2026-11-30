@@ -29,6 +29,7 @@ type ghsaStoreStub struct {
 	upsertErr       error
 	deleteErr       error
 	statusUpsertErr error
+	statusLookupErr error
 	rejectCanceled  bool
 }
 
@@ -72,6 +73,9 @@ func (s *ghsaStoreStub) UpsertFeedSyncStatus(ctx context.Context, status *db.Fee
 }
 
 func (s *ghsaStoreStub) GetFeedSyncStatus(context.Context, string) (*db.FeedSyncStatus, error) {
+	if s.statusLookupErr != nil {
+		return nil, s.statusLookupErr
+	}
 	if s.status == nil {
 		return nil, nil
 	}
@@ -629,6 +633,26 @@ func TestSyncExistingCheckoutWithoutImportBaselineDoesFullWalk(t *testing.T) {
 	if len(store.statuses) == 0 || store.status.LastSyncStatus != "success" || store.status.LastCommitHash == "" {
 		t.Fatalf("statuses = %+v, want success with commit", store.statuses)
 	}
+
+	// An unavailable status must not silently skip the corpus in an existing checkout.
+	statusFailureStore := &ghsaStoreStub{statusLookupErr: errors.New("status unavailable")}
+	result, err = syncer.Sync(context.Background(), statusFailureStore)
+	if err != nil || result == nil || result.EntriesSynced != 1 || statusFailureStore.upserts != 1 {
+		t.Fatalf("Sync(status lookup failure) = %+v, %v; upserts=%d, want one imported advisory", result, err, statusFailureStore.upserts)
+	}
+	if statusFailureStore.status == nil || statusFailureStore.status.LastSyncStatus != db.FeedSyncStatusSuccess {
+		t.Fatalf("status after lookup failure = %+v, want success", statusFailureStore.status)
+	}
+
+	// A failed full walk must publish failure, never a successful commit baseline.
+	walkFailureStore := &ghsaStoreStub{upsertErr: errors.New("store unavailable")}
+	result, err = syncer.Sync(context.Background(), walkFailureStore)
+	if err == nil || result != nil || !strings.Contains(err.Error(), "walk advisories") {
+		t.Fatalf("Sync(failed full walk) = %+v, %v; want walk failure", result, err)
+	}
+	if walkFailureStore.status == nil || walkFailureStore.status.LastSyncStatus != db.FeedSyncStatusError || walkFailureStore.status.LastCommitHash != "" {
+		t.Fatalf("status after failed full walk = %+v, want error without commit baseline", walkFailureStore.status)
+	}
 }
 
 func TestSyncImportsAdvisoriesMissedWhenCheckoutIsAheadOfImportBaseline(t *testing.T) {
@@ -690,6 +714,19 @@ func TestSyncImportsAdvisoriesMissedWhenCheckoutIsAheadOfImportBaseline(t *testi
 	}
 	if store.status.LastSyncStatus != "success" || store.status.LastCommitHash == baseline {
 		t.Fatalf("recorded status = %+v, want success at the new commit", store.status)
+	}
+
+	// The failed delta must preserve the previous successful baseline for retry.
+	deltaFailureStore := &ghsaStoreStub{
+		status:    &db.FeedSyncStatus{FeedName: FeedName, LastSyncStatus: db.FeedSyncStatusSuccess, EntriesTotal: 1, LastCommitHash: baseline},
+		upsertErr: errors.New("store unavailable"),
+	}
+	result, err = syncer.Sync(context.Background(), deltaFailureStore)
+	if err == nil || result != nil || !strings.Contains(err.Error(), "process changed files") {
+		t.Fatalf("Sync(failed delta) = %+v, %v; want changed-file failure", result, err)
+	}
+	if deltaFailureStore.status == nil || deltaFailureStore.status.LastSyncStatus != db.FeedSyncStatusError || deltaFailureStore.status.LastCommitHash != baseline {
+		t.Fatalf("status after failed delta = %+v, want error preserving %q", deltaFailureStore.status, baseline)
 	}
 }
 

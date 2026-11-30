@@ -830,6 +830,20 @@ func TestSyncFailsClosedWhenFeedRootsAreMissing(t *testing.T) {
 	if len(store.statuses) == 0 || store.statuses[len(store.statuses)-1].LastSyncStatus != "error" {
 		t.Fatalf("statuses = %+v, want error status", store.statuses)
 	}
+
+	// Snapshot-capable stores must reject the same incomplete checkout before
+	// finalizing a replacement or deleting the previously imported feed.
+	snapshotStore := &maliciousSnapshotTestStore{maliciousTestStore: &maliciousTestStore{}}
+	result, err = syncer.Sync(context.Background(), snapshotStore)
+	if err == nil || !strings.Contains(err.Error(), "feed roots") || result != nil {
+		t.Fatalf("Sync(snapshot with missing roots) = %+v, %v; want feed root error", result, err)
+	}
+	if snapshotStore.snapshotFinalized || len(snapshotStore.snapshotActive) != 0 || len(snapshotStore.snapshotWithdraw) != 0 {
+		t.Fatalf("invalid snapshot finalized or staged data: finalized=%t active=%d withdrawn=%d", snapshotStore.snapshotFinalized, len(snapshotStore.snapshotActive), len(snapshotStore.snapshotWithdraw))
+	}
+	if snapshotStore.status == nil || snapshotStore.status.LastSyncStatus != db.FeedSyncStatusError {
+		t.Fatalf("snapshot failure status = %+v, want error", snapshotStore.status)
+	}
 }
 
 func TestSyncFailureEmitsStartAndTerminalFailureLog(t *testing.T) {
