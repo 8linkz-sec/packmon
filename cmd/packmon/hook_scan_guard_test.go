@@ -351,6 +351,118 @@ func TestApplyHookScanWriteGuardUsesTheGitReportedRepositoryDirectories(t *testi
 	}
 }
 
+func externalHookGuardFixture(t *testing.T) string {
+	t.Helper()
+	// Keep the fake repository outside this checkout; otherwise the real .git
+	// ancestor would make every test destination appear protected.
+	worktreeRoot := filepath.Clean(filepath.Join(mustGetwd(t), "..", ".."))
+	if _, err := os.Stat(filepath.Join(worktreeRoot, "go.mod")); err != nil {
+		t.Fatalf("find checkout root: %v", err)
+	}
+	parent := filepath.Dir(worktreeRoot)
+	isolateCLIConfigDiscovery(t)
+	base, err := os.MkdirTemp(parent, "packmon-hook-guard-")
+	if err != nil {
+		t.Fatalf("create external fixture: %v", err)
+	}
+	t.Cleanup(func() {
+		if filepath.Dir(base) == parent {
+			_ = os.RemoveAll(base)
+		}
+	})
+	return base
+}
+
+func TestApplyHookScanWriteGuardProtectsRelativeGitCommonDirectory(t *testing.T) {
+	base := externalHookGuardFixture(t)
+	work := filepath.Join(base, "work")
+	common := filepath.Join(base, "metadata")
+	for _, dir := range []string{work, common} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	t.Chdir(work)
+	stubGitCommandOutput(t, func(_ context.Context, args ...string) ([]byte, error) {
+		if !strings.Contains(strings.Join(args, " "), "rev-parse --show-toplevel --absolute-git-dir --git-common-dir") {
+			return nil, errors.New("unexpected git call")
+		}
+		return []byte(filepath.ToSlash(work) + "\n \n" + filepath.ToSlash(filepath.Join(common, "worktree")) + "\n../metadata\n"), nil
+	})
+
+	settings, flags := hookGuardResolve(t, scanFlagValues{OutputJSON: filepath.Join(common, "result.json")})
+	_, _, err := applyHookGuard(t, settings, flags)
+	if err == nil || !strings.Contains(err.Error(), "--output-json") {
+		t.Fatalf("relative Git common directory: error = %v, want the report blocked", err)
+	}
+	outside := filepath.Join(base, "outside", "result.json")
+	settings, flags = hookGuardResolve(t, scanFlagValues{OutputJSON: outside})
+	if _, _, err := applyHookGuard(t, settings, flags); err != nil {
+		t.Fatalf("unrelated report destination was blocked: %v", err)
+	}
+}
+
+func TestApplyHookScanWriteGuardProtectsLinkedGitDirWhenGitIsUnavailable(t *testing.T) {
+	base := externalHookGuardFixture(t)
+	work := filepath.Join(base, "work")
+	gitDir := filepath.Join(base, "metadata", "worktrees", "work")
+	if err := os.MkdirAll(work, 0o750); err != nil {
+		t.Fatalf("create worktree: %v", err)
+	}
+	if err := os.MkdirAll(gitDir, 0o750); err != nil {
+		t.Fatalf("create Git directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(work, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o600); err != nil {
+		t.Fatalf("write linked worktree marker: %v", err)
+	}
+	t.Chdir(work)
+	stubGitCommandOutput(t, func(context.Context, ...string) ([]byte, error) {
+		return nil, errors.New("git unavailable")
+	})
+
+	settings, flags := hookGuardResolve(t, scanFlagValues{OutputJSON: filepath.Join(gitDir, "report.json")})
+	_, _, err := applyHookGuard(t, settings, flags)
+	if err == nil || !strings.Contains(err.Error(), "--output-json") {
+		t.Fatalf("linked worktree Git directory: error = %v, want the report blocked", err)
+	}
+	settings, flags = hookGuardResolve(t, scanFlagValues{OutputJSON: filepath.Join(base, "outside", "report.json")})
+	if _, _, err := applyHookGuard(t, settings, flags); err != nil {
+		t.Fatalf("unrelated report destination was blocked: %v", err)
+	}
+}
+
+func TestHookScanProtectedRootsDefaultsBlankPathToWorkingTree(t *testing.T) {
+	root := hookGuardRepo(t)
+	roots := hookScanProtectedRoots("  ")
+	if len(roots) < 2 || roots[0] != root || roots[1] != root {
+		t.Fatalf("blank scan path roots = %q, want the current worktree protected", roots)
+	}
+}
+
+func TestApplyHookScanWriteGuardTreatsInvalidHistoryAndModeAsDatabaseUsers(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		history string
+		mode    string
+	}{
+		{name: "invalid history", history: "invalid", mode: "remote"},
+		{name: "invalid mode", history: "false", mode: "invalid"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			hookGuardRepo(t)
+			settings, flags := hookGuardResolve(t, scanFlagValues{})
+			settings.Mode = tt.mode
+			t.Setenv("PACKMON_DB_PATH", "packmon-db")
+			t.Setenv("PACKMON_HISTORY_ENABLED", tt.history)
+
+			_, _, err := applyHookGuard(t, settings, flags)
+			if err == nil || !strings.Contains(err.Error(), "local database directory") {
+				t.Fatalf("invalid %s guard error = %v, want in-repository database refusal", tt.name, err)
+			}
+		})
+	}
+}
+
 // skipOrFailSymlink skips on Windows, where creating symlinks needs developer
 // mode or elevated rights, and fails elsewhere.
 func skipOrFailSymlink(t *testing.T, err error) {
@@ -469,6 +581,23 @@ func TestScanCommandRejectsHookWithOtherReportModes(t *testing.T) {
 			err := cmd.Execute()
 			if err == nil || !strings.Contains(err.Error(), "--hook cannot be combined with "+extra) {
 				t.Fatalf("scan --hook %s error = %v, want rejection", extra, err)
+			}
+		})
+	}
+}
+
+func TestRejectHookWithReportModesAllowsPlainScans(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		hook  bool
+		modes map[string]bool
+	}{
+		{name: "manual inventory", modes: map[string]bool{"--list-all": true}},
+		{name: "plain hook", hook: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := rejectHookWithReportModes(tt.hook, tt.modes); err != nil {
+				t.Fatalf("allowed scan mode rejected: %v", err)
 			}
 		})
 	}
