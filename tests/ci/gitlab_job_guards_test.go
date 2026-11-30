@@ -214,7 +214,7 @@ func TestGitLabTaggedJobsPinTheirGuards(t *testing.T) {
 }
 
 // The database-backed suite must contribute its measured Go coverage to Sonar
-// without replacing the regular profile or the scanner's other report inputs.
+// without letting its zero-hit blocks erase hits from the untagged suite.
 func TestGitLabImportsTaggedDatabaseCoverage(t *testing.T) {
 	t.Parallel()
 
@@ -231,10 +231,15 @@ func assertIntegrationCoverageProducer(t *testing.T, pipeline map[string]yaml.No
 	t.Helper()
 	integration := jobScriptLines(t, pipeline, "go-test-integration")
 	if !lineWithFields(integration, "go", "test", "-tags", "integration", "-coverpkg=./internal/db/...", "-coverprofile=/tmp/packmon-integration-coverage.out") ||
-		!slices.Contains(integration, "cp /tmp/packmon-integration-coverage.out integration-coverage.out || status=1") {
+		!slices.Contains(integration, "cp /tmp/packmon-integration-coverage.out integration-coverage.out || status=1") ||
+		!slices.Contains(integration, "go run ./tools/mergecoverage -unit coverage.out -tagged integration-coverage.out -output sonar-coverage.out || status=1") {
 		t.Fatalf("go-test-integration does not produce tagged coverage: %s", strings.Join(integration, "\n"))
 	}
 	var integrationJob struct {
+		Needs []struct {
+			Job       string `yaml:"job"`
+			Artifacts bool   `yaml:"artifacts"`
+		} `yaml:"needs"`
 		Artifacts struct {
 			When  string   `yaml:"when"`
 			Paths []string `yaml:"paths"`
@@ -244,7 +249,10 @@ func assertIntegrationCoverageProducer(t *testing.T, pipeline map[string]yaml.No
 	if err := integrationNode.Decode(&integrationJob); err != nil {
 		t.Fatalf("decode go-test-integration: %v", err)
 	}
-	if integrationJob.Artifacts.When != "always" || !slices.Contains(integrationJob.Artifacts.Paths, "integration-coverage.out") {
+	if len(integrationJob.Needs) != 1 || integrationJob.Needs[0].Job != "go-test" || !integrationJob.Needs[0].Artifacts {
+		t.Fatalf("go-test-integration must download the untagged profile: %+v", integrationJob.Needs)
+	}
+	if integrationJob.Artifacts.When != "always" || !slices.Contains(integrationJob.Artifacts.Paths, "integration-coverage.out") || !slices.Contains(integrationJob.Artifacts.Paths, "sonar-coverage.out") {
 		t.Fatalf("integration coverage artifact unavailable after test failures: %+v", integrationJob.Artifacts)
 	}
 }
@@ -284,8 +292,8 @@ func assertSonarCoverageImport(t *testing.T, pipeline map[string]yaml.Node) {
 	if err := variablesNode.Decode(&variables); err != nil {
 		t.Fatalf("decode variables: %v", err)
 	}
-	if !strings.Contains(variables.SonarExtraArgs, "-Dsonar.go.coverage.reportPaths=coverage.out,integration-coverage.out") {
-		t.Errorf("Sonar must import both Go profiles, got %q", variables.SonarExtraArgs)
+	if !slices.Contains(strings.Fields(variables.SonarExtraArgs), "-Dsonar.go.coverage.reportPaths=sonar-coverage.out") {
+		t.Errorf("Sonar must import the merged Go profile, got %q", variables.SonarExtraArgs)
 	}
 }
 

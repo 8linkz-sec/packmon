@@ -29,7 +29,7 @@ variables:
     -Dsonar.tests=.
     -Dsonar.test.inclusions=**/*_test.go,tests/js/*.test.mjs
     -Dsonar.coverage.exclusions=eslint.config.mjs,scripts/build-web-assets.mjs,internal/testutil/posix_modes.go
-    -Dsonar.go.coverage.reportPaths=coverage.out,integration-coverage.out
+    -Dsonar.go.coverage.reportPaths=sonar-coverage.out
     -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info
 
 # The test suites require these tools and fail (by design) when one is missing:
@@ -132,11 +132,15 @@ go-test-e2e:
 # Every push: the run takes about 3 minutes (local measurement 2026-11-26, TESTING.md "CI integration and e2e
 # jobs"), comparable to go-test-race.
 # Collect coverage for the database layer across the integration package and its imports; the untagged go-test
-# profile alone cannot measure its tagged PostgreSQL tests. The Sonar job imports both profiles while retaining
-# the database sources and the separate untagged 79.5% coverage gate.
+# profile alone cannot measure its tagged PostgreSQL tests. Merge both profiles before Sonar import so a
+# zero-hit block from the tagged run cannot erase a hit from the untagged run. The separate 79.5% gate still
+# reads only the original untagged profile.
 go-test-integration:
   extends: .go-base
   stage: test
+  needs:
+    - job: go-test
+      artifacts: true
   services:
     - name: &packmon-test-postgres-image cgr.dev/chainguard/postgres:18@sha256:f4b066118f70efeb519d2aac94507f898698f4a145ecb43dd8fd4076f21b1124
       alias: postgres
@@ -210,6 +214,7 @@ go-test-integration:
       status=0
       PACKMON_TEST_BIN_DIR="$CI_PROJECT_DIR" go test -count=1 -p 1 -timeout=30m -tags integration -coverpkg=./internal/db/... -coverprofile=/tmp/packmon-integration-coverage.out -skip "$skip_pattern" $packages || status=1
       cp /tmp/packmon-integration-coverage.out integration-coverage.out || status=1
+      go run ./tools/mergecoverage -unit coverage.out -tagged integration-coverage.out -output sonar-coverage.out || status=1
       exit "$status"
   after_script:
     - 'test "$POSTGRES_PASSWORD_FILE" = "/builds/.packmon-ci-postgres-password-$CI_JOB_ID" && rm -f -- "$POSTGRES_PASSWORD_FILE"'
@@ -218,6 +223,7 @@ go-test-integration:
     expire_in: 7 days
     paths:
       - integration-coverage.out
+      - sonar-coverage.out
 
 # Keep first-party browser coverage from the Node job available to the Sonar job.
 node-check:
