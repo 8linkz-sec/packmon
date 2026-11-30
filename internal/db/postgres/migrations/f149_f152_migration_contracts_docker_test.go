@@ -10,6 +10,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -536,13 +537,36 @@ func f149F152AssertRelationKind(t *testing.T, leaf f149F152Leaf, name, want stri
 
 func f149F152ContractRestrictedExtensionRecovery(t *testing.T, database *sql.DB, dsn string) {
 	leaf := f149F152PrepareLeaf(t, database, dsn)
+	// The CI service reuses a PostgreSQL instance across migration tests. Keep
+	// this leaf's extension and database privileges independent of that history.
+	f149F152Exec(t, leaf, `DROP EXTENSION IF EXISTS pg_trgm`)
+	f149F152Exec(t, leaf, `REVOKE CREATE ON DATABASE packmon FROM PUBLIC`)
 	f149F152Exec(t, leaf, `CREATE ROLE packmon_f149 LOGIN PASSWORD 'packmon_f149'`)
 	f149F152Exec(t, leaf, `GRANT CONNECT ON DATABASE packmon TO packmon_f149`)
 	f149F152Exec(t, leaf, `GRANT ALL ON SCHEMA public TO packmon_f149`)
 	f149F152Exec(t, leaf, `ALTER TABLE schema_migrations OWNER TO packmon_f149`)
 	f149F152Exec(t, leaf, `ALTER TABLE schema_migration_events OWNER TO packmon_f149`)
-	restrictedDSN := strings.Replace(dsn, "packmon:packmon@", "packmon_f149:packmon_f149@", 1)
-	restricted := f149F152OpenLeaf(t, restrictedDSN)
+	f149F152AssertExtensionSchema(t, leaf, "", false)
+	var canCreateExtension bool
+	if err := leaf.conn.QueryRowContext(leaf.ctx, `SELECT has_database_privilege('packmon_f149', current_database(), 'CREATE')`).Scan(&canCreateExtension); err != nil {
+		t.Fatalf("inspect restricted role database privileges: %v", err)
+	}
+	if canCreateExtension {
+		t.Fatal("restricted role can create extensions in the test database")
+	}
+	restrictedURL, parseErr := url.Parse(dsn)
+	if parseErr != nil {
+		t.Fatalf("parse migration DSN: %v", parseErr)
+	}
+	restrictedURL.User = url.UserPassword("packmon_f149", "packmon_f149")
+	restricted := f149F152OpenLeaf(t, restrictedURL.String())
+	var currentUser string
+	if err := restricted.conn.QueryRowContext(restricted.ctx, `SELECT current_user`).Scan(&currentUser); err != nil {
+		t.Fatalf("inspect restricted migration session role: %v", err)
+	}
+	if currentUser != "packmon_f149" {
+		t.Fatalf("migration session role = %q, want packmon_f149", currentUser)
+	}
 	if err := ensureVersionTable(restricted.ctx, restricted.conn); err != nil {
 		t.Fatalf("ensure migration metadata as restricted role: %v", err)
 	}
