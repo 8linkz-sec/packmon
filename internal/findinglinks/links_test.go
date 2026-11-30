@@ -75,6 +75,67 @@ func TestAdvisoryURLUsesCanonicalAndSafeFallbackPolicy(t *testing.T) {
 	}
 }
 
+func TestAdvisoryURLKeepsRustSecAndDirectHTTPReferences(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		in   domain.Finding
+		want string
+	}{
+		{name: "rustsec", in: domain.Finding{AdvisoryID: "RUSTSEC-2026-0001"}, want: "https://rustsec.org/advisories/RUSTSEC-2026-0001.html"},
+		{name: "direct URL", in: domain.Finding{URL: "https://example.test/advisory"}, want: "https://example.test/advisory"},
+		{name: "reversinglabs without coordinates", in: domain.Finding{Source: "reversinglabs", URL: "https://example.test/fallback"}, want: "https://example.test/fallback"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := AdvisoryURL(tt.in); got != tt.want {
+				t.Fatalf("AdvisoryURL() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFindingLinksDerivesLabelAndSkipsBlankReferences(t *testing.T) {
+	t.Parallel()
+	links, plain := FindingLinks(domain.Finding{Resources: []domain.ResourceLink{
+		{URL: "  "},
+		{URL: "https://example.test/a%20b"},
+	}})
+	want := []Link{{Label: "example.test/a%20b", URL: "https://example.test/a%20b"}}
+	if !reflect.DeepEqual(links, want) || plain != nil {
+		t.Fatalf("FindingLinks() = (%+v, %+v), want (%+v, nil)", links, plain, want)
+	}
+	if got := SafeHTTPURL("https:///missing-host"); got != "" {
+		t.Fatalf("SafeHTTPURL(hostless) = %q, want empty", got)
+	}
+}
+
+func TestResourceLinksSameScoreSortByLabel(t *testing.T) {
+	t.Parallel()
+	got := ResourceLinksFromVulnerabilityReferences("OSV-2026-1", `[
+		{"url":"https://zeta.example/advisory"},
+		{"url":"https://alpha.example/advisory"}
+	]`)
+	want := []domain.ResourceLink{
+		{Label: "alpha.example", URL: "https://alpha.example/advisory"},
+		{Label: "zeta.example", URL: "https://zeta.example/advisory"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ResourceLinksFromVulnerabilityReferences() = %+v, want %+v", got, want)
+	}
+}
+
+func TestResourceRuleSkipsNilMatcher(t *testing.T) {
+	t.Parallel()
+	got, _, ok := classifyVulnerabilityResourceWithRules("", VulnerabilityReference{URL: "https://vendor.example/advisory"}, []vulnerabilityResourceRule{
+		{label: "Broken"},
+		{label: "Vendor", matches: func(ctx vulnerabilityResourceContext) bool { return ctx.host == "vendor.example" }},
+	})
+	if !ok || got.Label != "Vendor" || got.URL != "https://vendor.example/advisory" {
+		t.Fatalf("classifyVulnerabilityResourceWithRules() = (%+v, %v), want Vendor link", got, ok)
+	}
+}
+
 func TestFindingLinksPreservesUnsafeValuesAsPlainText(t *testing.T) {
 	t.Parallel()
 

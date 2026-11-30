@@ -111,6 +111,39 @@ func TestDiscoverFilesWithWarningsRejectsWalkerPathOutsideRoot(t *testing.T) {
 	}
 }
 
+func TestDiscoverFilesWithWarningsBoundsCrossVolumeCallbackWarning(t *testing.T) {
+	if filepath.VolumeName(t.TempDir()) == "" {
+		t.Skip("cross-volume paths are Windows-specific")
+	}
+	root := t.TempDir()
+	rootVolume := filepath.VolumeName(root)
+	otherVolume := "A:"
+	if strings.EqualFold(rootVolume, otherVolume) {
+		otherVolume = "B:"
+	}
+	foreignPath := otherVolume + string(filepath.Separator) + "private" + string(filepath.Separator) + "Dockerfile"
+	keptPath := filepath.Join(root, "Dockerfile")
+	originalWalkDir := walkDockerInventoryDir
+	t.Cleanup(func() { walkDockerInventoryDir = originalWalkDir })
+	walkDockerInventoryDir = func(_ string, fn fs.WalkDirFunc) error {
+		if err := fn(foreignPath, fakeDockerDirEntry{name: "Dockerfile"}, nil); err != nil {
+			return err
+		}
+		return fn(keptPath, fakeDockerDirEntry{name: "Dockerfile"}, nil)
+	}
+	files, warnings, err := DiscoverFilesWithWarnings(root, 1)
+	if err != nil || len(files) != 1 || files[0].RelPath != "Dockerfile" {
+		t.Fatalf("DiscoverFilesWithWarnings() = (%+v, %+v, %v), want later local file", files, warnings, err)
+	}
+	if len(warnings) != 1 || warnings[0] != "Dockerfile: cannot make path relative to scan root" {
+		t.Fatalf("warnings = %+v, want bounded cross-volume diagnostic", warnings)
+	}
+	if strings.Contains(warnings[0], otherVolume) || strings.Contains(warnings[0], rootVolume) ||
+		strings.Contains(warnings[0], "private") {
+		t.Fatalf("cross-volume warning leaks host path: %q", warnings[0])
+	}
+}
+
 func writeTestFile(t *testing.T, path, data string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {

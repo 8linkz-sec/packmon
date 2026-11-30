@@ -1,6 +1,7 @@
 package dockerimage
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -74,7 +75,7 @@ func (w *dockerInventoryWalk) visit(path string, d fs.DirEntry, walkErr error) e
 	}
 	rel, err := filepath.Rel(w.root, path)
 	if err != nil {
-		w.warnings = append(w.warnings, dockerInventoryWalkWarning(w.root, path, err))
+		w.warnings = append(w.warnings, dockerInventoryWalkWarning(w.root, path, errors.New("cannot make path relative to scan root")))
 		return nil
 	}
 	relPath, err := cleanDockerInventoryRelPath(rel)
@@ -124,7 +125,7 @@ func dockerInventoryRelDisplay(rel string) string {
 }
 
 func dockerInventoryWalkWarning(root, path string, cause error) string {
-	display := filepath.ToSlash(path)
+	display := dockerInventoryRelDisplay(filepath.Base(path))
 	if rel, err := filepath.Rel(root, path); err == nil {
 		switch {
 		case rel == ".":
