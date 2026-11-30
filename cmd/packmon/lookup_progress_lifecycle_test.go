@@ -79,7 +79,10 @@ func waitForProgressSignal(t *testing.T, signal <-chan struct{}, description str
 
 func TestLookupProgressStopIsConcurrentAndIdempotent(t *testing.T) {
 	writer := newGatedProgressWriter()
-	progress := startLookupProgress(writer, 7, false, 20*time.Millisecond)
+	// A one-microsecond interval guarantees that a tick is already pending
+	// when the blocked write is released after stop was requested, so every
+	// run exercises the stop-versus-pending-tick choice of the reporter loop.
+	progress := startLookupProgress(writer, 7, false, time.Microsecond)
 	if progress == nil {
 		t.Fatal("startLookupProgress returned nil")
 	}
