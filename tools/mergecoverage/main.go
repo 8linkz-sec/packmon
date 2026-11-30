@@ -95,8 +95,11 @@ func readProfile(path string) (coverageProfile, error) {
 		if err != nil {
 			return coverageProfile{}, fmt.Errorf("line %d: %w", lineNumber, err)
 		}
-		if _, exists := profile.blocks[location]; exists {
-			return coverageProfile{}, fmt.Errorf("line %d: duplicate coverage block %q", lineNumber, location)
+		if original, exists := profile.blocks[location]; exists {
+			block, err = mergeBlock(mode, location, original, block)
+			if err != nil {
+				return coverageProfile{}, fmt.Errorf("line %d: %w", lineNumber, err)
+			}
 		}
 		profile.blocks[location] = block
 		fileName := location[:strings.LastIndexByte(location, ':')]

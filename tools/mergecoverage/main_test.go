@@ -39,6 +39,44 @@ example.org/repo/c.go:1.1,1.9 1 1
 	}
 }
 
+func TestMergeProfilesUnionsDuplicateBlocksWithinProfiles(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		mode   string
+		unit   string
+		tagged string
+		want   string
+	}{
+		{name: "set tagged only", mode: "set", unit: "0", tagged: "0\n1", want: "1"},
+		{name: "set both", mode: "set", unit: "1\n0", tagged: "0\n1", want: "1"},
+		{name: "count both", mode: "count", unit: "2\n3", tagged: "4\n5", want: "14"},
+		{name: "atomic both", mode: "atomic", unit: "2\n3", tagged: "4\n5", want: "14"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			blockLines := func(hits string) string {
+				var lines strings.Builder
+				for _, hit := range strings.Split(hits, "\n") {
+					lines.WriteString("a.go:1.1,1.9 1 " + hit + "\n")
+				}
+				return "mode: " + tt.mode + "\n" + lines.String()
+			}
+			unit := writeFixtureProfile(t, "unit.out", blockLines(tt.unit))
+			tagged := writeFixtureProfile(t, "tagged.out", blockLines(tt.tagged))
+			output := filepath.Join(t.TempDir(), "sonar.out")
+			if err := mergeProfiles(unit, tagged, output); err != nil {
+				t.Fatalf("mergeProfiles() error = %v", err)
+			}
+			got, err := os.ReadFile(output) // #nosec G304 -- output is under this test's temporary directory.
+			if err != nil {
+				t.Fatalf("read merged profile: %v", err)
+			}
+			if want := blockLines(tt.want); string(got) != want {
+				t.Fatalf("merged profile = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestMergeProfilesFailsClosedOnIncompatibleInputs(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -77,10 +115,16 @@ func TestMergeProfilesFailsClosedOnIncompatibleInputs(t *testing.T) {
 			want:   "invalid",
 		},
 		{
-			name:   "duplicate block",
-			unit:   "mode: set\na.go:1.1,1.9 1 1\na.go:1.1,1.9 1 1\n",
+			name:   "duplicate block with different statement counts",
+			unit:   "mode: set\na.go:1.1,1.9 1 1\na.go:1.1,1.9 2 1\n",
 			tagged: "mode: set\na.go:1.1,1.9 1 0\n",
-			want:   "duplicate",
+			want:   "statement count differs",
+		},
+		{
+			name:   "count overflow within tagged profile",
+			unit:   "mode: count\na.go:1.1,1.9 1 0\n",
+			tagged: "mode: count\na.go:1.1,1.9 1 " + strconv.FormatInt(math.MaxInt64, 10) + "\na.go:1.1,1.9 1 1\n",
+			want:   "overflows",
 		},
 		{
 			name:   "count overflow",
