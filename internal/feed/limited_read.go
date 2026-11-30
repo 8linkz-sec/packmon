@@ -3,6 +3,7 @@ package feed
 import (
 	"fmt"
 	"io"
+	"math"
 	"os"
 )
 
@@ -24,7 +25,11 @@ func ReadRootFileLimited(root *os.Root, name string, maxBytes int64) ([]byte, er
 		return nil, advisoryJSONSizeLimitError(maxBytes)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	readLimit := maxBytes
+	if readLimit < math.MaxInt64 {
+		readLimit++
+	}
+	data, err := io.ReadAll(io.LimitReader(f, readLimit))
 	if err != nil {
 		return nil, err
 	}
