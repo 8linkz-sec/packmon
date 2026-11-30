@@ -35,37 +35,40 @@ func (b scanRootBounds) enabled() bool {
 }
 
 func (b scanRootBounds) requireExisting(path string) error {
-	return b.require(path, true)
+	_, err := b.scopedRelativePath(path, true)
+	return err
 }
 
 func (b scanRootBounds) requireDerived(path string) error {
-	return b.require(path, false)
+	_, err := b.scopedRelativePath(path, false)
+	return err
 }
 
-func (b scanRootBounds) require(path string, existing bool) error {
+func (b scanRootBounds) scopedRelativePath(path string, existing bool) (string, error) {
 	if !b.enabled() {
-		return nil
+		return "", nil
 	}
 	absPath, err := filepath.Abs(path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	absPath = filepath.Clean(absPath)
-	if !pathWithinRoot(b.absRoot, absPath) {
-		return b.escapeError(path)
+	rel, err := filepath.Rel(b.absRoot, absPath)
+	if err != nil || !relWithinRoot(rel) {
+		return "", b.escapeError(path)
 	}
 
 	realPath, err := filepath.EvalSymlinks(absPath)
 	if err != nil {
 		if existing || !os.IsNotExist(err) {
-			return err
+			return "", err
 		}
-		return nil
+		return rel, nil
 	}
 	if !pathWithinRoot(b.realRoot, realPath) {
-		return b.escapeError(path)
+		return "", b.escapeError(path)
 	}
-	return nil
+	return rel, nil
 }
 
 func (b scanRootBounds) escapeError(path string) error {
@@ -75,10 +78,7 @@ func (b scanRootBounds) escapeError(path string) error {
 
 func pathWithinRoot(root, path string) bool {
 	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
-	if err != nil {
-		return false
-	}
-	return relWithinRoot(rel)
+	return err == nil && relWithinRoot(rel)
 }
 
 func relWithinRoot(rel string) bool {
@@ -102,15 +102,7 @@ func readFileLimitedScoped(root, path string, maxBytes int, label string) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	if err := bounds.requireExisting(path); err != nil {
-		return nil, err
-	}
-
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return nil, err
-	}
-	rel, err := filepath.Rel(bounds.absRoot, absPath)
+	rel, err := bounds.scopedRelativePath(path, true)
 	if err != nil {
 		return nil, err
 	}
