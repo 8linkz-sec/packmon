@@ -1,12 +1,34 @@
 package feed
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestReadRootFileLimitedMaximumInt64LimitReadsFile(t *testing.T) {
+	rootPath := t.TempDir()
+	contents := []byte(`{"id":"GHSA-max-limit"}`)
+	if err := os.WriteFile(filepath.Join(rootPath, "advisory.json"), contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+
+	data, err := ReadRootFileLimited(root, "advisory.json", math.MaxInt64)
+	if err != nil {
+		t.Fatalf("ReadRootFileLimited(maximum limit) error = %v", err)
+	}
+	if string(data) != string(contents) {
+		t.Fatalf("ReadRootFileLimited(maximum limit) = %q, want %q", data, contents)
+	}
+}
 
 func TestReadRootFileLimitedRejectsOversizedRegularFile(t *testing.T) {
 	rootPath := t.TempDir()
