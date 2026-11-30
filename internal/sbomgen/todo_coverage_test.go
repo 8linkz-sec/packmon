@@ -327,11 +327,11 @@ func TestManifestSupportRejectsMalformedRows(t *testing.T) {
 	}
 }
 
-// TestScopedReadFailureBoundaries covers every deterministic scoped-read error.
-// The remaining path_scope.go blocks require filepath.Abs/Rel to fail after the
-// same paths already passed an absolute bounds check, a file to disappear
-// between requireExisting and Root.Open, or a supported filesystem symlink.
-// Those are structural races/platform capabilities, not stable unit-test seams.
+// TestScopedReadFailureBoundaries covers stable cross-platform scoped-read errors.
+// TestScopedReadRejectsUnixSocketManifest covers the os.Root.Open error on Linux.
+// The five remaining path_scope.go blocks return filepath.Abs or filepath.Rel
+// errors. They require an unavailable working directory or Windows cross-volume
+// paths; the later scoped-read operations have already passed the bounds check.
 func TestScopedReadFailureBoundaries(t *testing.T) {
 	t.Parallel()
 
