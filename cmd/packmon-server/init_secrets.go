@@ -93,6 +93,10 @@ func databasePasswordPartner(key string) (string, bool) {
 // direction); when both are blank one value is generated and shared. Existing
 // non-empty values are preserved.
 func ensureSecrets(entries []envfile.Entry) (out []envfile.Entry, generated, kept int, err error) {
+	return ensureSecretsWithGenerator(entries, config.SecretSpec.Generate)
+}
+
+func ensureSecretsWithGenerator(entries []envfile.Entry, generate func(config.SecretSpec) (string, error)) (out []envfile.Entry, generated, kept int, err error) {
 	out = entries
 	for _, s := range config.RequiredSecrets() {
 		current, _ := envfile.Value(out, s.Key)
@@ -107,7 +111,7 @@ func ensureSecrets(entries []envfile.Entry) (out []envfile.Entry, generated, kep
 			}
 		}
 		if value == "" {
-			value, err = s.Generate()
+			value, err = generate(s)
 			if err != nil {
 				return nil, 0, 0, err
 			}

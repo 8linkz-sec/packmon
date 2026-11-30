@@ -13,6 +13,16 @@ import (
 	"github.com/8linkz-sec/packmon/internal/domain"
 )
 
+func TestParseCycloneDXXMLRejectsExcessiveComponents(t *testing.T) {
+	input := `<bom xmlns="http://cyclonedx.org/schema/bom/1.5"><components>` +
+		strings.Repeat(`<component type="library"><name>x</name><version>1</version></component>`, maxCycloneDXComponents+1) +
+		`</components></bom>`
+	_, err := parseCycloneDX([]byte(input))
+	if err == nil || !strings.Contains(err.Error(), "component count") {
+		t.Fatalf("parseCycloneDX() error = %v, want component limit error", err)
+	}
+}
+
 func TestParseCycloneDXJSONPackages(t *testing.T) {
 	input := []byte(`{
 		"bomFormat":"CycloneDX",

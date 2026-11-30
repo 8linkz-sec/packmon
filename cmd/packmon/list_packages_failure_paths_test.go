@@ -1,11 +1,21 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestRunListPackagesReportsAbsolutePathFailureAsOperational(t *testing.T) {
+	wantErr := errors.New("cannot resolve path")
+	resolve := func(string) (string, error) { return "", wantErr }
+	err := runListPackagesWithPathResolver(scanSettings{Path: "repo"}, resolve)
+	if !errors.Is(err, wantErr) || exitCodeForError(err) != ExitOperational {
+		t.Fatalf("runListPackagesWithPathResolver() error = %v, want operational path failure", err)
+	}
+}
 
 func TestRunListPackagesReportsSBOMSkippedComponentsWithoutLeakingNames(t *testing.T) {
 	isolateCLIConfigDiscovery(t)

@@ -57,7 +57,11 @@ func (w *Walker) Walk(root string) ([]LockFile, error) {
 }
 
 func (w *Walker) walk(root string, walkDir walkDirFunc) ([]LockFile, error) {
-	absRoot, err := filepath.Abs(root)
+	return w.walkWithRootResolver(root, walkDir, filepath.Abs)
+}
+
+func (w *Walker) walkWithRootResolver(root string, walkDir walkDirFunc, resolveRoot func(string) (string, error)) ([]LockFile, error) {
+	absRoot, err := resolveRoot(root)
 	if err != nil {
 		return nil, err
 	}

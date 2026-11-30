@@ -49,3 +49,22 @@ func TestCollectStopsBeforeParsingWhenDiscoveryOrRootOpenFails(t *testing.T) {
 		t.Fatalf("Collect(missing root) = %v, parse called %t", err, parseCalled)
 	}
 }
+
+func TestCollectStopsWhenAbsoluteRootResolutionFails(t *testing.T) {
+	wantErr := errors.New("cannot resolve root")
+	parseCalled := false
+	discover := func(_ string, _ int) ([]string, []string, error) {
+		return []string{"file"}, nil, nil
+	}
+	parse := func(_ *os.Root, _ string) ([]string, error) {
+		parseCalled = true
+		return nil, nil
+	}
+	dedup := func(items []string) []string { return items }
+	resolve := func(string) (string, error) { return "", wantErr }
+
+	got, err := collectWithRootResolver(t.TempDir(), 1, discover, parse, dedup, resolve)
+	if !errors.Is(err, wantErr) || parseCalled || got.Files != 0 {
+		t.Fatalf("Collect(root resolution failure) = (%#v, %v), parse called %t", got, err, parseCalled)
+	}
+}

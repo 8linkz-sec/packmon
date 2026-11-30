@@ -12,7 +12,11 @@ import (
 )
 
 func runListPackagesWithSettings(settings scanSettings) error {
-	absPath, err := filepath.Abs(settings.Path)
+	return runListPackagesWithPathResolver(settings, filepath.Abs)
+}
+
+func runListPackagesWithPathResolver(settings scanSettings, resolvePath func(string) (string, error)) error {
+	absPath, err := resolvePath(settings.Path)
 	if err != nil {
 		return withExitCode(ExitOperational, fmt.Errorf("resolve path: %w", err))
 	}

@@ -44,6 +44,15 @@ func TestEnsureSecretsFillsOnlyGaps(t *testing.T) {
 	}
 }
 
+func TestEnsureSecretsDoesNotReturnPartialValuesWhenGenerationFails(t *testing.T) {
+	wantErr := errors.New("random source unavailable")
+	generate := func(config.SecretSpec) (string, error) { return "", wantErr }
+	out, generated, kept, err := ensureSecretsWithGenerator(nil, generate)
+	if out != nil || generated != 0 || kept != 0 || !errors.Is(err, wantErr) {
+		t.Fatalf("ensureSecretsWithGenerator() = (%v, %d, %d, %v), want no partial secret values", out, generated, kept, err)
+	}
+}
+
 // TestEnsureSecretsMirrorsDBPasswordOntoBlankPostgresPassword covers the
 // reverse sync direction: with only PACKMON_DB_PASSWORD set, generating a new
 // POSTGRES_PASSWORD would initialize the bundled database with a password

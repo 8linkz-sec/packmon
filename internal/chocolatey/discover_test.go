@@ -284,6 +284,15 @@ func TestDiscoverFilesWithWarningsRejectsMissingRoot(t *testing.T) {
 	}
 }
 
+func TestDiscoverFilesWithWarningsPropagatesRootResolutionFailure(t *testing.T) {
+	wantErr := errors.New("cannot resolve root")
+	resolve := func(string) (string, error) { return "", wantErr }
+	files, warnings, err := discoverFilesWithRootResolver(t.TempDir(), 1, resolve)
+	if !errors.Is(err, wantErr) || files != nil || warnings != nil {
+		t.Fatalf("discoverFilesWithRootResolver() = (%v, %v, %v), want nil results and resolution error", files, warnings, err)
+	}
+}
+
 func TestCleanRelPathAcceptsLocalAndRejectsUnsafePaths(t *testing.T) {
 	t.Parallel()
 

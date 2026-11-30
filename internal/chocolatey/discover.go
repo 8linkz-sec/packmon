@@ -38,7 +38,11 @@ var walkInventoryDir = filepath.WalkDir
 // root up to maxDepth and reports non-fatal walk warnings. It skips hidden
 // directories except .github plus common dependency caches.
 func DiscoverFilesWithWarnings(root string, maxDepth int) ([]File, []string, error) {
-	absRoot, err := filepath.Abs(root)
+	return discoverFilesWithRootResolver(root, maxDepth, filepath.Abs)
+}
+
+func discoverFilesWithRootResolver(root string, maxDepth int, resolveRoot func(string) (string, error)) ([]File, []string, error) {
+	absRoot, err := resolveRoot(root)
 	if err != nil {
 		return nil, nil, err
 	}

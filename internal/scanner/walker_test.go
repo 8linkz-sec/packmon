@@ -246,6 +246,20 @@ func TestWalk_NonExistentPath(t *testing.T) {
 	}
 }
 
+func TestWalkReturnsRootResolutionErrorBeforeWalking(t *testing.T) {
+	wantErr := errors.New("cannot resolve root")
+	w := NewWalker(parser.NewRegistry(), 2, nil)
+	walkDir := func(string, fs.WalkDirFunc) error {
+		t.Fatal("walk must not run when root resolution fails")
+		return nil
+	}
+	resolveRoot := func(string) (string, error) { return "", wantErr }
+	files, err := w.walkWithRootResolver("repo", walkDir, resolveRoot)
+	if files != nil || !errors.Is(err, wantErr) {
+		t.Fatalf("walkWithRootResolver() = (%v, %v), want nil files and root error", files, err)
+	}
+}
+
 func TestWalkRejectsNonDirectoryAndMissingRoots(t *testing.T) {
 	reg := parser.NewRegistry()
 	w := NewWalker(reg, 10, nil)
