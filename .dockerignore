@@ -30,6 +30,8 @@ backups/
 .packmon.yaml
 .packmon.yml
 coverage.out
+integration-coverage.out
+coverage/
 *.test
 Audit.md
 Todo.txt
