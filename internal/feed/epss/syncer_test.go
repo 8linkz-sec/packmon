@@ -689,19 +689,21 @@ func TestSync_ReturnsTransportErrorWithoutReplacingEPSS(t *testing.T) {
 	}
 }
 
+type epssFallbackFailureCase struct {
+	name                string
+	cancelAfterDownload bool
+	replaceErr          error
+	wantErr             error
+	wantContext         string
+	wantReplaceCalls    int
+}
+
 func TestSyncFallbackDoesNotReportSuccessAfterCancellationOrStoreFailure(t *testing.T) {
 	t.Parallel()
 
 	csvData := "cve,epss,percentile\nCVE-2026-0001,0.5,0.8\n"
 	replaceErr := errors.New("score replacement failed")
-	for _, tc := range []struct {
-		name                string
-		cancelAfterDownload bool
-		replaceErr          error
-		wantErr             error
-		wantContext         string
-		wantReplaceCalls    int
-	}{
+	for _, tc := range []epssFallbackFailureCase{
 		{name: "cancelled after download", cancelAfterDownload: true, wantErr: context.Canceled, wantContext: "epss: context cancelled:"},
 		{name: "store replacement failed", replaceErr: replaceErr, wantErr: replaceErr, wantContext: "epss: replace scores:", wantReplaceCalls: 1},
 	} {
@@ -721,20 +723,25 @@ func TestSyncFallbackDoesNotReportSuccessAfterCancellationOrStoreFailure(t *test
 				WithScoresURL("https://epss.example.test/scores.csv"), WithHTTPClient(client))
 
 			result, err := syncer.Sync(ctx, store)
-			if result != nil || !errors.Is(err, tc.wantErr) {
-				t.Fatalf("Sync() = (%+v, %v), want nil and %v", result, err, tc.wantErr)
-			}
-			if !strings.Contains(err.Error(), tc.wantContext) {
-				t.Fatalf("Sync() error = %v, want context %q", err, tc.wantContext)
-			}
-			if store.replaceCallCount != tc.wantReplaceCalls || store.callCount != 0 || store.totalUpdated != 0 || len(store.entries) != 0 {
-				t.Fatalf("store state = (replace=%d, set=%d, updated=%d, entries=%d), want no committed scores and %d replacement calls",
-					store.replaceCallCount, store.callCount, store.totalUpdated, len(store.entries), tc.wantReplaceCalls)
-			}
-			if strings.Contains(logs.String(), "EPSS sync completed") {
-				t.Fatalf("sync reported success after failure: %s", logs.String())
-			}
+			assertEPSSFallbackFailure(t, result, err, store, logs.String(), tc)
 		})
+	}
+}
+
+func assertEPSSFallbackFailure(t *testing.T, result *feed.SyncResult, err error, store *epssStoreStub, logs string, tc epssFallbackFailureCase) {
+	t.Helper()
+	if result != nil || !errors.Is(err, tc.wantErr) {
+		t.Fatalf("Sync() = (%+v, %v), want nil and %v", result, err, tc.wantErr)
+	}
+	if !strings.Contains(err.Error(), tc.wantContext) {
+		t.Fatalf("Sync() error = %v, want context %q", err, tc.wantContext)
+	}
+	if store.replaceCallCount != tc.wantReplaceCalls || store.callCount != 0 || store.totalUpdated != 0 || len(store.entries) != 0 {
+		t.Fatalf("store state = (replace=%d, set=%d, updated=%d, entries=%d), want no committed scores and %d replacement calls",
+			store.replaceCallCount, store.callCount, store.totalUpdated, len(store.entries), tc.wantReplaceCalls)
+	}
+	if strings.Contains(logs, "EPSS sync completed") {
+		t.Fatalf("sync reported success after failure: %s", logs)
 	}
 }
 
