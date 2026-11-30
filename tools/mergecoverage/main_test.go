@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -57,6 +59,12 @@ func TestMergeProfilesFailsClosedOnIncompatibleInputs(t *testing.T) {
 			want:   "block layout",
 		},
 		{
+			name:   "different block counts",
+			unit:   "mode: set\na.go:1.1,1.9 1 1\n",
+			tagged: "mode: set\na.go:1.1,1.9 1 1\na.go:2.1,2.9 1 0\n",
+			want:   "block layout",
+		},
+		{
 			name:   "different statement counts",
 			unit:   "mode: set\na.go:1.1,1.9 1 1\n",
 			tagged: "mode: set\na.go:1.1,1.9 2 1\n",
@@ -74,6 +82,12 @@ func TestMergeProfilesFailsClosedOnIncompatibleInputs(t *testing.T) {
 			tagged: "mode: set\na.go:1.1,1.9 1 0\n",
 			want:   "duplicate",
 		},
+		{
+			name:   "count overflow",
+			unit:   "mode: count\na.go:1.1,1.9 1 " + strconv.FormatInt(math.MaxInt64, 10) + "\n",
+			tagged: "mode: count\na.go:1.1,1.9 1 1\n",
+			want:   "overflows",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -90,19 +104,24 @@ func TestMergeProfilesFailsClosedOnIncompatibleInputs(t *testing.T) {
 	}
 }
 
-func TestMergeProfilesAddsCountsInCountMode(t *testing.T) {
-	unit := writeFixtureProfile(t, "unit.out", "mode: count\na.go:1.1,1.9 1 2\n")
-	tagged := writeFixtureProfile(t, "tagged.out", "mode: count\na.go:1.1,1.9 1 3\n")
-	output := filepath.Join(t.TempDir(), "sonar.out")
-	if err := mergeProfiles(unit, tagged, output); err != nil {
-		t.Fatalf("mergeProfiles(count) error = %v", err)
-	}
-	got, err := os.ReadFile(output) // #nosec G304 -- output is under this test's temporary directory.
-	if err != nil {
-		t.Fatalf("read merged profile: %v", err)
-	}
-	if string(got) != "mode: count\na.go:1.1,1.9 1 5\n" {
-		t.Fatalf("merged count profile = %q, want five hits", got)
+func TestMergeProfilesAddsHitsInCountAndAtomicModes(t *testing.T) {
+	for _, mode := range []string{"count", "atomic"} {
+		t.Run(mode, func(t *testing.T) {
+			unit := writeFixtureProfile(t, "unit.out", "mode: "+mode+"\na.go:1.1,1.9 1 2\n")
+			tagged := writeFixtureProfile(t, "tagged.out", "mode: "+mode+"\na.go:1.1,1.9 1 3\n")
+			output := filepath.Join(t.TempDir(), "sonar.out")
+			if err := mergeProfiles(unit, tagged, output); err != nil {
+				t.Fatalf("mergeProfiles(%s) error = %v", mode, err)
+			}
+			got, err := os.ReadFile(output) // #nosec G304 -- output is under this test's temporary directory.
+			if err != nil {
+				t.Fatalf("read merged profile: %v", err)
+			}
+			want := "mode: " + mode + "\na.go:1.1,1.9 1 5\n"
+			if string(got) != want {
+				t.Fatalf("merged profile = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
@@ -118,6 +137,7 @@ func TestMergeProfilesRejectsInvalidInputsAndOutput(t *testing.T) {
 		{name: "empty profile", content: "mode: set\n", want: "no blocks"},
 		{name: "negative hits", content: "mode: set\na.go:1.1,1.9 1 -1\n", want: "invalid hit count"},
 		{name: "invalid statements", content: "mode: set\na.go:1.1,1.9 -1 1\n", want: "invalid statement count"},
+		{name: "invalid location", content: "mode: set\na.go:1,1.9 1 1\n", want: "invalid coverage block"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -131,6 +151,24 @@ func TestMergeProfilesRejectsInvalidInputsAndOutput(t *testing.T) {
 	output := filepath.Join(t.TempDir(), "missing", "sonar.out")
 	if err := mergeProfiles(valid, valid, output); err == nil || !strings.Contains(err.Error(), "create merged coverage profile") {
 		t.Fatalf("mergeProfiles(unwritable output) error = %v", err)
+	}
+}
+
+func TestMergeProfilesKeepsDirectoryWhenPublicationFails(t *testing.T) {
+	valid := writeFixtureProfile(t, "valid.out", "mode: set\na.go:1.1,1.9 1 1\n")
+	outputDir := filepath.Join(t.TempDir(), "sonar.out")
+	if err := os.Mkdir(outputDir, 0o700); err != nil {
+		t.Fatalf("make output directory: %v", err)
+	}
+	if err := mergeProfiles(valid, valid, outputDir); err == nil || !strings.Contains(err.Error(), "publish merged coverage profile") {
+		t.Fatalf("mergeProfiles(directory output) error = %v, want publish error", err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(outputDir))
+	if err != nil {
+		t.Fatalf("read output directory: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(outputDir) || !entries[0].IsDir() {
+		t.Fatalf("output directory entries after failed publication = %v, want only existing directory", entries)
 	}
 }
 
