@@ -259,6 +259,17 @@ version = "2.0.0"
 	}
 }
 
+func TestPoetryParserIgnoresUnknownDevFieldType(t *testing.T) {
+	pkgs, err := NewPoetryParser().Parse(strings.NewReader(`[[package]]
+name = "example"
+version = "1.2.3"
+dev = "legacy-metadata"
+`))
+	if err != nil || len(pkgs) != 1 || pkgs[0].Dev {
+		t.Fatalf("poetry legacy field = %+v, %v; want one production package", pkgs, err)
+	}
+}
+
 func TestPoetryParserMarksDevGroups(t *testing.T) {
 	t.Parallel()
 

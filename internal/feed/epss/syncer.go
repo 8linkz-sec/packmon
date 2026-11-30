@@ -586,23 +586,12 @@ func epssMetadataFromStatus(status *db.FeedSyncStatus) epssMetadata {
 }
 
 func (m epssMetadata) mergeResponseValidators(resp *http.Response) epssMetadata {
-	if resp == nil {
-		return m
-	}
-	if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
-		m.ETag = etag
-	}
-	if lastModified := strings.TrimSpace(resp.Header.Get("Last-Modified")); lastModified != "" {
-		m.LastModified = lastModified
-	}
+	m.ETag, m.LastModified = feed.MergeHTTPValidators(m.ETag, m.LastModified, resp)
 	return m
 }
 
 func statusCounts(status *db.FeedSyncStatus) (synced, total int) {
-	if status == nil {
-		return 0, 0
-	}
-	return status.EntriesSynced, status.EntriesTotal
+	return feed.FeedStatusCounts(status)
 }
 
 func (m *epssMetadata) merge(other epssMetadata) {
