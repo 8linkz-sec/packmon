@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/8linkz-sec/packmon/internal/db"
@@ -650,6 +651,70 @@ func TestHandlePackageLookupErrorLogsUseSafePackageContext(t *testing.T) {
 		if !strings.Contains(logText, want) {
 			t.Fatalf("Package lookup error log missing safe context %q:\n%s", want, logText)
 		}
+	}
+}
+
+func TestHandlePackageRenderFailureReturnsGenericServerError(t *testing.T) {
+	renderer := NewRendererWithLayoutLinks(fstest.MapFS{
+		"templates/layout.html": {Data: []byte(`{{define "layout"}}{{template "content" .}}{{end}}`)},
+	}, false, LayoutLinks{})
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	handler := HandlePackage(&mockStore{}, renderer, logger)
+	req := httptest.NewRequest(http.MethodGet, "/package/npm/left-pad", nil)
+	req.SetPathValue("ecosystem", "npm")
+	req.SetPathValue("name", "left-pad")
+	rec := httptest.NewRecorder()
+
+	handler(rec, req)
+
+	if rec.Code != http.StatusInternalServerError || rec.Body.String() != "internal server error\n" {
+		t.Fatalf("render failure response = %d, %q, want generic 500", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(logs.String(), "package: render failed") {
+		t.Fatalf("render failure log = %q, want package render label", logs.String())
+	}
+}
+
+func TestHandlePackageReputationFailureKeepsDirectMaliciousFindings(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		url  string
+	}{
+		{name: "unversioned", url: "/package/npm/left-pad"},
+		{name: "versioned", url: "/package/npm/left-pad?version=1.0.0"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			store := &mockStore{
+				repErr: errors.New("private reputation lookup detail"),
+				malFindings: []domain.Finding{{
+					Name:      "left-pad",
+					Ecosystem: domain.EcosystemNPM,
+					Type:      domain.FindingTypeMalicious,
+					Title:     "Known malicious package",
+					Source:    "openssf",
+				}},
+			}
+			handler := HandlePackage(store, testRenderer(), discardLogger())
+			req := httptest.NewRequest(http.MethodGet, testCase.url, nil)
+			req.SetPathValue("ecosystem", "npm")
+			req.SetPathValue("name", "left-pad")
+			rec := httptest.NewRecorder()
+
+			handler(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("reputation failure status = %d, want 200", rec.Code)
+			}
+			for _, want := range []string{"Known malicious package", "Reputation findings could not be loaded"} {
+				if !strings.Contains(rec.Body.String(), want) {
+					t.Errorf("response missing %q", want)
+				}
+			}
+			if strings.Contains(rec.Body.String(), "private reputation lookup detail") {
+				t.Fatal("response disclosed the reputation store error")
+			}
+		})
 	}
 }
 

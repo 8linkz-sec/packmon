@@ -65,21 +65,24 @@
     <div class="px-5 py-4 border-b border-danger">
       {{template "admin-alert" dict "Variant" "error" "Icon" true "Message" .MaliciousLoadError}}
     </div>
-    {{else if .ReputationLoadError}}
+    {{else}}
+    {{if .ReputationLoadError}}
     <div class="px-5 py-4 border-b border-danger">
       {{template "admin-alert" dict "Variant" "error" "Icon" true "Message" .ReputationLoadError}}
     </div>
-    {{else if .Malicious}}
+    {{end}}
+    {{if .Malicious}}
     {{if .MaliciousHidden}}
     <div class="px-5 py-3 border-b border-border text-sm text-muted">
       {{t "package.showing_first" (len .Malicious) .MaliciousTotal .MaliciousHidden}}
     </div>
     {{end}}
     {{template "package-risk-finding-table" dict "Findings" .Malicious "AriaLabel" (t "package.malicious.table") "RowClass" "border-b border-border bg-danger-bg hover:bg-danger-bg"}}
-    {{else}}
+    {{else if not .ReputationLoadError}}
     <div class="pm-empty-state">
       {{t "package.empty.malicious"}}
     </div>
+    {{end}}
     {{end}}
   </div>
 
