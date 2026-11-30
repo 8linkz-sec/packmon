@@ -19,7 +19,7 @@ func (reversingLabsFailingBody) Close() error             { return nil }
 
 type reversingLabsNoPruneStore struct{ reputationStore }
 
-func TestWorkerPruneCompletionAndEmptyLookupBranches(t *testing.T) {
+func TestWorkerPruneAndEmptyLookupBranches(t *testing.T) {
 	t.Parallel()
 
 	store := &fakeStore{}
@@ -36,9 +36,6 @@ func TestWorkerPruneCompletionAndEmptyLookupBranches(t *testing.T) {
 	noPrune := newWorker(reversingLabsNoPruneStore{reputationStore: &fakeStore{}}, "token", slog.Default())
 	noPrune.pruneCache(context.Background())
 
-	if err := completeQueueJob(context.Background(), store, nil, nil, nil); err != nil {
-		t.Fatalf("completeQueueJob(nil) error = %v", err)
-	}
 	if got, err := worker.lookupBatch(context.Background(), nil); err != nil || got != nil {
 		t.Fatalf("lookupBatch(nil) = %+v, %v", got, err)
 	}

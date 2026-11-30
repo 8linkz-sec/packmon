@@ -303,7 +303,7 @@ func (w *Worker) processNextJob(ctx context.Context) {
 	}
 	completeCtx, cancel := context.WithTimeout(context.Background(), completeTimeout)
 	defer cancel()
-	if completeErr := completeQueueJob(completeCtx, w.store, job, checkErr, w.metrics); completeErr != nil {
+	if completeErr := feedqueue.CompleteClaimedRefreshAndRecord(completeCtx, w.store, job, checkErr, FeedName, w.metrics); completeErr != nil {
 		w.logger.Error("failed to complete job",
 			slog.Int("job_id", job.ID),
 			slog.String("error", completeErr.Error()),
@@ -318,22 +318,6 @@ func (w *Worker) processNextJob(ctx context.Context) {
 			slog.String("error", feedqueue.SafeDiagnosticError(checkErr)),
 		)
 	}
-}
-
-func completeQueueJob(ctx context.Context, store reputationStore, job *db.RefreshJob, jobErr error, recorder feedqueue.MetricsRecorder) error {
-	err := feedqueue.CompleteClaimedRefresh(ctx, store, job, jobErr)
-	if err != nil || job == nil {
-		return err
-	}
-	feedqueue.MetricsRecorderOrNoop(recorder).IncQueueJobCompleted(FeedName, queueJobCompletionResult(jobErr))
-	return nil
-}
-
-func queueJobCompletionResult(jobErr error) string {
-	if jobErr != nil {
-		return feedqueue.QueueJobResultError
-	}
-	return feedqueue.QueueJobResultSuccess
 }
 
 func (w *Worker) pruneCache(ctx context.Context) {

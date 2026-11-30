@@ -213,6 +213,41 @@ func TestCompleteClaimedRefreshHandlesNilAndClaimedOnlyStores(t *testing.T) {
 	}
 }
 
+func TestCompleteClaimedRefreshAndRecordCountsOnlyCompletedJobs(t *testing.T) {
+	jobErr := errors.New("lookup failed")
+	completionErr := errors.New("completion failed")
+	for _, tc := range []struct {
+		name, result string
+		job          *db.RefreshJob
+		jobErr       error
+		completeErr  error
+	}{
+		{name: "success", job: &db.RefreshJob{ID: 1}, result: QueueJobResultSuccess},
+		{name: "failed lookup", job: &db.RefreshJob{ID: 2}, jobErr: jobErr, result: QueueJobResultError},
+		{name: "missing job"},
+		{name: "completion failed", job: &db.RefreshJob{ID: 3}, completeErr: completionErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &legacyRefreshCompletionSpy{err: tc.completeErr}
+			metrics := newRecordingMetricsRecorder()
+			err := CompleteClaimedRefreshAndRecord(context.Background(), store, tc.job, tc.jobErr, "socket", metrics)
+			if !errors.Is(err, tc.completeErr) {
+				t.Fatalf("completion error = %v, want %v", err, tc.completeErr)
+			}
+			wantCount := 0
+			if tc.result != "" {
+				wantCount = 1
+			}
+			if got := metrics.jobsCompleted["socket:"+QueueJobResultSuccess] + metrics.jobsCompleted["socket:"+QueueJobResultError]; got != wantCount {
+				t.Fatalf("completion metric count = %d", got)
+			}
+			if tc.result != "" && metrics.jobsCompleted["socket:"+tc.result] != 1 {
+				t.Fatalf("completion metric for %s = %d", tc.result, metrics.jobsCompleted["socket:"+tc.result])
+			}
+		})
+	}
+}
+
 func assertRefreshCompletionCalls(t *testing.T, store any, wantLegacy, wantClaimed *refreshCompletionCall) {
 	t.Helper()
 
