@@ -1259,6 +1259,30 @@ func TestSyncErrorBranches(t *testing.T) {
 	}
 }
 
+func TestSyncRejectsStationaryPaginationCursor(t *testing.T) {
+	t.Parallel()
+
+	store := newSQLiteTestStore(t)
+	recorder := &scriptedSyncServer{}
+	server := recorder.start(t, syncResponse{
+		SyncedAt:   "2026-11-01T10:00:00Z",
+		FeedStatus: "healthy",
+		Truncated:  true,
+		NextCursor: &syncCursor{},
+	})
+	err := Sync(context.Background(), store, SyncConfig{ServerURL: server.URL, AllowInsecureHTTP: true})
+	if err == nil || !strings.Contains(err.Error(), "did not advance next_cursor") {
+		t.Fatalf("Sync() error = %v, want stationary cursor refusal", err)
+	}
+	if got := len(recorder.requests()); got != 1 {
+		t.Fatalf("sync requests = %d, want no retry with the same cursor", got)
+	}
+	lastSync, err := store.GetSyncMeta(context.Background(), syncMetaKeyLastSync)
+	if err != nil || lastSync != "" {
+		t.Fatalf("last sync = %q, %v, want no freshness update after a truncated page", lastSync, err)
+	}
+}
+
 func TestSyncRetriesRateLimitedPage(t *testing.T) {
 	t.Parallel()
 
@@ -1572,8 +1596,8 @@ func TestSyncStoresFeedStateMetadata(t *testing.T) {
 		_, _ = w.Write([]byte(`{
 			"synced_at":"2026-05-30T11:00:00Z",
 			"synced_xid":600,
-			"feed_status":"degraded",
-			"feed_versions":{"osv":"2026-05-30T10:00:00Z","ghsa":"2026-05-30T10:30:00Z"}
+			"feed_status":" degraded ",
+			"feed_versions":{"osv":"2026-05-30T10:00:00Z","ghsa":"2026-05-30T10:30:00Z"," empty ":" ","":"ignored"," vulncheck ":" 2026-05-30T10:45:00Z "}
 		}`))
 	}))
 	defer server.Close()
@@ -1602,8 +1626,9 @@ func TestSyncStoresFeedStateMetadata(t *testing.T) {
 	if err := json.Unmarshal([]byte(rawVersions), &versions); err != nil {
 		t.Fatalf("decode feed versions meta: %v", err)
 	}
-	if versions["osv"] != "2026-05-30T10:00:00Z" || versions["ghsa"] != "2026-05-30T10:30:00Z" {
-		t.Fatalf("feed versions meta = %+v", versions)
+	if len(versions) != 3 || versions["osv"] != "2026-05-30T10:00:00Z" ||
+		versions["ghsa"] != "2026-05-30T10:30:00Z" || versions["vulncheck"] != "2026-05-30T10:45:00Z" {
+		t.Fatalf("feed versions meta = %+v, want three valid trimmed feed versions", versions)
 	}
 }
 
