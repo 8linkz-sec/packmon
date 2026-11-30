@@ -26,6 +26,14 @@ func GitRepoURLOverride(current, override string) string {
 	return current
 }
 
+// ApplyGitSyncOptions applies source-specific options in caller order.
+func ApplyGitSyncOptions[T any, O ~func(*T)](syncer *T, options ...O) *T {
+	for _, option := range options {
+		option(syncer)
+	}
+	return syncer
+}
+
 // JSONGitEntryPrecheck applies the common cancellation and file-type gates.
 func JSONGitEntryPrecheck(ctx context.Context, entry os.DirEntry) (bool, error) {
 	if err := ctx.Err(); err != nil {

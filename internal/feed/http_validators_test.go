@@ -20,6 +20,15 @@ func TestMergeHTTPValidatorsPreservesStoredValuesWhenHeadersAreBlank(t *testing.
 	}
 }
 
+func TestMergeHTTPValidatorsUpdatesLastModifiedIndependently(t *testing.T) {
+	resp := &http.Response{Header: http.Header{}}
+	resp.Header.Set("Last-Modified", "  Tue, 10 Nov 2026 09:00:00 GMT  ")
+	etag, modified := MergeHTTPValidators("stored-etag", "old date", resp)
+	if etag != "stored-etag" || modified != "Tue, 10 Nov 2026 09:00:00 GMT" {
+		t.Fatalf("validators = %q, %q; want stored ETag and updated date", etag, modified)
+	}
+}
+
 func TestFeedStatusCountsNilAndPopulated(t *testing.T) {
 	if synced, total := FeedStatusCounts(nil); synced != 0 || total != 0 {
 		t.Fatalf("nil counts = %d, %d", synced, total)
