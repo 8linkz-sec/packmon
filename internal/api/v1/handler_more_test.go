@@ -1170,6 +1170,45 @@ func TestHandlePackageRejectsUnsupportedMethodWithAllow(t *testing.T) {
 	}
 }
 
+func TestHandlePackageDispatchesReadAndRefresh(t *testing.T) {
+	store := &stubStore{vulnFindings: []domain.Finding{{
+		Name:       "lodash",
+		Ecosystem:  domain.EcosystemNPM,
+		Type:       domain.FindingTypeVulnerability,
+		Severity:   domain.SeverityHigh,
+		AdvisoryID: "GHSA-package-route",
+	}}}
+	h := newTestHandler(store)
+	h.ConfigureSocketRefresh(config.FeedsConfig{
+		SocketEnabled: true,
+		SocketMode:    config.FeedModeSelf,
+		SocketAPIKey:  "socket-token",
+	})
+
+	for _, tc := range []struct {
+		method string
+		rest   string
+		want   int
+	}{
+		{method: http.MethodGet, rest: "lodash", want: http.StatusOK},
+		{method: http.MethodPost, rest: "lodash/refresh", want: http.StatusAccepted},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "/api/v1/packages/npm/"+tc.rest, nil)
+			req.SetPathValue("ecosystem", "npm")
+			req.SetPathValue("rest", tc.rest)
+			rr := httptest.NewRecorder()
+			h.HandlePackage(rr, req)
+			if rr.Code != tc.want {
+				t.Fatalf("status = %d, want %d: %s", rr.Code, tc.want, rr.Body.String())
+			}
+		})
+	}
+	if store.findVulnerabilitiesCalls != 1 || len(store.enqueuedRefreshJobsSnapshot()) != 1 {
+		t.Fatalf("read/refresh calls = %d/%d, want 1/1", store.findVulnerabilitiesCalls, len(store.enqueuedRefreshJobsSnapshot()))
+	}
+}
+
 func TestGETResourcesAllowHEADWithoutBody(t *testing.T) {
 	t.Parallel()
 
