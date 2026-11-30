@@ -1531,6 +1531,117 @@ func TestSortedHTTPMetricKeysOrdersByRouteMethodStatus(t *testing.T) {
 	}
 }
 
+func TestRegistryRecordsOnlyCanonicalHTTPMethodLabels(t *testing.T) {
+	registry := NewRegistry()
+	methods := []string{"get", " HEAD ", "post", "put", "patch", "delete", "connect", "options", "trace"}
+	for _, method := range methods {
+		registry.RecordHTTPRequest(method, "GET /healthz", http.StatusOK, 0)
+	}
+	registry.RecordHTTPRequest("PROPFIND", "GET /healthz", http.StatusOK, 0)
+
+	snapshot := registry.Snapshot()
+	for _, method := range []string{
+		http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace, "OTHER",
+	} {
+		key := httpMetricKey{Method: method, Route: "GET /healthz", Status: "200"}
+		if got := snapshot.HTTPRequests[key].Count; got != 1 {
+			t.Errorf("HTTPRequests[%s] count = %d, want 1", method, got)
+		}
+	}
+	if got := len(snapshot.HTTPRequests); got != 10 {
+		t.Fatalf("HTTP method series = %d, want nine canonical methods and OTHER", got)
+	}
+}
+
+func TestRegistryBuildInfoDefaultsAndNilReceiver(t *testing.T) {
+	var nilRegistry *Registry
+	nilRegistry.SetBuildInfo(BuildInfo{Service: "ignored"})
+	if got := nilRegistry.BuildInfo(); got != (BuildInfo{}) {
+		t.Fatalf("nil registry BuildInfo() = %+v, want empty build info", got)
+	}
+
+	registry := NewRegistry()
+	registry.SetBuildInfo(BuildInfo{Service: "   ", Version: " 2.1 ", Commit: " ", Date: " 2026-11-30 "})
+	want := BuildInfo{Service: "packmon", Version: "2.1", Commit: "unknown", Date: "2026-11-30"}
+	if got := registry.BuildInfo(); got != want {
+		t.Fatalf("BuildInfo() = %+v, want %+v", got, want)
+	}
+}
+
+func TestMetricsClampFutureFeedAndQueueAges(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	future := now.Add(time.Hour)
+	status := db.FeedSyncStatus{FeedName: "osv", LastSyncAt: &future, UpdatedAt: future}
+	job := db.RefreshJob{Source: "socket", Status: "pending", RequestedAt: future}
+
+	var output strings.Builder
+	writer := bufio.NewWriter(&output)
+	writeFeedMetrics(writer, nil, []db.FeedSyncStatus{status}, now)
+	writeRefreshQueueMetrics(writer, nil, nil, []db.RefreshJob{job}, now)
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("Flush() error = %v", err)
+	}
+	for _, want := range []string{
+		`packmon_feed_entries_age_seconds{feed="osv"} 0`,
+		`packmon_queue_oldest_job_seconds{source="socket"} 0`,
+	} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("metrics output missing %q:\n%s", want, output.String())
+		}
+	}
+}
+
+func TestMetricsStoreFailureCounterKeepsOnlyKnownOperations(t *testing.T) {
+	registry := NewRegistry()
+	registry.recordMetricsStoreFailures([]metricsStoreFailure{
+		{operation: "oldest_queue_jobs", err: errors.New("store unavailable")},
+		{operation: "oldest_queue_jobs", err: errors.New("store unavailable")},
+		{operation: "attacker-controlled", err: errors.New("store unavailable")},
+	})
+	if got := registry.Snapshot().MetricsStoreErrors; !reflect.DeepEqual(got, map[string]uint64{"oldest_queue_jobs": 2}) {
+		t.Fatalf("MetricsStoreErrors = %#v, want one bounded operation label with count 2", got)
+	}
+}
+
+func TestCanonicalSeverityCountsPreservesAllowedLabels(t *testing.T) {
+	got := canonicalSeverityCounts(map[string]int{
+		" critical ": 2, "HIGH": 3, "medium": 4, "low": 5, "UNKNOWN": 6, "hostile": 7,
+	})
+	want := map[string]int{"CRITICAL": 2, "HIGH": 3, "MEDIUM": 4, "LOW": 5, "UNKNOWN": 13}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("canonicalSeverityCounts() = %#v, want %#v", got, want)
+	}
+}
+
+func TestMetricsDerivedCacheCanceledWaitUsesLastGoodScanTotals(t *testing.T) {
+	store := &metricsStoreStub{scans: &db.ScanTotals{PackagesScanned: 17, Findings: 3}}
+	cache := &metricsDerivedCache{}
+	if _, err := cache.loadScanTotals(context.Background(), store); err != nil {
+		t.Fatalf("initial loadScanTotals() error = %v", err)
+	}
+	cache.mu.Lock()
+	cache.expiresAt = time.Time{}
+	cache.refreshDone = make(chan struct{})
+	cache.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	totals, err := cache.loadScanTotals(ctx, store)
+	if err != nil || totals == nil || totals.PackagesScanned != 17 || totals.Findings != 3 {
+		t.Fatalf("canceled loadScanTotals() = %+v, %v, want last good totals", totals, err)
+	}
+	if got := store.scanCalls; got != 1 {
+		t.Fatalf("ScanTotals calls = %d, want no refresh after canceled wait", got)
+	}
+
+	emptyCache := &metricsDerivedCache{refreshDone: make(chan struct{})}
+	totals, err = emptyCache.loadScanTotals(ctx, store)
+	if totals != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled loadScanTotals() without prior snapshot = %+v, %v, want context.Canceled", totals, err)
+	}
+}
+
 func ptrTime(t time.Time) *time.Time {
 	return &t
 }
