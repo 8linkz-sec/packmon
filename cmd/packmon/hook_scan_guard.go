@@ -104,17 +104,24 @@ func hookScanProtectedRoots(scanPath string) []string {
 	if err != nil {
 		absScan = filepath.Clean(scanPath)
 	}
-	roots := []string{absScan}
-	if root := findGitRoot(absScan); root != "" {
-		roots = append(roots, root)
-		if gitDir := gitDirFileTarget(root); gitDir != "" {
-			roots = append(roots, gitDir)
+	resolvedScan := resolveHookGuardPath(scanPath)
+	scanRoots := []string{absScan}
+	if resolvedScan != absScan {
+		scanRoots = append(scanRoots, resolvedScan)
+	}
+	roots := append([]string(nil), scanRoots...)
+	for _, scanRoot := range scanRoots {
+		if root := findGitRoot(scanRoot); root != "" {
+			roots = append(roots, root)
+			if gitDir := gitDirFileTarget(root); gitDir != "" {
+				roots = append(roots, gitDir)
+			}
 		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), gitMetadataTimeout)
 	defer cancel()
-	out, err := gitCommandOutput(ctx, "-C", absScan, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
+	out, err := gitCommandOutput(ctx, "-C", resolvedScan, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
 	if err != nil {
 		return roots
 	}
@@ -125,7 +132,7 @@ func hookScanProtectedRoots(scanPath string) []string {
 		}
 		if !filepath.IsAbs(dir) {
 			// --git-common-dir may be relative to the directory git ran in.
-			dir = filepath.Join(absScan, dir)
+			dir = filepath.Join(resolvedScan, dir)
 		}
 		roots = append(roots, filepath.Clean(dir))
 	}
@@ -204,7 +211,7 @@ func ancestorIsSameFileAsAny(target string, roots []os.FileInfo) bool {
 // symlink in that prefix is followed to its (missing) target, because writing
 // through it creates that target.
 func resolveHookGuardPath(path string) string {
-	abs, err := filepath.Abs(path)
+	abs, err := hookGuardAbsolutePath(path)
 	if err != nil {
 		return filepath.Clean(path)
 	}
@@ -225,6 +232,30 @@ func resolveHookGuardPath(path string) string {
 	return abs
 }
 
+// hookGuardAbsolutePath keeps parent components until symlinks have been
+// resolved. filepath.Abs cleans them too early: link/.. may refer to the
+// parent of the link's target rather than the parent of the link itself.
+func hookGuardAbsolutePath(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	if volume := filepath.VolumeName(path); volume != "" {
+		base, err := filepath.Abs(volume + ".")
+		if err != nil {
+			return "", err
+		}
+		return base + string(filepath.Separator) + path[len(volume):], nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	if len(path) > 0 && os.IsPathSeparator(path[0]) {
+		return filepath.VolumeName(wd) + path, nil
+	}
+	return wd + string(filepath.Separator) + path, nil
+}
+
 // longestLstatPrefix splits abs into its longest prefix that exists (without
 // following a final symlink) and the remaining, not yet existing, elements.
 func longestLstatPrefix(abs string) (string, string) {
@@ -233,13 +264,30 @@ func longestLstatPrefix(abs string) (string, string) {
 		if _, err := os.Lstat(existing); err == nil {
 			return existing, rest
 		}
-		parent := filepath.Dir(existing)
-		if parent == existing {
+		parent, base := hookGuardRawParent(existing)
+		if parent == "" || parent == existing {
 			return "", ""
 		}
-		rest = filepath.Join(filepath.Base(existing), rest)
+		if base != "" {
+			if rest == "" {
+				rest = base
+			} else {
+				rest = base + string(filepath.Separator) + rest
+			}
+		}
 		existing = parent
 	}
+}
+
+// hookGuardRawParent removes only the final path component, preserving earlier
+// parent steps for EvalSymlinks to interpret after each symlink.
+func hookGuardRawParent(path string) (string, string) {
+	dir, base := filepath.Split(path)
+	minimum := len(filepath.VolumeName(dir)) + 1
+	for len(dir) > minimum && os.IsPathSeparator(dir[len(dir)-1]) {
+		dir = dir[:len(dir)-1]
+	}
+	return dir, base
 }
 
 // danglingSymlinkTarget returns the absolute target of the symlink at path
@@ -257,7 +305,7 @@ func danglingSymlinkTarget(path string) (string, bool) {
 		// A relative target is resolved against the link's physical
 		// directory: through a symlinked ancestor, "../x" climbs out of the
 		// real directory, not out of the symlinked spelling of the path.
-		dir := filepath.Dir(path)
+		dir, _ := hookGuardRawParent(path)
 		if physical, err := filepath.EvalSymlinks(dir); err == nil {
 			dir = physical
 		}
