@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -492,12 +493,21 @@ func f104TestQueuePermissionRollback(t *testing.T, store *Store, dsn, prefix str
 	verify := `SELECT to_regprocedure('public.f104_revoke_select_fn()') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='f104_limited')`
 	f103F105RegisterDDLRestore(t, dsn, cleanup, verify)
 	f103F105Exec(t, ctx, store, `CREATE ROLE f104_limited LOGIN PASSWORD 'f104-password'; GRANT CONNECT ON DATABASE packmon TO f104_limited; GRANT USAGE ON SCHEMA public TO f104_limited; GRANT SELECT,INSERT,UPDATE ON refresh_queue TO f104_limited; GRANT USAGE,SELECT ON SEQUENCE refresh_queue_id_seq TO f104_limited; CREATE FUNCTION public.f104_revoke_select_fn() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$ BEGIN EXECUTE 'REVOKE SELECT ON TABLE public.refresh_queue FROM f104_limited'; RETURN NULL; END $$; CREATE TRIGGER f104_revoke_select AFTER INSERT ON refresh_queue FOR EACH STATEMENT EXECUTE FUNCTION public.f104_revoke_select_fn()`)
-	roleDSN := strings.Replace(dsn, "packmon:packmon@", role+":f104-password@", 1)
+	roleURL, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("parse disposable PostgreSQL DSN: %v", err)
+	}
+	roleURL.User = url.UserPassword(role, "f104-password")
+	roleDSN := roleURL.String()
 	roleStore, err := New(ctx, roleDSN, nil, &PoolConfig{MaxConns: 1, MinConns: 1})
 	if err != nil {
 		t.Fatalf("open limited-role store: %v", err)
 	}
 	defer func() { _ = roleStore.Close() }()
+	var currentUser string
+	if err := roleStore.pool.QueryRow(ctx, `SELECT current_user`).Scan(&currentUser); err != nil || currentUser != role {
+		t.Fatalf("limited-role connection user = %q, err=%v; want %q", currentUser, err, role)
+	}
 	source := prefix + "-permission"
 	var auditBefore int
 	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM admin_audit_log`).Scan(&auditBefore); err != nil {
@@ -507,7 +517,7 @@ func f104TestQueuePermissionRollback(t *testing.T, store *Store, dsn, prefix str
 		return db.AdminAuditEntry{Action: prefix + "_permission", IP: "127.0.0.1"}
 	})
 	var pgErr *pgconn.PgError
-	if err == nil || created || position != 0 || !errors.As(err, &pgErr) || pgErr.Code != "42501" || ctx.Err() != nil {
+	if err == nil || created || position != 0 || !strings.Contains(err.Error(), "queue position") || !errors.As(err, &pgErr) || pgErr.Code != "42501" || ctx.Err() != nil {
 		t.Fatalf("permission enqueue = %v/%d/%v pg=%+v ctx=%v", created, position, err, pgErr, ctx.Err())
 	}
 	var queueRows, auditAfter int
