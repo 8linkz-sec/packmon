@@ -106,6 +106,8 @@ const (
 
 const reversingLabsReputationSource = "reversinglabs"
 
+var errRemoteCheckResponseTooLarge = fmt.Errorf("response body exceeds %d bytes", maxRemoteCheckResponseSize)
+
 // Config holds all parameters needed for a single scan invocation.
 type Config struct {
 	Path      string
@@ -643,6 +645,10 @@ func (s *Scanner) postRemoteCheck(ctx context.Context, endpoint string, pkgs []d
 		return domain.ScanResult{}, fmt.Errorf("server returned %d: %s%s", resp.StatusCode, snippet, correlationSuffix)
 	}
 
+	if resp.ContentLength > maxRemoteCheckResponseSize {
+		return domain.ScanResult{}, fmt.Errorf("decode response: %w", errRemoteCheckResponseTooLarge)
+	}
+
 	var result domain.ScanResult
 	if err := decodeRemoteCheckResponse(resp.Body, &result); err != nil {
 		return domain.ScanResult{}, fmt.Errorf("decode response: %w", err)
@@ -679,12 +685,12 @@ func decodeRemoteCheckResponse(r io.Reader, result *domain.ScanResult) error {
 	dec := json.NewDecoder(limited)
 	if err := dec.Decode(result); err != nil {
 		if limited.N <= 0 {
-			return fmt.Errorf("response body exceeds %d bytes", maxRemoteCheckResponseSize)
+			return errRemoteCheckResponseTooLarge
 		}
 		return err
 	}
 	if limited.N <= 0 {
-		return fmt.Errorf("response body exceeds %d bytes", maxRemoteCheckResponseSize)
+		return errRemoteCheckResponseTooLarge
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != nil {
@@ -692,12 +698,12 @@ func decodeRemoteCheckResponse(r io.Reader, result *domain.ScanResult) error {
 			return nil
 		}
 		if limited.N <= 0 {
-			return fmt.Errorf("response body exceeds %d bytes", maxRemoteCheckResponseSize)
+			return errRemoteCheckResponseTooLarge
 		}
 		return err
 	}
 	if limited.N <= 0 {
-		return fmt.Errorf("response body exceeds %d bytes", maxRemoteCheckResponseSize)
+		return errRemoteCheckResponseTooLarge
 	}
 	return fmt.Errorf("response body contains trailing data")
 }
