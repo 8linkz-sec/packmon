@@ -25,6 +25,7 @@ type epssStoreStub struct {
 	totalUpdated     int
 	callCount        int
 	replaceCallCount int
+	replaceErr       error
 	cleared          int
 	status           *db.FeedSyncStatus
 }
@@ -37,8 +38,11 @@ func (s *epssStoreStub) SetEPSSScores(_ context.Context, scores []db.EPSSEntry) 
 }
 
 func (s *epssStoreStub) ReplaceEPSSScores(_ context.Context, scores []db.EPSSEntry) (int, int, error) {
-	s.entries = append(s.entries, scores...)
 	s.replaceCallCount++
+	if s.replaceErr != nil {
+		return 0, 0, s.replaceErr
+	}
+	s.entries = append(s.entries, scores...)
 	s.totalUpdated += len(scores)
 	return len(scores), s.cleared, nil
 }
@@ -64,6 +68,17 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return fn(req)
+}
+
+type epssCloseCallbackBody struct {
+	io.ReadCloser
+	afterClose func()
+}
+
+func (b epssCloseCallbackBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.afterClose()
+	return err
 }
 
 type readTrackingBody struct {
@@ -671,6 +686,55 @@ func TestSync_ReturnsTransportErrorWithoutReplacingEPSS(t *testing.T) {
 	}
 	if store.callCount != 0 || store.replaceCallCount != 0 || len(store.entries) != 0 {
 		t.Fatalf("store mutated: set=%d replace=%d entries=%+v, want none", store.callCount, store.replaceCallCount, store.entries)
+	}
+}
+
+func TestSyncFallbackDoesNotReportSuccessAfterCancellationOrStoreFailure(t *testing.T) {
+	t.Parallel()
+
+	csvData := "cve,epss,percentile\nCVE-2026-0001,0.5,0.8\n"
+	replaceErr := errors.New("score replacement failed")
+	for _, tc := range []struct {
+		name                string
+		cancelAfterDownload bool
+		replaceErr          error
+		wantErr             error
+		wantContext         string
+		wantReplaceCalls    int
+	}{
+		{name: "cancelled after download", cancelAfterDownload: true, wantErr: context.Canceled, wantContext: "epss: context cancelled:"},
+		{name: "store replacement failed", replaceErr: replaceErr, wantErr: replaceErr, wantContext: "epss: replace scores:", wantReplaceCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			body := io.NopCloser(strings.NewReader(csvData))
+			if tc.cancelAfterDownload {
+				body = epssCloseCallbackBody{ReadCloser: body, afterClose: cancel}
+			}
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}, nil
+			})}
+			var logs bytes.Buffer
+			store := &epssStoreStub{replaceErr: tc.replaceErr}
+			syncer := NewSyncer(slog.New(slog.NewTextHandler(&logs, nil)),
+				WithScoresURL("https://epss.example.test/scores.csv"), WithHTTPClient(client))
+
+			result, err := syncer.Sync(ctx, store)
+			if result != nil || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Sync() = (%+v, %v), want nil and %v", result, err, tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantContext) {
+				t.Fatalf("Sync() error = %v, want context %q", err, tc.wantContext)
+			}
+			if store.replaceCallCount != tc.wantReplaceCalls || store.callCount != 0 || store.totalUpdated != 0 || len(store.entries) != 0 {
+				t.Fatalf("store state = (replace=%d, set=%d, updated=%d, entries=%d), want no committed scores and %d replacement calls",
+					store.replaceCallCount, store.callCount, store.totalUpdated, len(store.entries), tc.wantReplaceCalls)
+			}
+			if strings.Contains(logs.String(), "EPSS sync completed") {
+				t.Fatalf("sync reported success after failure: %s", logs.String())
+			}
+		})
 	}
 }
 
