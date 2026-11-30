@@ -25,7 +25,7 @@ func TestReadRootFileLimitedRejectsOversizedStream(t *testing.T) {
 
 	written := make(chan error, 1)
 	go func() {
-		writer, err := os.OpenFile(pipePath, os.O_WRONLY, 0)
+		writer, err := os.OpenFile(pipePath, os.O_WRONLY, 0) // #nosec G304 -- test opens the named pipe it created under t.TempDir.
 		if err == nil {
 			_, err = writer.Write([]byte("12345"))
 			_ = writer.Close()

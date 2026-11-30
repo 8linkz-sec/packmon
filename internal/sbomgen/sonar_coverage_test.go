@@ -116,7 +116,7 @@ func TestRunRejectsUnwritableKeepDirectoryBeforeStartingGenerator(t *testing.T) 
 	if err == nil || !strings.Contains(err.Error(), "create SBOM output directory") || len(result.SBOMPaths) != 0 || gen.generateCalls != 0 {
 		t.Fatalf("Run(file as keep directory) = %+v, %v; generator calls = %d", result, err, gen.generateCalls)
 	}
-	if data, readErr := os.ReadFile(keepPath); readErr != nil || string(data) != "existing" {
+	if data, readErr := os.ReadFile(keepPath); readErr != nil || string(data) != "existing" { // #nosec G304 -- test reads a fixed file it created under t.TempDir.
 		t.Fatalf("keep path changed: %q, %v", data, readErr)
 	}
 }
