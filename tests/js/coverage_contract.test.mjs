@@ -15,7 +15,14 @@ test("the Node job supplies first-party browser coverage to Sonar", () => {
   assert.match(ci, /sonar\.test\.inclusions=[^\n]*tests\/js\/\*\.test\.mjs/);
   const sourceExclusions = ci.match(/^\s+-Dsonar\.exclusions=([^\n]+)$/m)?.[1] || "";
   const coverageExclusions = ci.match(/^\s+-Dsonar\.coverage\.exclusions=([^\n]+)$/m)?.[1] || "";
-  assert.ok(!sourceExclusions.includes("eslint.config.mjs"));
-  assert.ok(!sourceExclusions.includes("scripts/build-web-assets.mjs"));
-  assert.equal(coverageExclusions, "eslint.config.mjs,scripts/build-web-assets.mjs");
+  const coverageOnlyExclusions = [
+    "eslint.config.mjs",
+    "scripts/build-web-assets.mjs",
+    // This Go helper is invoked by other packages' tests, outside its own coverage profile.
+    "internal/testutil/posix_modes.go",
+  ];
+  for (const path of coverageOnlyExclusions) {
+    assert.ok(!sourceExclusions.includes(path), `${path} must stay in source analysis`);
+  }
+  assert.deepEqual(coverageExclusions.split(","), coverageOnlyExclusions);
 });
