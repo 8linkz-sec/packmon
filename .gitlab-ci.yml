@@ -3,7 +3,8 @@
 # Not related to ci/gitlab/.packmon-scan.yml, the unoperated consumer template.
 include:
   - project: 8linkz-sec/ci-templates
-    ref: main
+    # Verified against ci-templates origin/main on 2026-11-30; review a new commit before updating.
+    ref: 50d2489e28d9a712ee29724d9e2269ff3c775407
     file:
       - templates/base.yml
       - templates/go.yml
@@ -332,7 +333,8 @@ gosec:
 trivy-fs:
   stage: security
   image:
-    name: aquasec/trivy:latest
+    # Official Trivy 0.76.2 multi-architecture OCI index; update after release review.
+    name: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
     entrypoint: [""]
   needs: []
   variables:

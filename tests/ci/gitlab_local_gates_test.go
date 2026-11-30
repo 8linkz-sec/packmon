@@ -7,6 +7,33 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+func TestGitLabSupplyChainReferencesAreImmutable(t *testing.T) {
+	t.Parallel()
+	var pipeline struct {
+		Include []struct {
+			Project string `yaml:"project"`
+			Ref     string `yaml:"ref"`
+		} `yaml:"include"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".gitlab-ci.yml")), &pipeline); err != nil {
+		t.Fatalf("parse .gitlab-ci.yml: %v", err)
+	}
+	if len(pipeline.Include) != 1 {
+		t.Fatalf("GitLab includes = %d, want one shared template project", len(pipeline.Include))
+	}
+	if got := pipeline.Include[0].Project; got != "8linkz-sec/ci-templates" {
+		t.Errorf("shared CI template project = %q, want 8linkz-sec/ci-templates", got)
+	}
+	const templateCommit = "50d2489e28d9a712ee29724d9e2269ff3c775407"
+	if got := pipeline.Include[0].Ref; got != templateCommit {
+		t.Errorf("shared CI template ref = %q, want immutable commit %s", got, templateCommit)
+	}
+	const trivyImage = "aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb"
+	if got := gitLabJobs(t)["trivy-fs"].Image; got != trivyImage {
+		t.Errorf("Trivy job image = %q, want immutable image %s", got, trivyImage)
+	}
+}
+
 // The GitLab jobs that repeat a `make verify` gate (lint-shell, lint-docker, lint-powershell, lint-nongo,
 // security, the coverage check of `make test`) must use the Makefile's pins and flags, so the local gate and
 // the pipeline cannot drift apart.
