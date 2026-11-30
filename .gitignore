@@ -36,6 +36,7 @@ node_modules/
 # Go
 .gotmp/
 coverage.out
+integration-coverage.out
 *.test
 
 # IDE / OS
