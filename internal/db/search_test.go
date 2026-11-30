@@ -2,6 +2,13 @@ package db
 
 import "testing"
 
+func TestSplitSearchVulnerabilityIDsKeepsOrderAndDropsEmpty(t *testing.T) {
+	got := SplitSearchVulnerabilityIDs(" GHSA-2, , GHSA-1,\t ")
+	if len(got) != 2 || got[0] != "GHSA-2" || got[1] != "GHSA-1" {
+		t.Fatalf("SplitSearchVulnerabilityIDs() = %#v", got)
+	}
+}
+
 func TestFormatSearchVulnerabilityIDPreviewBoundaries(t *testing.T) {
 	t.Parallel()
 

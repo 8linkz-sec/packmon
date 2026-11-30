@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/8linkz-sec/packmon/internal/orderedstrings"
 )
 
 func TestF243CollectorReachableErrorBranches(t *testing.T) {
@@ -43,7 +45,7 @@ func TestF243CollectorReachableErrorBranches(t *testing.T) {
 		t.Fatal("parseOpenedFile(closed) error = nil")
 	}
 
-	if got := mergeStrings([]string{"", "build"}, []string{"build", ""}); len(got) != 1 || got[0] != "build" {
+	if got := orderedstrings.MergeNonEmpty([]string{"", "build"}, []string{"build", ""}); len(got) != 1 || got[0] != "build" {
 		t.Fatalf("mergeStrings(empty and duplicate values) = %#v, want [build]", got)
 	}
 }

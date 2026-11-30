@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/8linkz-sec/packmon/internal/inventorycollect"
 	"github.com/8linkz-sec/packmon/internal/ioutils"
+	"github.com/8linkz-sec/packmon/internal/orderedstrings"
 )
 
 const maxDockerInventoryFileSize = 16 << 20
@@ -25,31 +27,11 @@ type Collection struct {
 // references up to maxDepth, records per-file parse errors and discovery
 // warnings, and enforces the Docker inventory file-size cap.
 func Collect(root string, maxDepth int) (*Collection, error) {
-	files, warnings, err := DiscoverFilesWithWarnings(root, maxDepth)
+	result, err := inventorycollect.Collect(root, maxDepth, DiscoverFilesWithWarnings, parseFileFromRoot, dedupImages)
 	if err != nil {
 		return nil, err
 	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return nil, err
-	}
-	rootHandle, err := os.OpenRoot(absRoot)
-	if err != nil {
-		return nil, err
-	}
-	defer ioutils.CloseSilently(rootHandle)
-
-	result := &Collection{Files: len(files), DiscoveryWarnings: warnings}
-	for _, file := range files {
-		images, parseErr := parseFileFromRoot(rootHandle, file)
-		if parseErr != nil {
-			result.ParseErrors = append(result.ParseErrors, parseErr.Error())
-			continue
-		}
-		result.Images = append(result.Images, images...)
-	}
-	result.Images = dedupImages(result.Images)
-	return result, nil
+	return &Collection{Images: result.Items, ParseErrors: result.ParseErrors, DiscoveryWarnings: result.DiscoveryWarnings, Files: result.Files}, nil
 }
 
 func parseFile(file File) ([]Image, error) {
@@ -125,30 +107,12 @@ func dedupImages(images []Image) []Image {
 	for _, image := range images {
 		key := image.Ref.Name + "@" + image.Ref.Reference + "|" + image.SourceFile + "|" + image.Relation
 		if idx, ok := seen[key]; ok {
-			out[idx].Flags = mergeStrings(out[idx].Flags, image.Flags)
+			out[idx].Flags = orderedstrings.MergeNonEmpty(out[idx].Flags, image.Flags)
 			out[idx].LocalBuild = out[idx].LocalBuild || image.LocalBuild
 			continue
 		}
 		seen[key] = len(out)
 		out = append(out, image)
-	}
-	return out
-}
-
-func mergeStrings(a, b []string) []string {
-	seen := make(map[string]struct{}, len(a)+len(b))
-	out := make([]string, 0, len(a)+len(b))
-	for _, values := range [][]string{a, b} {
-		for _, value := range values {
-			if value == "" {
-				continue
-			}
-			if _, ok := seen[value]; ok {
-				continue
-			}
-			seen[value] = struct{}{}
-			out = append(out, value)
-		}
 	}
 	return out
 }

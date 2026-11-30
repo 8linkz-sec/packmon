@@ -8,7 +8,7 @@ import (
 const SearchVulnerabilityIDPreviewLimit = 5
 
 func FormatSearchVulnerabilityIDPreview(ids string, total int) string {
-	parts := splitSearchVulnerabilityIDs(ids)
+	parts := SplitSearchVulnerabilityIDs(ids)
 	if len(parts) == 0 {
 		return ""
 	}
@@ -21,7 +21,9 @@ func FormatSearchVulnerabilityIDPreview(ids string, total int) string {
 	return strings.Join(parts, ", ")
 }
 
-func splitSearchVulnerabilityIDs(ids string) []string {
+// SplitSearchVulnerabilityIDs parses a comma-separated advisory preview while
+// retaining the database order and dropping blank entries.
+func SplitSearchVulnerabilityIDs(ids string) []string {
 	raw := strings.Split(ids, ",")
 	out := make([]string, 0, len(raw))
 	for _, part := range raw {

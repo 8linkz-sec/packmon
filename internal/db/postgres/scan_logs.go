@@ -117,43 +117,9 @@ func (s *Store) ListRecentScans(ctx context.Context, limit, offset int) ([]db.Sc
 
 	out := make([]db.ScanLogEntry, 0)
 	for rows.Next() {
-		var entry db.ScanLogEntry
-		var feedVersionsJSON string
-		var findingIDsJSON string
-		var findingSeveritiesJSON string
-		if err := rows.Scan(
-			&entry.ScanID,
-			&entry.RepoName,
-			&entry.ScannedAt,
-			&entry.PackagesCount,
-			&entry.FindingsCount,
-			&entry.DurationMs,
-			&entry.ClientIP,
-			&entry.ClientVersion,
-			&entry.APIKeyID,
-			&entry.APIKeyName,
-			&entry.CorrelationID,
-			&entry.IdempotencyKey,
-			&entry.RequestDigest,
-			&entry.ResultDigest,
-			&entry.FindingsBlocking,
-			&entry.BlockThreshold,
-			&entry.FeedStatus,
-			&feedVersionsJSON,
-			&findingIDsJSON,
-			&findingSeveritiesJSON,
-			&entry.ManualAdvisoriesCount,
-		); err != nil {
-			return nil, fmt.Errorf("postgres: scan recent scan row: %w", err)
-		}
-		if err := decodeScanLogJSON(feedVersionsJSON, &entry.FeedVersions); err != nil {
-			return nil, fmt.Errorf("postgres: decode scan log feed versions: %w", err)
-		}
-		if err := decodeScanLogJSON(findingIDsJSON, &entry.FindingIDs); err != nil {
-			return nil, fmt.Errorf("postgres: decode scan log finding ids: %w", err)
-		}
-		if err := decodeScanLogJSON(findingSeveritiesJSON, &entry.FindingSeverities); err != nil {
-			return nil, fmt.Errorf("postgres: decode scan log finding severities: %w", err)
+		entry, err := scanScanLogRow(rows, "recent scan", "scan log")
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, entry)
 	}
@@ -161,6 +127,31 @@ func (s *Store) ListRecentScans(ctx context.Context, limit, offset int) ([]db.Sc
 		return nil, fmt.Errorf("postgres: iterate recent scans: %w", err)
 	}
 	return out, nil
+}
+
+func scanScanLogRow(rows pgx.Rows, scanLabel, decodeLabel string) (db.ScanLogEntry, error) {
+	var entry db.ScanLogEntry
+	var feedVersionsJSON, findingIDsJSON, findingSeveritiesJSON string
+	if err := rows.Scan(
+		&entry.ScanID, &entry.RepoName, &entry.ScannedAt, &entry.PackagesCount,
+		&entry.FindingsCount, &entry.DurationMs, &entry.ClientIP, &entry.ClientVersion,
+		&entry.APIKeyID, &entry.APIKeyName, &entry.CorrelationID, &entry.IdempotencyKey,
+		&entry.RequestDigest, &entry.ResultDigest, &entry.FindingsBlocking,
+		&entry.BlockThreshold, &entry.FeedStatus, &feedVersionsJSON,
+		&findingIDsJSON, &findingSeveritiesJSON, &entry.ManualAdvisoriesCount,
+	); err != nil {
+		return db.ScanLogEntry{}, fmt.Errorf("postgres: scan %s row: %w", scanLabel, err)
+	}
+	if err := decodeScanLogJSON(feedVersionsJSON, &entry.FeedVersions); err != nil {
+		return db.ScanLogEntry{}, fmt.Errorf("postgres: decode %s feed versions: %w", decodeLabel, err)
+	}
+	if err := decodeScanLogJSON(findingIDsJSON, &entry.FindingIDs); err != nil {
+		return db.ScanLogEntry{}, fmt.Errorf("postgres: decode %s finding ids: %w", decodeLabel, err)
+	}
+	if err := decodeScanLogJSON(findingSeveritiesJSON, &entry.FindingSeverities); err != nil {
+		return db.ScanLogEntry{}, fmt.Errorf("postgres: decode %s finding severities: %w", decodeLabel, err)
+	}
+	return entry, nil
 }
 
 func (s *Store) PruneScanLogs(ctx context.Context, retention time.Duration) (int, error) {

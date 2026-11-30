@@ -14,6 +14,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/8linkz-sec/packmon/internal/domain"
+	"github.com/8linkz-sec/packmon/internal/orderedstrings"
 )
 
 const flareConfigXML = `<?xml version="1.0" encoding="utf-8"?>
@@ -530,7 +531,7 @@ func TestParseFileFromRootRejectsInvalidFileInputs(t *testing.T) {
 func TestMergeStringsKeepsFirstOccurrenceAndDropsEmptyValues(t *testing.T) {
 	t.Parallel()
 
-	got := mergeStrings([]string{"unpinned", "direct", "unpinned", ""}, []string{"", "direct", "transitive", "unpinned"})
+	got := orderedstrings.MergeNonEmpty([]string{"unpinned", "direct", "unpinned", ""}, []string{"", "direct", "transitive", "unpinned"})
 	want := []string{"unpinned", "direct", "transitive"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("mergeStrings() = %v, want %v", got, want)
