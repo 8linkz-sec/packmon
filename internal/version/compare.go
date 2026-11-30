@@ -586,22 +586,25 @@ func comparePEP440(a, b string) int {
 		return 1
 	}
 
-	// A development build precedes its own pre- or post-release. Missing
-	// development suffixes sort after numbered ones.
-	if pa.devNum != pb.devNum {
-		if pa.devNum < 0 {
-			return 1
-		}
-		if pb.devNum < 0 {
-			return -1
-		}
-		if pa.devNum < pb.devNum {
-			return -1
-		}
+	return comparePEP440DevNumbers(pa.devNum, pb.devNum)
+}
+
+// A development build precedes its own pre- or post-release. Missing
+// development suffixes sort after numbered ones.
+func comparePEP440DevNumbers(a, b int) int {
+	if a == b {
+		return 0
+	}
+	if a < 0 {
 		return 1
 	}
-
-	return 0
+	if b < 0 {
+		return -1
+	}
+	if a < b {
+		return -1
+	}
+	return 1
 }
 
 type pep440Version struct {
