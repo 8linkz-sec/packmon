@@ -21,7 +21,7 @@ func (r snapshotTestRow) Scan(dest ...any) error {
 		return r.err
 	}
 	for i, value := range r.values {
-		*(dest[i].(*string)) = value.(string)
+		*dest[i].(*string) = value.(string)
 	}
 	return nil
 }
