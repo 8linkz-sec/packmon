@@ -103,8 +103,8 @@ func TestDiscoverFilesWithWarningsRejectsWalkerPathOutsideRoot(t *testing.T) {
 	if len(files) != 0 {
 		t.Fatalf("files = %+v, want no files outside root", files)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "escapes scan root") {
-		t.Fatalf("warnings = %#v, want root escape warning", warnings)
+	if len(warnings) != 1 || warnings[0] != "Dockerfile: escapes scan root" {
+		t.Fatalf("warnings = %#v, want basename-only root escape warning", warnings)
 	}
 	if strings.Contains(warnings[0], filepath.ToSlash(filepath.Dir(outside))) {
 		t.Fatalf("warning leaks external directory: %q", warnings[0])

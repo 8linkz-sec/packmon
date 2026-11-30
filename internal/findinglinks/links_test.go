@@ -112,16 +112,31 @@ func TestFindingLinksDerivesLabelAndSkipsBlankReferences(t *testing.T) {
 
 func TestResourceLinksSameScoreSortByLabel(t *testing.T) {
 	t.Parallel()
-	got := ResourceLinksFromVulnerabilityReferences("OSV-2026-1", `[
+	const raw = `[
 		{"url":"https://zeta.example/advisory"},
+		{"url":"https://golf.example/advisory"},
+		{"url":"https://foxtrot.example/advisory"},
+		{"url":"https://echo.example/advisory"},
+		{"url":"https://delta.example/advisory"},
+		{"url":"https://charlie.example/advisory"},
+		{"url":"https://bravo.example/advisory"},
 		{"url":"https://alpha.example/advisory"}
-	]`)
+	]`
 	want := []domain.ResourceLink{
 		{Label: "alpha.example", URL: "https://alpha.example/advisory"},
+		{Label: "bravo.example", URL: "https://bravo.example/advisory"},
+		{Label: "charlie.example", URL: "https://charlie.example/advisory"},
+		{Label: "delta.example", URL: "https://delta.example/advisory"},
+		{Label: "echo.example", URL: "https://echo.example/advisory"},
+		{Label: "foxtrot.example", URL: "https://foxtrot.example/advisory"},
+		{Label: "golf.example", URL: "https://golf.example/advisory"},
 		{Label: "zeta.example", URL: "https://zeta.example/advisory"},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("ResourceLinksFromVulnerabilityReferences() = %+v, want %+v", got, want)
+	for attempt := range 12 {
+		got := ResourceLinksFromVulnerabilityReferences("OSV-2026-1", raw)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("ResourceLinksFromVulnerabilityReferences() attempt %d = %+v, want %+v", attempt, got, want)
+		}
 	}
 }
 

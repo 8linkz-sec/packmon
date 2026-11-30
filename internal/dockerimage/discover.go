@@ -104,7 +104,7 @@ func (w *dockerInventoryWalk) visitDir(path, name string) error {
 func cleanDockerInventoryRelPath(rel string) (string, error) {
 	clean := filepath.Clean(filepath.FromSlash(rel))
 	if clean == "." || !filepath.IsLocal(clean) {
-		return "", fmt.Errorf("%s: escapes scan root", dockerInventoryRelDisplay(rel))
+		return "", fmt.Errorf("%s: escapes scan root", dockerInventoryRelDisplay(filepath.Base(clean)))
 	}
 	return clean, nil
 }
