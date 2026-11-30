@@ -535,6 +535,40 @@ func TestPathInsideAnyRootResolvesARelativeDanglingTargetFromThePhysicalDir(t *t
 	}
 }
 
+func TestAncestorIsSameFileAsAnyMatchesAnAliasedExistingParent(t *testing.T) {
+	root := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		skipOrFailSymlink(t, err)
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		t.Fatalf("stat root: %v", err)
+	}
+
+	target := filepath.Join(alias, "new", "report.json")
+	if !ancestorIsSameFileAsAny(target, []os.FileInfo{rootInfo}) {
+		t.Fatal("aliased existing parent was not matched by file identity")
+	}
+	if ancestorIsSameFileAsAny(target, nil) {
+		t.Fatal("a target matched without protected roots")
+	}
+}
+
+func TestApplyHookScanWriteGuardRejectsLoopedReportPath(t *testing.T) {
+	root := hookGuardRepo(t)
+	loop := filepath.Join(root, "report-loop")
+	if err := os.Symlink(filepath.Base(loop), loop); err != nil {
+		skipOrFailSymlink(t, err)
+	}
+	settings, flags := hookGuardResolve(t, scanFlagValues{OutputJSON: loop})
+
+	_, _, err := applyHookGuard(t, settings, flags)
+	if err == nil || !strings.Contains(err.Error(), "--output-json") {
+		t.Fatalf("looped in-repository report path: error = %v, want the explicit report rejected", err)
+	}
+}
+
 // TestPathInsideAnyRootIgnoresCaseOnCaseInsensitiveFilesystems compares by
 // file identity, so a destination spelled with different case still counts as
 // inside the repository where the filesystem treats both spellings as one
