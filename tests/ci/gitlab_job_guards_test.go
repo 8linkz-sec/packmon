@@ -1,7 +1,6 @@
 package ci
 
 import (
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,41 +12,86 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-func TestIntegrationPostgresUsesJobTokenForAuthentication(t *testing.T) {
+type integrationPostgresService struct {
+	Entrypoint []string          `yaml:"entrypoint"`
+	Command    []string          `yaml:"command"`
+	Variables  map[string]string `yaml:"variables"`
+}
+
+type integrationPostgresJob struct {
+	Services    []integrationPostgresService `yaml:"services"`
+	Variables   map[string]string            `yaml:"variables"`
+	Script      []string                     `yaml:"script"`
+	AfterScript []string                     `yaml:"after_script"`
+}
+
+func TestIntegrationPostgresUsesGeneratedDisposablePassword(t *testing.T) {
 	t.Parallel()
 	var pipeline map[string]yaml.Node
 	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".gitlab-ci.yml")), &pipeline); err != nil {
 		t.Fatalf("parse .gitlab-ci.yml: %v", err)
 	}
-	var job struct {
-		Services []struct {
-			Variables map[string]string `yaml:"variables"`
-		} `yaml:"services"`
-		Variables map[string]string `yaml:"variables"`
-	}
+	var job integrationPostgresJob
 	integrationNode := pipeline["go-test-integration"]
 	if err := integrationNode.Decode(&job); err != nil {
 		t.Fatalf("decode integration job: %v", err)
 	}
+	assertIntegrationPostgresServices(t, job)
+	assertIntegrationPostgresScript(t, job)
+}
+
+func assertIntegrationPostgresServices(t *testing.T, job integrationPostgresJob) {
+	t.Helper()
 	if len(job.Services) != 2 {
 		t.Fatalf("PostgreSQL services = %d, want two", len(job.Services))
 	}
-	if job.Variables["POSTGRES_PASSWORD"] != "$CI_JOB_TOKEN" {
-		t.Fatal("integration PostgreSQL must use the per-job token as its password")
+	if job.Variables["POSTGRES_PASSWORD_FILE"] != "/builds/.packmon-ci-postgres-password-$CI_JOB_ID" {
+		t.Fatal("integration PostgreSQL must share a job-unique password file")
 	}
-	for _, service := range job.Services {
+	if job.Variables["POSTGRES_PASSWORD"] != "" {
+		t.Fatal("integration PostgreSQL must not set a password in the job environment")
+	}
+	for i, service := range job.Services {
 		if service.Variables["POSTGRES_HOST_AUTH_METHOD"] != "" || service.Variables["POSTGRES_PASSWORD"] != "" {
-			t.Error("integration PostgreSQL service must inherit job-level password authentication")
+			t.Error("integration PostgreSQL service must use password-file authentication")
+		}
+		if !slices.Equal(service.Entrypoint, []string{"/usr/bin/sh", "-ec"}) || len(service.Command) != 1 {
+			t.Fatalf("service %d must initialize the pinned PostgreSQL image through its entrypoint", i)
+		}
+		if !strings.Contains(service.Command[0], "exec /usr/bin/docker-entrypoint.sh postgres") {
+			t.Errorf("service %d must execute the pinned PostgreSQL entrypoint", i)
 		}
 	}
-	for _, name := range []string{"PACKMON_TEST_POSTGRES_URL", "PACKMON_TEST_POSTGRES_PLAIN_URL"} {
-		dsn, err := url.Parse(job.Variables[name])
-		if err != nil || dsn.User == nil {
-			t.Fatalf("%s is not a PostgreSQL DSN: %v", name, err)
+	if !strings.Contains(job.Services[0].Command[0], "case \"$POSTGRES_PASSWORD_FILE\" in") ||
+		!strings.Contains(job.Services[0].Command[0], "umask 077") ||
+		!strings.Contains(job.Services[0].Command[0], "trap 'rm -f -- \"$temporary\" \"$POSTGRES_PASSWORD_FILE\"' EXIT") ||
+		!strings.Contains(job.Services[0].Command[0], "od -An -N32 -tx1 /dev/urandom") ||
+		!strings.Contains(job.Services[0].Command[0], "mv \"$temporary\" \"$POSTGRES_PASSWORD_FILE\"") ||
+		!strings.Contains(job.Services[1].Command[0], "until [ -s \"$POSTGRES_PASSWORD_FILE\" ]") ||
+		!strings.Contains(job.Services[1].Command[0], "-ge 600") {
+		t.Error("first service must atomically generate the password before the second starts")
+	}
+}
+
+func assertIntegrationPostgresScript(t *testing.T, job integrationPostgresJob) {
+	t.Helper()
+	script := strings.Join(job.Script, "\n")
+	for _, required := range []string{
+		"cat \"$POSTGRES_PASSWORD_FILE\"",
+		"trap 'rm -f -- \"$POSTGRES_PASSWORD_FILE\"' EXIT",
+		"test \"$POSTGRES_PASSWORD_FILE\" = \"/builds/.packmon-ci-postgres-password-$CI_JOB_ID\"",
+		"PACKMON_TEST_POSTGRES_URL=\"postgres://packmon:${database_password}@postgres:5432/postgres?sslmode=disable\"",
+		"PACKMON_TEST_POSTGRES_PLAIN_URL=\"postgres://packmon:${database_password}@postgres-plain:5432/postgres?sslmode=disable\"",
+	} {
+		if !strings.Contains(script, required) {
+			t.Errorf("integration script must contain %q", required)
 		}
-		if password, hasPassword := dsn.User.Password(); !hasPassword || password != job.Variables["POSTGRES_PASSWORD"] {
-			t.Errorf("%s must refer to the per-job password", name)
-		}
+	}
+	if strings.Contains(script, "CI_JOB_TOKEN") {
+		t.Error("integration PostgreSQL must not receive the GitLab API token")
+	}
+	if !slices.Equal(job.AfterScript, []string{"test \"$POSTGRES_PASSWORD_FILE\" = \"/builds/.packmon-ci-postgres-password-$CI_JOB_ID\" && rm -f -- \"$POSTGRES_PASSWORD_FILE\""}) {
+		t.Error("integration job must remove the password file after failures and cancellation")
 	}
 }
 

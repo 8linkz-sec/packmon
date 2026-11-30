@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"encoding/hex"
 	"net/url"
 	"os"
 	"strconv"
@@ -16,7 +17,7 @@ import (
 // The Docker-backed tests start one throwaway PostgreSQL container per test. The GitLab runners have no Docker
 // daemon, so the integration job runs the server as a job service and names it in these variables instead. Each
 // holds the URL of the server's maintenance database (for example .../postgres?sslmode=disable) with the user
-// packmon and the job token as its password. The server must be a
+// packmon and the service-generated disposable password. The server must be a
 // throwaway one: serviceTestPostgresDSN drops its packmon database and the serviceTestRoles.
 const (
 	// testPostgresURLEnv names a server started with pg_stat_statements preloaded, like the default container.
@@ -42,10 +43,14 @@ func serviceTestPostgresDSN(t *testing.T, envName string) (string, bool) {
 	if !hasPassword || password == "" {
 		t.Fatalf("%s must contain a password", envName)
 	}
-	if jobToken := os.Getenv("CI_JOB_TOKEN"); jobToken != "" && password != jobToken {
-		t.Fatalf("%s must use the current job token as its password", envName)
+	if os.Getenv("CI_JOB_ID") != "" {
+		if len(password) != 64 {
+			t.Fatalf("%s must contain a 32-byte random database password", envName)
+		}
+		if _, err := hex.DecodeString(password); err != nil {
+			t.Fatalf("%s must contain a hexadecimal database password: %v", envName, err)
+		}
 	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	conn := connectServiceTestPostgres(ctx, t, raw, envName)
