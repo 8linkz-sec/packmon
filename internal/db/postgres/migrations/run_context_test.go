@@ -35,6 +35,9 @@ type scriptedMigrationDB struct {
 	lockWait           func(context.Context) error
 	migrationStatement func(context.Context) error
 	unlockErr          error
+	queryRows          func(string) (driver.Rows, error)
+	execErrOn          string
+	execErr            error
 
 	// invalidIndex is reported INVALID by the catalog until a statement that
 	// builds it has run, so the concurrent-index repair step rebuilds it.
@@ -140,6 +143,9 @@ func (c *scriptedConn) ExecContext(ctx context.Context, query string, _ []driver
 	if err := c.db.record(ctx, query); err != nil {
 		return nil, err
 	}
+	if c.db.execErrOn != "" && strings.Contains(query, c.db.execErrOn) {
+		return nil, c.db.execErr
+	}
 	switch {
 	case strings.Contains(query, "pg_advisory_lock") && c.db.lockWait != nil:
 		if err := c.db.lockWait(ctx); err != nil {
@@ -157,6 +163,9 @@ func (c *scriptedConn) ExecContext(ctx context.Context, query string, _ []driver
 func (c *scriptedConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if err := c.db.record(ctx, query); err != nil {
 		return nil, err
+	}
+	if c.db.queryRows != nil {
+		return c.db.queryRows(query)
 	}
 	switch {
 	case strings.Contains(query, "pg_advisory_unlock"):

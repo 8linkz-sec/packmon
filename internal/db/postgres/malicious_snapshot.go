@@ -9,6 +9,7 @@ import (
 
 	"github.com/8linkz-sec/packmon/internal/db"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -25,6 +26,13 @@ type maliciousSnapshotHooks struct {
 	beforeFinalize func() error
 	commit         func(context.Context, pgx.Tx) error
 	cleanup        func(*pgxpool.Conn, bool) error
+}
+
+// maliciousSnapshotStagingConn keeps COPY preparation testable without a live
+// PostgreSQL connection. The production caller passes a pinned pool connection.
+type maliciousSnapshotStagingConn interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error)
 }
 
 // acquireMaliciousMutationLockTx serializes every runtime mutation of
@@ -133,7 +141,7 @@ func releaseMaliciousSnapshotConnection(conn *pgxpool.Conn, committed, lockHeld 
 	conn.Release()
 }
 
-func stageMaliciousSnapshot(ctx context.Context, conn *pgxpool.Conn, source string, stream func(func([]db.MaliciousFinding, []string) error) error, hooks *maliciousSnapshotHooks) error {
+func stageMaliciousSnapshot(ctx context.Context, conn maliciousSnapshotStagingConn, source string, stream func(func([]db.MaliciousFinding, []string) error) error, hooks *maliciousSnapshotHooks) error {
 	if err := createMaliciousSnapshotTables(ctx, conn); err != nil {
 		return err
 	}
@@ -199,7 +207,7 @@ func finalizeMaliciousSnapshot(ctx context.Context, conn *pgxpool.Conn, source s
 	return changed, withdrawn, nil
 }
 
-func createMaliciousSnapshotTables(ctx context.Context, conn *pgxpool.Conn) error {
+func createMaliciousSnapshotTables(ctx context.Context, conn maliciousSnapshotStagingConn) error {
 	const query = `
 		DROP TABLE IF EXISTS pg_temp.packmon_openssf_malicious_snapshot;
 		DROP TABLE IF EXISTS pg_temp.packmon_openssf_malicious_withdrawn;
@@ -228,7 +236,7 @@ func createMaliciousSnapshotTables(ctx context.Context, conn *pgxpool.Conn) erro
 	return nil
 }
 
-func stageMaliciousSnapshotBatch(ctx context.Context, conn *pgxpool.Conn, source string, active []db.MaliciousFinding, withdrawnIDs []string) error {
+func stageMaliciousSnapshotBatch(ctx context.Context, conn maliciousSnapshotStagingConn, source string, active []db.MaliciousFinding, withdrawnIDs []string) error {
 	if len(active)+len(withdrawnIDs) > db.MaliciousSnapshotBatchSize {
 		return fmt.Errorf("malicious snapshot batch has %d entries; maximum is %d", len(active)+len(withdrawnIDs), db.MaliciousSnapshotBatchSize)
 	}
@@ -245,7 +253,7 @@ func stageMaliciousSnapshotBatch(ctx context.Context, conn *pgxpool.Conn, source
 	return nil
 }
 
-func stageActiveMaliciousSnapshotRows(ctx context.Context, conn *pgxpool.Conn, source string, active []db.MaliciousFinding) error {
+func stageActiveMaliciousSnapshotRows(ctx context.Context, conn maliciousSnapshotStagingConn, source string, active []db.MaliciousFinding) error {
 	rows := make([][]any, 0, len(active))
 	for i := range active {
 		normalized, err := normalizeMaliciousFinding(&active[i])
@@ -278,7 +286,7 @@ func stageActiveMaliciousSnapshotRows(ctx context.Context, conn *pgxpool.Conn, s
 	return nil
 }
 
-func stageWithdrawnMaliciousSnapshotRows(ctx context.Context, conn *pgxpool.Conn, withdrawnIDs []string) error {
+func stageWithdrawnMaliciousSnapshotRows(ctx context.Context, conn maliciousSnapshotStagingConn, withdrawnIDs []string) error {
 	rows := make([][]any, 0, len(withdrawnIDs))
 	for _, id := range withdrawnIDs {
 		id = strings.TrimSpace(id)
