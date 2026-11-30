@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/8linkz-sec/packmon/internal/domain"
 )
 
 func TestSelectLatestMavenMetadataVersionPicksHighest(t *testing.T) {
@@ -91,5 +93,29 @@ func TestAllowAllPublicSourceRefsAlwaysAllows(t *testing.T) {
 
 	if !allowAllPublicSourceRefs(nil) || !allowAllPublicSourceRefs([]string{"registry+https://example"}) {
 		t.Fatal("allowAllPublicSourceRefs() = false, want unconditional true")
+	}
+}
+
+func TestPubLatestLookupRejectsPrivateOrNonHostedProvenance(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		refs []string
+		want bool
+	}{
+		{name: "public host", refs: []string{"source=hosted", "url=https://pub.dev"}, want: true},
+		{name: "legacy public host", refs: []string{"source=hosted", "url=https://pub.dartlang.org"}, want: true},
+		{name: "missing provenance", refs: nil, want: true},
+		{name: "git source", refs: []string{"source=git", "url=https://pub.dev"}},
+		{name: "private host", refs: []string{"source=hosted", "url=https://pub.internal.example"}},
+		{name: "unknown provenance", refs: []string{"source=hosted", "revision=abc"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := publicLatestLookupAllowed(domain.EcosystemPub, tc.refs); got != tc.want {
+				t.Fatalf("publicLatestLookupAllowed(pub, %q) = %t, want %t", tc.refs, got, tc.want)
+			}
+		})
 	}
 }
