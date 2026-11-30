@@ -147,20 +147,13 @@ func HandleSearch(store Store, renderer *Renderer, logger *slog.Logger) http.Han
 }
 
 func renderSearch(w http.ResponseWriter, r *http.Request, renderer *Renderer, logger *slog.Logger, data SearchData) {
-	// HTMX partial response: only render the results block.
-	if r.Header.Get("HX-Request") == "true" {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := renderer.RenderPartial(w, "search.html", "search-results", data); err != nil {
-			logger.Error("search: partial render failed", requestLogAttrs(r, "error", err)...)
-			http.Error(w, "internal server error", http.StatusInternalServerError)
-		}
-		return
-	}
-
-	if err := renderer.Render(w, "search.html", data); err != nil {
-		logger.Error("search: render failed", requestLogAttrs(r, "error", err)...)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-	}
+	renderPageOrPartial(w, r, renderer, logger, pageRenderSpec{
+		templateName: "search.html",
+		partialName:  "search-results",
+		logLabel:     "search",
+		data:         data,
+		partial:      r.Header.Get("HX-Request") == "true",
+	})
 }
 
 func parseSearchRequest(r *http.Request) searchRequest {
