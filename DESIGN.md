@@ -1777,9 +1777,11 @@ golangci-lint for its configuration contract; they exclude `node_modules`
 from the package list like the Makefile's `GO_PACKAGES`. The `golangci-lint`
 job uses the Makefile's pinned linter version so local and CI runs agree.
 The repository's `go-test-integration` job publishes a separate tagged Go
-coverage profile for the database layer. `node-check` runs focused browser
-script tests and publishes their LCOV report. The `sonarqube` job imports both
-Go profiles and the LCOV report. `npm-audit` audits the dev dependencies too,
+coverage profile for the database layer. It combines that profile with the
+untagged Go profile before Sonar import, preserving hits from either run on
+overlapping database source blocks. `node-check` runs focused browser script
+tests and publishes their LCOV report. The `sonarqube` job imports the merged
+Go profile and the LCOV report. `npm-audit` audits the dev dependencies too,
 like `make security`. The repository `.gitleaks.toml` keeps the shared gitleaks
 policy and additionally allowlists only the made-up keys in the `internal/logsafe`
 redaction fixtures.

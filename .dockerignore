@@ -31,6 +31,7 @@ backups/
 .packmon.yml
 coverage.out
 integration-coverage.out
+sonar-coverage.out
 coverage/
 *.test
 Audit.md
