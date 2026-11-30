@@ -130,3 +130,15 @@ version = "1.0.197"
 		})
 	}
 }
+
+func TestCargoParserParseReportsReadError(t *testing.T) {
+	t.Parallel()
+
+	packages, err := NewCargoParser().Parse(errorReader{})
+	if err == nil || !strings.Contains(err.Error(), "cargo: reading input: forced read error") {
+		t.Fatalf("Parse(read error) = %v, want contextual read error", err)
+	}
+	if packages != nil {
+		t.Fatalf("packages = %#v, want none after a read failure", packages)
+	}
+}

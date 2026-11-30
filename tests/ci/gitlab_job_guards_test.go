@@ -193,6 +193,43 @@ func TestGitLabImportsTaggedDatabaseCoverage(t *testing.T) {
 	}
 }
 
+func TestGitLabExcludesTestOnlyPOSIXHelperFromCoverageOnly(t *testing.T) {
+	t.Parallel()
+
+	var pipeline map[string]yaml.Node
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".gitlab-ci.yml")), &pipeline); err != nil {
+		t.Fatalf("parse .gitlab-ci.yml: %v", err)
+	}
+	var variables struct {
+		SonarExtraArgs string `yaml:"SONAR_EXTRA_ARGS"`
+	}
+	variablesNode := pipeline["variables"]
+	if err := variablesNode.Decode(&variables); err != nil {
+		t.Fatalf("decode variables: %v", err)
+	}
+	const path = "internal/testutil/posix_modes.go"
+	fields := strings.Fields(variables.SonarExtraArgs)
+	if !slices.Contains(fields, "-Dsonar.sources=.") {
+		t.Fatal("Sonar must retain source analysis")
+	}
+	for _, key := range []string{"-Dsonar.exclusions=", "-Dsonar.coverage.exclusions="} {
+		index := -1
+		for i, field := range fields {
+			if strings.HasPrefix(field, key) {
+				index = i
+				break
+			}
+		}
+		if index < 0 {
+			t.Fatalf("missing %s", key)
+		}
+		excluded := slices.Contains(strings.Split(strings.TrimPrefix(fields[index], key), ","), path)
+		if excluded != (key == "-Dsonar.coverage.exclusions=") {
+			t.Errorf("%s excludes test helper = %t", key, excluded)
+		}
+	}
+}
+
 func jobScriptLines(t *testing.T, pipeline map[string]yaml.Node, job string) []string {
 	t.Helper()
 	node, ok := pipeline[job]

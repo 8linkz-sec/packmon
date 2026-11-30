@@ -80,3 +80,20 @@ func TestScansPageURLUsesCanonicalPathForEmptyOrFirstPage(t *testing.T) {
 		})
 	}
 }
+
+func TestDailyScanRowsKeepSmallPositiveBarsVisible(t *testing.T) {
+	daily := []db.DailyScanStats{
+		{ScanCount: 3, FindingsCount: 100},
+		{ScanCount: 2, FindingsCount: 1},
+		{ScanCount: 1},
+	}
+	rows, total := dailyScanRows(daily)
+	if total != 6 || len(rows) != 3 {
+		t.Fatalf("daily rows = %#v, total = %d; want three rows and six scans", rows, total)
+	}
+	for i, want := range []int{100, 2, 0} {
+		if rows[i].BarWidth != want {
+			t.Errorf("row %d bar width = %d, want %d", i, rows[i].BarWidth, want)
+		}
+	}
+}
