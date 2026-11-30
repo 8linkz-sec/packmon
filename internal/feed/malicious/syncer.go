@@ -70,14 +70,9 @@ type maliciousWalkStats struct {
 // dataDir is the parent directory where the repo will be cloned. If
 // empty, os.TempDir() is used.
 func NewSyncer(logger *slog.Logger, dataDir string) *Syncer {
-	if logger == nil {
-		logger = slog.Default()
-	}
-	if dataDir == "" {
-		dataDir = os.TempDir()
-	}
+	logger, dataDir = feed.GitSyncDefaults(logger, dataDir, FeedName)
 	return &Syncer{
-		logger:  logger.With(slog.String("feed", FeedName)),
+		logger:  logger,
 		dataDir: dataDir,
 		repoURL: repoURL,
 	}
@@ -89,9 +84,7 @@ type Option func(*Syncer)
 // WithRepoURL overrides the Git repository URL for operator-controlled mirrors.
 func WithRepoURL(url string) Option {
 	return func(s *Syncer) {
-		if strings.TrimSpace(url) != "" {
-			s.repoURL = strings.TrimSpace(url)
-		}
+		s.repoURL = feed.GitRepoURLOverride(s.repoURL, url)
 	}
 }
 
@@ -274,15 +267,11 @@ func (s *Syncer) walkEntries(ctx context.Context, store db.Store, root string, s
 			return walkErr
 		}
 
-		if ctx.Err() != nil {
-			return ctx.Err()
+		process, err := feed.JSONGitEntryPrecheck(ctx, d)
+		if err != nil {
+			return err
 		}
-
-		if d.IsDir() {
-			return nil
-		}
-
-		if !strings.HasSuffix(d.Name(), ".json") {
+		if !process {
 			return nil
 		}
 		total++

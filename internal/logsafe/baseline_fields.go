@@ -95,7 +95,7 @@ func baselineSecretKeySeparator(msg string, start, end int, quotedKeys bool) (in
 	i := end
 	if quotedKeys {
 		var ok bool
-		i, quote, ok = baselineQuotedKeyClose(msg, start, end)
+		i, quote, ok = quotedKeyClose(msg, start, end)
 		if !ok {
 			return 0, quote, false
 		}
@@ -105,25 +105,6 @@ func baselineSecretKeySeparator(msg string, start, end int, quotedKeys bool) (in
 		return 0, quote, false
 	}
 	return skipSeparatorSpace(msg, i+1, quote.level > 0), quote, true
-}
-
-func baselineQuotedKeyClose(msg string, start, end int) (int, keyQuote, bool) {
-	if start == 0 || !isQuote(msg[start-1]) {
-		return 0, keyQuote{}, false
-	}
-	open := start - 1
-	for open > 0 && msg[open-1] == '\\' {
-		open--
-	}
-	quote := keyQuote{char: msg[start-1], level: start - 1 - open}
-	i := end
-	for i < len(msg) && msg[i] == '\\' {
-		i++
-	}
-	if i == len(msg) || msg[i] != quote.char || i-end != quote.level {
-		return 0, quote, false
-	}
-	return i + 1, quote, true
 }
 
 // baselineScanQuotedKeyValue returns the end of the value of a quoted secret

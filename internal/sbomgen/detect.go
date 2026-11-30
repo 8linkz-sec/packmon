@@ -162,6 +162,10 @@ func shouldDetectManifest(root, dir, manifest, name string) (bool, error) {
 }
 
 func npmHasUnsupportedLockfileScoped(root, projectDir string) (bool, error) {
+	return anyRegularLockfileScoped(root, projectDir, []string{"pnpm-lock.yaml", "yarn.lock"})
+}
+
+func anyRegularLockfileScoped(root, projectDir string, names []string) (bool, error) {
 	var bounds scanRootBounds
 	var err error
 	if strings.TrimSpace(root) != "" {
@@ -170,7 +174,7 @@ func npmHasUnsupportedLockfileScoped(root, projectDir string) (bool, error) {
 			return false, err
 		}
 	}
-	for _, name := range []string{"pnpm-lock.yaml", "yarn.lock"} {
+	for _, name := range names {
 		path := filepath.Join(projectDir, name)
 		if info, err := os.Stat(path); err == nil && !info.IsDir() {
 			if err := bounds.requireExisting(path); err != nil {

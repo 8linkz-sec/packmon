@@ -165,24 +165,7 @@ func readNpmLockfile(d Detection) ([]byte, error) {
 }
 
 func npmHasLockfileScoped(root, projectDir string) (bool, error) {
-	var bounds scanRootBounds
-	var err error
-	if strings.TrimSpace(root) != "" {
-		bounds, err = newScanRootBounds(root)
-		if err != nil {
-			return false, err
-		}
-	}
-	for _, name := range []string{"package-lock.json", "npm-shrinkwrap.json"} {
-		path := filepath.Join(projectDir, name)
-		if info, err := os.Stat(path); err == nil && !info.IsDir() {
-			if err := bounds.requireExisting(path); err != nil {
-				return false, err
-			}
-			return true, nil
-		}
-	}
-	return false, nil
+	return anyRegularLockfileScoped(root, projectDir, []string{"package-lock.json", "npm-shrinkwrap.json"})
 }
 
 func (npmGenerator) DeclaresDependencies(d Detection, opts GenerateOptions) (bool, error) {

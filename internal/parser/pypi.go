@@ -115,20 +115,13 @@ func (p *PoetryParser) Parse(r io.Reader) ([]domain.Package, error) {
 		return nil, fmt.Errorf("poetry: invalid TOML: %w", err)
 	}
 
-	pkgs := make([]domain.Package, 0, len(lock.Package))
+	entries := make([]pythonLockPackage, 0, len(lock.Package))
 	for _, entry := range lock.Package {
-		if entry.Name == "" || entry.Version == "" {
-			continue
-		}
-		pkgs = append(pkgs, domain.Package{
-			Name:      normalizePyName(entry.Name),
-			Version:   entry.Version,
-			Ecosystem: domain.EcosystemPyPI,
-			Dev:       pythonLockEntryDev(entry.Category, entry.Groups, false),
+		entries = append(entries, pythonLockPackage{
+			Name: entry.Name, Version: entry.Version, Category: entry.Category, Groups: entry.Groups,
 		})
 	}
-
-	return dedup(pkgs), nil
+	return pythonPackagesFromTOMLLock(entries), nil
 }
 
 // ---------------------------------------------------------------------------
@@ -149,10 +142,10 @@ func (p *UVParser) Ecosystem() domain.Ecosystem { return domain.EcosystemPyPI }
 
 // uvLock is the top-level TOML structure of uv.lock.
 type uvLock struct {
-	Package []uvPkg `toml:"package"`
+	Package []pythonLockPackage `toml:"package"`
 }
 
-type uvPkg struct {
+type pythonLockPackage struct {
 	Name     string   `toml:"name"`
 	Version  string   `toml:"version"`
 	Category string   `toml:"category"`
@@ -171,8 +164,12 @@ func (p *UVParser) Parse(r io.Reader) ([]domain.Package, error) {
 		return nil, fmt.Errorf("uv: invalid TOML: %w", err)
 	}
 
-	pkgs := make([]domain.Package, 0, len(lock.Package))
-	for _, entry := range lock.Package {
+	return pythonPackagesFromTOMLLock(lock.Package), nil
+}
+
+func pythonPackagesFromTOMLLock(entries []pythonLockPackage) []domain.Package {
+	pkgs := make([]domain.Package, 0, len(entries))
+	for _, entry := range entries {
 		if entry.Name == "" || entry.Version == "" {
 			continue
 		}
@@ -184,7 +181,7 @@ func (p *UVParser) Parse(r io.Reader) ([]domain.Package, error) {
 		})
 	}
 
-	return dedup(pkgs), nil
+	return dedup(pkgs)
 }
 
 // ---------------------------------------------------------------------------
