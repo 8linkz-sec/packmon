@@ -96,6 +96,31 @@ func TestNewScanRootBoundsRejectsAMissingRoot(t *testing.T) {
 	}
 }
 
+func TestScopedReadThroughSymlinkedRoot(t *testing.T) {
+	t.Parallel()
+
+	parent := t.TempDir()
+	root := filepath.Join(parent, "actual")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatalf("create scan root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "package.json"), []byte(`{"name":"inside"}`), 0o600); err != nil {
+		t.Fatalf("create manifest: %v", err)
+	}
+	alias := filepath.Join(parent, "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	got, err := readFileLimitedScoped(alias, filepath.Join(alias, "package.json"), 128, "manifest")
+	if err != nil {
+		t.Fatalf("readFileLimitedScoped through symlinked root: %v", err)
+	}
+	if string(got) != `{"name":"inside"}` {
+		t.Errorf("manifest = %q, want the file inside the resolved scan root", got)
+	}
+}
+
 // TestScanRootBoundsRequireRejectsEscapes is the behavioural check: a path
 // outside the scan root must be refused with the sentinel, so callers can tell
 // an escape apart from an I/O failure.
