@@ -316,14 +316,18 @@ func danglingSymlinkTarget(path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return absoluteDanglingSymlinkTarget(path, target)
+	dir, _ := hookGuardRawParent(path)
+	if physical, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = physical
+	}
+	return absoluteDanglingSymlinkTarget(dir, target)
 }
 
 // absoluteDanglingSymlinkTarget preserves Windows's three non-absolute forms:
 // drive-relative targets use that drive's working directory, root-relative
-// targets use the link's volume, and ordinary relative targets use the link's
-// physical directory. Parent steps remain for later symlink resolution.
-func absoluteDanglingSymlinkTarget(path, target string) (string, bool) {
+// targets use the link's physical volume, and ordinary relative targets use
+// the link's physical directory. Parent steps remain for later resolution.
+func absoluteDanglingSymlinkTarget(dir, target string) (string, bool) {
 	if filepath.IsAbs(target) {
 		return target, true
 	}
@@ -332,14 +336,10 @@ func absoluteDanglingSymlinkTarget(path, target string) (string, bool) {
 		return abs, err == nil
 	}
 	if len(target) > 0 && os.IsPathSeparator(target[0]) {
-		return filepath.VolumeName(path) + target, true
+		return filepath.VolumeName(dir) + target, true
 	}
 	// Through a symlinked ancestor, "../x" climbs out of the real directory,
 	// not out of the symlinked spelling of the link path.
-	dir, _ := hookGuardRawParent(path)
-	if physical, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = physical
-	}
 	return hookGuardAppendRaw(dir, target), true
 }
 
