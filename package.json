@@ -6,9 +6,10 @@
     "build:web:css": "tailwindcss -i ./internal/web/static/tailwind.input.css -o ./internal/web/static/tailwind.css --minify",
     "build:web:js": "node ./scripts/build-web-assets.mjs",
     "lint:css": "stylelint \"internal/web/static/{style,tailwind.input}.css\"",
-    "lint:js": "node --check ./scripts/build-web-assets.mjs && node --check ./internal/web/static/auto-refresh.js && node --check ./internal/web/static/theme-init.js && node --check ./internal/web/static/form-actions.js && node --check ./internal/web/static/htmx-regions.js && node --check ./internal/web/static/locale-format.js && eslint ./scripts/build-web-assets.mjs ./internal/web/static/auto-refresh.js ./internal/web/static/theme-init.js ./internal/web/static/form-actions.js ./internal/web/static/htmx-regions.js ./internal/web/static/locale-format.js",
+    "lint:js": "node --check ./scripts/build-web-assets.mjs && node --check ./internal/web/static/auto-refresh.js && node --check ./internal/web/static/theme-init.js && node --check ./internal/web/static/form-actions.js && node --check ./internal/web/static/htmx-regions.js && node --check ./internal/web/static/locale-format.js && node --check ./tests/js/coverage_contract.test.mjs && node --check ./tests/js/web_assets.test.mjs && eslint ./scripts/build-web-assets.mjs ./internal/web/static/auto-refresh.js ./internal/web/static/theme-init.js ./internal/web/static/form-actions.js ./internal/web/static/htmx-regions.js ./internal/web/static/locale-format.js ./tests/js/coverage_contract.test.mjs ./tests/js/web_assets.test.mjs",
     "lint:openapi": "redocly lint ./api/openapi/packmon-v1.yaml",
-    "lint:web": "npm run lint:js && npm run lint:css"
+    "lint:web": "npm run lint:js && npm run lint:css",
+    "test:js": "node -e \"require('node:fs').mkdirSync('coverage', {recursive: true})\" && node --test --experimental-test-coverage --test-coverage-include=\"internal/web/static/*.js\" --test-reporter=spec --test-reporter=lcov --test-reporter-destination=stdout --test-reporter-destination=coverage/lcov.info tests/js/*.test.mjs"
   },
   "engines": {
     "node": ">=24.15.0",

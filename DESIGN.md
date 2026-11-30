@@ -1768,7 +1768,7 @@ own project under the repository's project. Accepted findings would go into
 `SONAR_EXTRA_ARGS` scope options). It is a development pipeline for Packmon
 itself, not a Packmon scan, and it does not run `ci/gitlab/.packmon-scan.yml`.
 
-Packmon overrides four template jobs. `go-test` and `go-test-race` first
+Packmon customizes six shared template jobs. `go-test` and `go-test-race` first
 provide the tools the test suites require instead of skipping: Chromium for
 the HTML report browser tests (`PACKMON_BROWSER_BIN`), Node.js with `npm ci`
 for the ESLint, Stylelint, and `.npmrc` contracts, the Docker CLI with the
@@ -1776,9 +1776,13 @@ Compose plugin for the `docker compose config` contracts (no daemon), and
 golangci-lint for its configuration contract; they exclude `node_modules`
 from the package list like the Makefile's `GO_PACKAGES`. The `golangci-lint`
 job uses the Makefile's pinned linter version so local and CI runs agree.
-`npm-audit` audits the dev dependencies too, like `make security`. The
-repository `.gitleaks.toml` keeps the shared gitleaks policy and additionally
-allowlists only the made-up keys in the `internal/logsafe` redaction fixtures.
+The repository's `go-test-integration` job publishes a separate tagged Go
+coverage profile for the database layer. `node-check` runs focused browser
+script tests and publishes their LCOV report. The `sonarqube` job imports both
+Go profiles and the LCOV report. `npm-audit` audits the dev dependencies too,
+like `make security`. The repository `.gitleaks.toml` keeps the shared gitleaks
+policy and additionally allowlists only the made-up keys in the `internal/logsafe`
+redaction fixtures.
 
 The SonarQube analysis ignores two accepted findings, each for one rule in one
 file; the reasons sit next to the entries in `sonar-project.properties`:
