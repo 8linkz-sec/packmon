@@ -694,11 +694,11 @@ func decodeRemoteCheckResponse(r io.Reader, result *domain.ScanResult) error {
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != nil {
-		if err == io.EOF {
-			return nil
-		}
 		if limited.N <= 0 {
 			return errRemoteCheckResponseTooLarge
+		}
+		if err == io.EOF {
+			return nil
 		}
 		return err
 	}

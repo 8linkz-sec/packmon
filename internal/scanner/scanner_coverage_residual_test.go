@@ -78,6 +78,35 @@ func TestDecodeRemoteCheckResponseRejectsBodiesAtLimitAfterEachDecode(t *testing
 	}
 }
 
+func TestDecodeRemoteCheckResponseTrailingWhitespaceHonorsExactSizeLimit(t *testing.T) {
+	for _, testCase := range []struct {
+		name         string
+		spaces       int64
+		wantTooLarge bool
+	}{
+		{name: "exact limit", spaces: maxRemoteCheckResponseSize - 2},
+		{name: "one byte over", spaces: maxRemoteCheckResponseSize - 1, wantTooLarge: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			var result domain.ScanResult
+			body := io.MultiReader(
+				strings.NewReader("{}"),
+				io.LimitReader(repeatedByteReader(' '), testCase.spaces),
+			)
+			err := decodeRemoteCheckResponse(body, &result)
+			if testCase.wantTooLarge {
+				if !errors.Is(err, errRemoteCheckResponseTooLarge) {
+					t.Fatalf("decode trailing whitespace error = %v, want size rejection", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("decode exact-limit trailing whitespace error = %v, want success", err)
+			}
+		})
+	}
+}
+
 type failingBatchLocalChecker struct {
 	stage string
 }
