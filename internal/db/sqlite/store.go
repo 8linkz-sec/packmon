@@ -643,18 +643,18 @@ func (s *Store) queryReputationFindings(ctx context.Context, ecosystem, name, ve
 		args = append(args, version)
 	}
 
-	return s.queryLocalReputationRows(ctx, query, "reputation finding", args...)
+	return s.queryLocalReputationRows(ctx, query, "reputation findings", "reputation finding", args...)
 }
 
 func (s *Store) findReputationFindingsBatch(ctx context.Context, chunk localReputationPackagePredicateChunk) ([]domain.Finding, error) {
 	query := reputationBatchQuery(chunk)
-	return s.queryLocalReputationRows(ctx, query, "reputation batch", chunk.args...)
+	return s.queryLocalReputationRows(ctx, query, "reputation batch", "reputation batch", chunk.args...)
 }
 
-func (s *Store) queryLocalReputationRows(ctx context.Context, query, operation string, args ...any) ([]domain.Finding, error) {
+func (s *Store) queryLocalReputationRows(ctx context.Context, query, queryLabel, rowLabel string, args ...any) ([]domain.Finding, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("sqlite: query %s: %w", operation, err)
+		return nil, fmt.Errorf("sqlite: query %s: %w", queryLabel, err)
 	}
 	defer ioutils.CloseSilently(rows)
 
@@ -662,12 +662,12 @@ func (s *Store) queryLocalReputationRows(ctx context.Context, query, operation s
 	for rows.Next() {
 		finding, err := scanLocalReputationFinding(rows)
 		if err != nil {
-			return nil, fmt.Errorf("sqlite: scan %s row: %w", operation, err)
+			return nil, fmt.Errorf("sqlite: scan %s row: %w", rowLabel, err)
 		}
 		findings = append(findings, finding)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("sqlite: iterate %s rows: %w", operation, err)
+		return nil, fmt.Errorf("sqlite: iterate %s rows: %w", rowLabel, err)
 	}
 	return findings, nil
 }

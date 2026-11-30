@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +67,32 @@ func TestClosedStoreNeverReportsAnEmptyFindingSet(t *testing.T) {
 		findings, err := call()
 		if err == nil {
 			t.Errorf("%s on a closed database = %d findings, nil; want an error", name, len(findings))
+		}
+	}
+}
+
+func TestClosedStorePreservesReputationQueryDiagnostics(t *testing.T) {
+	t.Parallel()
+	store := newClosedStore(t)
+	ctx := context.Background()
+	checks := []struct {
+		name string
+		call func() error
+		want string
+	}{
+		{"single", func() error {
+			_, err := store.FindReputationFindings(ctx, "npm", "left-pad", db.ReputationSourceReversingLabs)
+			return err
+		}, "sqlite: query reputation findings:"},
+		{"batch", func() error {
+			_, err := store.FindReputationFindingsBatch(ctx, []db.PackageQuery{{Ecosystem: "npm", Name: "left-pad", Version: "1.0.0"}}, db.ReputationSourceReversingLabs)
+			return err
+		}, "sqlite: query reputation batch:"},
+	}
+	for _, check := range checks {
+		err := check.call()
+		if err == nil || !strings.HasPrefix(err.Error(), check.want) {
+			t.Errorf("%s query error = %v; want prefix %q", check.name, err, check.want)
 		}
 	}
 }
