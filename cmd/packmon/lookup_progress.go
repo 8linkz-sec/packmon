@@ -51,6 +51,14 @@ func (p *lookupProgress) loop() {
 		case <-p.stopCh:
 			return
 		case <-ticker.C:
+			// select picks randomly among ready cases: a tick that became
+			// ready while a slow write blocked must not outrun a stop
+			// requested meanwhile.
+			select {
+			case <-p.stopCh:
+				return
+			default:
+			}
 			_, _ = fmt.Fprintf(p.w, "  %d/%d packages checked\n", p.done.Load(), p.total)
 		}
 	}
