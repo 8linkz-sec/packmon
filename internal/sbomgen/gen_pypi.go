@@ -124,7 +124,9 @@ func openRequirementsScanner(root, path string) (*bufio.Scanner, func(), error) 
 		if err != nil {
 			return nil, nil, err
 		}
-		return bufio.NewScanner(bytes.NewReader(data)), func() {}, nil
+		return bufio.NewScanner(bytes.NewReader(data)), func() {
+			// The scoped manifest is already in memory, so there is no file to close.
+		}, nil
 	}
 	file, err := os.Open(path) // #nosec G304 -- path comes from a bounded local manifest walk.
 	if err != nil {
