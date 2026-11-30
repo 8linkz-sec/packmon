@@ -107,6 +107,26 @@ func TestRegistryCanBeExtendedWithDescriptor(t *testing.T) {
 	}
 }
 
+func TestRegistrySkipsInvalidDescriptorsAndKeepsFollowingParser(t *testing.T) {
+	t.Parallel()
+
+	r := &Registry{}
+	r.RegisterDescriptors(
+		ParserDescriptor{Name: "missing factory"},
+		ParserDescriptor{Name: "nil parser", New: func() Parser { return nil }},
+		ParserDescriptor{Name: "valid", New: func() Parser {
+			return testParser{filename: "custom.lock", ecosystem: domain.EcosystemNPM}
+		}},
+	)
+
+	if len(r.parsers) != 1 {
+		t.Fatalf("registered parsers = %d, want only the valid parser", len(r.parsers))
+	}
+	if got := r.ParserFor("custom.lock"); got == nil || got.Ecosystem() != domain.EcosystemNPM {
+		t.Fatalf("ParserFor(custom.lock) = %T, want the valid npm parser", got)
+	}
+}
+
 func TestRegistry_ParserFor_WithSubdirectory(t *testing.T) {
 	t.Parallel()
 	r := NewRegistry()
