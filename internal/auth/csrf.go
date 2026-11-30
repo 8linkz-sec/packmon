@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"sync"
 )
@@ -25,6 +26,10 @@ var sessionCSRFInitMu sync.Mutex
 // stable for the lifetime of the session so that forms rendered at
 // different times within the same session all use the same token.
 func CSRFToken(sess *Session) (string, error) {
+	return csrfTokenWithEntropy(sess, rand.Reader)
+}
+
+func csrfTokenWithEntropy(sess *Session, entropy io.Reader) (string, error) {
 	if sess == nil {
 		return "", fmt.Errorf("auth: csrf: nil session")
 	}
@@ -37,7 +42,7 @@ func CSRFToken(sess *Session) (string, error) {
 	}
 
 	b := make([]byte, csrfTokenBytes)
-	if _, err := rand.Read(b); err != nil {
+	if _, err := io.ReadFull(entropy, b); err != nil {
 		return "", fmt.Errorf("auth: csrf: generate token: %w", err)
 	}
 	state.token = hex.EncodeToString(b)

@@ -37,6 +37,19 @@ func TestCSRFTokenGeneratesNonEmptyToken(t *testing.T) {
 	}
 }
 
+func TestCSRFTokenEntropyFailureLeavesSessionUninitialized(t *testing.T) {
+	sess := &Session{ID: "entropy-failure"}
+	if token, err := csrfTokenWithEntropy(sess, bytes.NewReader(nil)); token != "" || err == nil {
+		t.Fatalf("csrfTokenWithEntropy(empty reader) = %q, %v; want empty token and error", token, err)
+	}
+	if sess.csrf == nil || sess.csrf.token != "" {
+		t.Fatalf("session token after entropy failure = %+v; want empty", sess.csrf)
+	}
+	if token, err := csrfTokenWithEntropy(sess, bytes.NewReader(bytes.Repeat([]byte{0x5a}, csrfTokenBytes))); err != nil || len(token) != 64 {
+		t.Fatalf("csrfTokenWithEntropy(retry) = %q, %v; want a token", token, err)
+	}
+}
+
 func TestCSRFTokenStoresTokenInSession(t *testing.T) {
 	t.Parallel()
 
