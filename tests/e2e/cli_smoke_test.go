@@ -557,6 +557,17 @@ func hermeticPackmonEnv(t *testing.T, extra map[string]string) []string {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatalf("create hermetic home: %v", err)
 	}
+	// The go toolchain that --auto-sbom runs reads its telemetry mode from
+	// $XDG_CONFIG_HOME/go/telemetry/mode (the GOTELEMETRY environment variable
+	// is not consulted) and in the default "local" mode keeps writing counters
+	// below this temporary HOME after it exits, racing the TempDir cleanup.
+	telemetry := filepath.Join(home, ".config", "go", "telemetry")
+	if err := os.MkdirAll(telemetry, 0o700); err != nil {
+		t.Fatalf("create hermetic go telemetry dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(telemetry, "mode"), []byte("off"), 0o600); err != nil {
+		t.Fatalf("turn off hermetic go telemetry: %v", err)
+	}
 	dbDir := filepath.Join(t.TempDir(), "db")
 	if err := os.MkdirAll(dbDir, 0o700); err != nil {
 		t.Fatalf("create hermetic db dir: %v", err)
