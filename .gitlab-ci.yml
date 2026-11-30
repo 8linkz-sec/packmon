@@ -27,7 +27,7 @@ variables:
     -Dsonar.exclusions=**/*_test.go,**/testdata/**,**/vendor/**,**/node_modules/**,.go/**,.cache/**,internal/web/static/htmx.min.js,internal/web/static/tailwind.css
     -Dsonar.tests=.
     -Dsonar.test.inclusions=**/*_test.go
-    -Dsonar.go.coverage.reportPaths=coverage.out
+    -Dsonar.go.coverage.reportPaths=coverage.out,integration-coverage.out
 
 # The test suites require these tools and fail (by design) when one is missing:
 #   Chromium            HTML report browser tests in cmd/packmon (PACKMON_BROWSER_BIN)
@@ -126,6 +126,9 @@ go-test-e2e:
 # scripts/integration-skip-pattern.sh; tests/ci tests the script and pins -p 1 and -skip.
 # Every push: the run takes about 3 minutes (local measurement 2026-11-26, TESTING.md "CI integration and e2e
 # jobs"), comparable to go-test-race.
+# Collect coverage for the database layer across the integration package and its imports; the untagged go-test
+# profile alone cannot measure its tagged PostgreSQL tests. The Sonar job imports both profiles while retaining
+# the database sources and the separate untagged 79.5% coverage gate.
 go-test-integration:
   extends: .go-base
   stage: test
@@ -157,7 +160,33 @@ go-test-integration:
     - make build build-server
     - packages=$(bash scripts/tagged-test-packages.sh integration)
     - skip_pattern=$(bash scripts/integration-skip-pattern.sh)
-    - PACKMON_TEST_BIN_DIR="$CI_PROJECT_DIR" go test -count=1 -p 1 -timeout=30m -tags integration -skip "$skip_pattern" $packages
+    - |
+      status=0
+      PACKMON_TEST_BIN_DIR="$CI_PROJECT_DIR" go test -count=1 -p 1 -timeout=30m -tags integration -coverpkg=./internal/db/... -coverprofile=/tmp/packmon-integration-coverage.out -skip "$skip_pattern" $packages || status=1
+      cp /tmp/packmon-integration-coverage.out integration-coverage.out || status=1
+      exit "$status"
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - integration-coverage.out
+
+# Override only the template's needs list to import the tagged database profile as well as the existing
+# untagged Go, lint, and Python artifacts. Keep this list aligned with templates/sonarqube.yml.
+sonarqube:
+  needs:
+    - job: go-test
+      artifacts: true
+      optional: true
+    - job: go-test-integration
+      artifacts: true
+      optional: true
+    - job: golangci-lint
+      artifacts: true
+      optional: true
+    - job: pytest
+      artifacts: true
+      optional: true
 
 # The remaining gates of `make verify` that no template job runs. Each repeats its Makefile recipe with the
 # Makefile's pins (tests/ci TestGitLabLocalGateJobsMatchMakefilePins), as a separate job so one finding never
