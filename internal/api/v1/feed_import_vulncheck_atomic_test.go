@@ -130,6 +130,42 @@ func TestHandleFeedImportVulnCheckBatchFailureDoesNotCommitEarlierBatches(t *tes
 	}
 }
 
+func TestVulnCheckStreamRejectsDerivedStatusBeforeCommit(t *testing.T) {
+	store := &atomicFailingVulnCheckStore{}
+	assertVulnCheckDerivedStatusRejected(t, store)
+	if store.streamCalls != 1 || !reflect.DeepEqual(store.streamBatchSizes, []int{1}) {
+		t.Fatalf("stream calls/batches = %d/%v, want 1/[1]", store.streamCalls, store.streamBatchSizes)
+	}
+	if len(store.committed) != 0 || len(store.upsertedStatuses) != 0 || len(store.auditEntries) != 0 {
+		t.Fatalf("invalid status committed entries=%d statuses=%d audits=%d", len(store.committed), len(store.upsertedStatuses), len(store.auditEntries))
+	}
+}
+
+func TestVulnCheckBufferedImportRejectsDerivedStatusBeforeCommit(t *testing.T) {
+	store := &stubStore{}
+	assertVulnCheckDerivedStatusRejected(t, store)
+	if len(store.vulnCheckEntries) != 0 || len(store.upsertedStatuses) != 0 || len(store.auditEntries) != 0 {
+		t.Fatalf("invalid status committed entries=%d statuses=%d audits=%d", len(store.vulnCheckEntries), len(store.upsertedStatuses), len(store.auditEntries))
+	}
+}
+
+func assertVulnCheckDerivedStatusRejected(t *testing.T, store FeedImportStore) {
+	t.Helper()
+	h := newTestFeedImportHandler(store)
+	// The explicit status is valid by itself. After one entry is parsed,
+	// entries_total defaults to one and makes entries_synced=2 invalid.
+	body := `{"entries":[{"cve_id":"CVE-2026-7601","cvss_score":5.5}],"status":{"entries_synced":2}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/feeds/vulncheck/import", strings.NewReader(body))
+
+	response, total, err := h.importVulnCheckRequest(context.Background(), "vulncheck", req, func(int, int) db.AdminAuditEntry {
+		return db.AdminAuditEntry{Action: "feed_import"}
+	})
+
+	if err == nil || response != nil || total != 1 {
+		t.Fatalf("result = (%+v, %d, %v), want rejected one-entry import", response, total, err)
+	}
+}
+
 func TestHandleFeedImportVulnCheckStreamCommitsStatusAndAuditAtomically(t *testing.T) {
 	store := &atomicFailingVulnCheckStore{}
 	h := newTestFeedImportHandler(store)

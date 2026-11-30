@@ -3948,12 +3948,12 @@ func TestHandleFeedStatusReturnsPerFeedHealthAndMessages(t *testing.T) {
 	now := time.Now().UTC()
 	store := &stubStore{
 		feedStatuses: []db.FeedSyncStatus{
-			{FeedName: "osv", LastSyncStatus: "success", LastSyncAt: ptrFeedTime(now.Add(-1 * time.Hour)), EntriesTotal: 10},
+			{FeedName: "osv", LastSyncStatus: "success", LastSyncAt: ptrFeedTime(now.Add(-1 * time.Hour)), EntriesTotal: 10, LastError: "stale failure from earlier sync"},
 			{FeedName: "vulncheck", LastSyncStatus: "skipped", LastSyncAt: ptrFeedTime(now.Add(-30 * time.Minute)), LastError: "api key not configured"},
 			{FeedName: "ghsa", LastSyncStatus: "error", LastSyncAt: ptrFeedTime(now.Add(-15 * time.Minute)), LastError: "clone failed"},
 			{FeedName: "socket", LastSyncStatus: "permanent_error", LastSyncAt: ptrFeedTime(now.Add(-10 * time.Minute)), EntriesTotal: 4, LastError: "Socket.dev API key not configured"},
 			{FeedName: "nvd", LastSyncStatus: "failed", LastSyncAt: ptrFeedTime(now.Add(-5 * time.Minute)), EntriesTotal: 7, LastError: "unexpected imported status"},
-			{FeedName: "external-ghsa", LastSyncStatus: "external", LastSyncAt: ptrFeedTime(now.Add(-3 * time.Minute))},
+			{FeedName: "external-ghsa", LastSyncStatus: "external", LastSyncAt: ptrFeedTime(now.Add(-3 * time.Minute)), LastError: "stale failure before external configuration"},
 		},
 	}
 	h := newTestHandler(store)

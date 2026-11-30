@@ -185,6 +185,8 @@ func TestF075StreamingMalformedBodiesPreserveState(t *testing.T) {
 		{name: "empty body", body: strings.NewReader("")},
 		{name: "top-level null", body: strings.NewReader(`null`)},
 		{name: "truncated JSON", body: strings.NewReader(`{"entries":[` + validEntry + `]`)},
+		{name: "missing entries value", body: strings.NewReader(`{"entries":`)},
+		{name: "truncated entries array", body: strings.NewReader(`{"entries":[` + validEntry)},
 		{name: "unknown field", body: strings.NewReader(`{"entries":[` + validEntry + `],"unexpected":true}`)},
 		{name: "unknown entry field", body: strings.NewReader(`{"entries":[{"cve_id":"CVE-2026-7501","score":0.1,"percentile":0.2,"unexpected":true}]}`)},
 		{name: "wrong top-level type", body: strings.NewReader(`[]`)},
@@ -296,6 +298,8 @@ func TestF075VulnCheckStreamingMalformedBodiesPreserveState(t *testing.T) {
 	}{
 		{name: "empty body", body: func() io.Reader { return strings.NewReader("") }},
 		{name: "truncated JSON", body: func() io.Reader { return strings.NewReader(`{"entries":[` + validEntry + `]`) }},
+		{name: "missing entries value", body: func() io.Reader { return strings.NewReader(`{"entries":`) }},
+		{name: "truncated entries array", body: func() io.Reader { return strings.NewReader(`{"entries":[` + validEntry) }},
 		{name: "unknown field", body: func() io.Reader { return strings.NewReader(`{"entries":[` + validEntry + `],"unexpected":true}`) }},
 		{name: "unknown entry field", body: func() io.Reader {
 			return strings.NewReader(`{"entries":[{"cve_id":"CVE-2026-7601","unexpected":true}]}`)
