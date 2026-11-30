@@ -1784,6 +1784,10 @@ like `make security`. The repository `.gitleaks.toml` keeps the shared gitleaks
 policy and additionally allowlists only the made-up keys in the `internal/logsafe`
 redaction fixtures.
 
+SonarQube analyzes `eslint.config.mjs` and `scripts/build-web-assets.mjs` for
+code smells, but excludes these build-only files from product line coverage.
+The five browser scripts remain in both source analysis and the LCOV report.
+
 The SonarQube analysis ignores two accepted findings, each for one rule in one
 file; the reasons sit next to the entries in `sonar-project.properties`:
 `css:S9423` in `internal/web/static/style.css`, where only the

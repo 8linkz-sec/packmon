@@ -13,6 +13,9 @@ test("the Node job supplies first-party browser coverage to Sonar", () => {
   assert.match(ci, /sonarqube:[\s\S]*?needs:[\s\S]*?job: node-check/);
   assert.match(ci, /sonar\.javascript\.lcov\.reportPaths=coverage\/lcov\.info/);
   assert.match(ci, /sonar\.test\.inclusions=[^\n]*tests\/js\/\*\.test\.mjs/);
-  assert.match(ci, /sonar\.exclusions=[^\n]*eslint\.config\.mjs/);
-  assert.match(ci, /sonar\.exclusions=[^\n]*scripts\/build-web-assets\.mjs/);
+  const sourceExclusions = ci.match(/^\s+-Dsonar\.exclusions=([^\n]+)$/m)?.[1] || "";
+  const coverageExclusions = ci.match(/^\s+-Dsonar\.coverage\.exclusions=([^\n]+)$/m)?.[1] || "";
+  assert.ok(!sourceExclusions.includes("eslint.config.mjs"));
+  assert.ok(!sourceExclusions.includes("scripts/build-web-assets.mjs"));
+  assert.equal(coverageExclusions, "eslint.config.mjs,scripts/build-web-assets.mjs");
 });

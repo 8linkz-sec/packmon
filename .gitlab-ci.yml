@@ -24,9 +24,10 @@ variables:
   # As in templates/go.yml, plus the generated/vendored web assets.
   SONAR_EXTRA_ARGS: >-
     -Dsonar.sources=.
-    -Dsonar.exclusions=**/*_test.go,**/testdata/**,**/vendor/**,**/node_modules/**,.go/**,.cache/**,internal/web/static/htmx.min.js,internal/web/static/tailwind.css,eslint.config.mjs,scripts/build-web-assets.mjs
+    -Dsonar.exclusions=**/*_test.go,**/testdata/**,**/vendor/**,**/node_modules/**,.go/**,.cache/**,internal/web/static/htmx.min.js,internal/web/static/tailwind.css
     -Dsonar.tests=.
     -Dsonar.test.inclusions=**/*_test.go,tests/js/*.test.mjs
+    -Dsonar.coverage.exclusions=eslint.config.mjs,scripts/build-web-assets.mjs
     -Dsonar.go.coverage.reportPaths=coverage.out,integration-coverage.out
     -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info
 
