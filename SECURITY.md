@@ -664,6 +664,7 @@ Chocolatey discovery warnings show only root-relative paths or a candidate's
 base name. If a candidate cannot be made relative to the scan root, including
 across Windows volumes, the warning uses a fixed reason instead of the
 filesystem error that contains the absolute root and candidate paths.
+Docker inventory discovery warnings apply the same path and fixed-reason rule.
 The local Docker inspector abstraction accepts only image references; the
 executable and `image inspect` subcommand remain fixed in production code.
 CLI ecosystem filters are validated before package discovery so a typo cannot
