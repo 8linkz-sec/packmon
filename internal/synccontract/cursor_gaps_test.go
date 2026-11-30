@@ -1,10 +1,34 @@
 package synccontract
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/8linkz-sec/packmon/internal/db"
 )
+
+func TestResponseFromNilExportKeepsEmptyDatasetsOnWire(t *testing.T) {
+	t.Parallel()
+
+	response := ResponseFromExport(nil, "degraded", map[string]string{"osv": "unavailable"})
+	if response.FeedStatus != "degraded" || response.FeedVersions["osv"] != "unavailable" {
+		t.Fatalf("nil export feed state = %q, %#v", response.FeedStatus, response.FeedVersions)
+	}
+	if response.SyncedAt != "" || response.SyncedXID != 0 || response.Truncated || response.HasMore || response.NextCursor != nil {
+		t.Fatalf("nil export pagination and timestamp = %+v, want zero values", response)
+	}
+
+	payload, err := json.Marshal(response)
+	if err != nil {
+		t.Fatalf("marshal nil export response: %v", err)
+	}
+	for _, field := range []string{"vulnerabilities", "malicious", "reputation", "lifecycle"} {
+		if !strings.Contains(string(payload), `"`+field+`":[]`) {
+			t.Fatalf("nil export %s = %s, want an empty JSON array", field, payload)
+		}
+	}
+}
 
 func TestCursorIsZero(t *testing.T) {
 	t.Parallel()
