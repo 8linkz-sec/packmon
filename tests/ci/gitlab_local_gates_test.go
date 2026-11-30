@@ -34,6 +34,19 @@ func TestGitLabSupplyChainReferencesAreImmutable(t *testing.T) {
 	}
 }
 
+func TestGitLabRaceJobUsesTwentyMinutePackageTimeout(t *testing.T) {
+	t.Parallel()
+	jobs := gitLabJobs(t)
+	raceScript := strings.Join(jobs["go-test-race"].Script, "\n")
+	if !strings.Contains(raceScript, "-race -count=1 -timeout=20m") {
+		t.Fatalf("go-test-race must allow 20 minutes per package under runner load: %s", raceScript)
+	}
+	plainScript := strings.Join(jobs["go-test"].Script, "\n")
+	if !strings.Contains(plainScript, "-count=1 -timeout=10m") {
+		t.Fatalf("go-test package timeout changed unexpectedly: %s", plainScript)
+	}
+}
+
 // The GitLab jobs that repeat a `make verify` gate (lint-shell, lint-docker, lint-powershell, lint-nongo,
 // security, the coverage check of `make test`) must use the Makefile's pins and flags, so the local gate and
 // the pipeline cannot drift apart.

@@ -82,7 +82,8 @@ go-test:
 go-test-race:
   extends: [.go-base, .packmon-test-tools]
   script:
-    - go test $(go list ./... | grep -v /node_modules/) -race -count=1 -timeout=10m
+    # Admin bcrypt tests exceeded 10 minutes under concurrent runner load (pipeline 501).
+    - go test $(go list ./... | grep -v /node_modules/) -race -count=1 -timeout=20m
 
 # Same linter line as the Makefile pin (GOLANGCI_LINT_VERSION), so local and CI runs agree; the image
 # follows its line tag (no digest) so every pipeline pulls the line's current patch release.
