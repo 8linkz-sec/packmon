@@ -76,45 +76,11 @@ func queryPrivacyScanLogs(ctx context.Context, tx pgx.Tx, selector db.PrivacyExp
 
 	out := make([]db.PrivacyExportScanLog, 0)
 	for rows.Next() {
-		var entry db.PrivacyExportScanLog
-		var feedVersionsJSON string
-		var findingIDsJSON string
-		var findingSeveritiesJSON string
-		if err := rows.Scan(
-			&entry.ScanID,
-			&entry.RepoName,
-			&entry.ScannedAt,
-			&entry.PackagesCount,
-			&entry.FindingsCount,
-			&entry.DurationMs,
-			&entry.ClientIP,
-			&entry.ClientVersion,
-			&entry.APIKeyID,
-			&entry.APIKeyName,
-			&entry.CorrelationID,
-			&entry.IdempotencyKey,
-			&entry.RequestDigest,
-			&entry.ResultDigest,
-			&entry.FindingsBlocking,
-			&entry.BlockThreshold,
-			&entry.FeedStatus,
-			&feedVersionsJSON,
-			&findingIDsJSON,
-			&findingSeveritiesJSON,
-			&entry.ManualAdvisoriesCount,
-		); err != nil {
-			return nil, fmt.Errorf("postgres: scan privacy scan log row: %w", err)
+		entry, err := scanScanLogRow(rows, "privacy scan log", "privacy scan log")
+		if err != nil {
+			return nil, err
 		}
-		if err := decodeScanLogJSON(feedVersionsJSON, &entry.FeedVersions); err != nil {
-			return nil, fmt.Errorf("postgres: decode privacy scan log feed versions: %w", err)
-		}
-		if err := decodeScanLogJSON(findingIDsJSON, &entry.FindingIDs); err != nil {
-			return nil, fmt.Errorf("postgres: decode privacy scan log finding ids: %w", err)
-		}
-		if err := decodeScanLogJSON(findingSeveritiesJSON, &entry.FindingSeverities); err != nil {
-			return nil, fmt.Errorf("postgres: decode privacy scan log finding severities: %w", err)
-		}
-		out = append(out, entry)
+		out = append(out, db.PrivacyExportScanLog(entry))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("postgres: iterate privacy scan log rows: %w", err)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/8linkz-sec/packmon/internal/db"
 	"github.com/8linkz-sec/packmon/internal/domain"
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -138,20 +139,7 @@ func (s *Store) FindReputationFindingsBatch(ctx context.Context, packages []db.P
 	}
 	defer ioutils.CloseSilently(rows)
 
-	findings := make([]domain.Finding, 0)
-	for rows.Next() {
-		rep, err := scanPackageReputation(rows)
-		if err != nil {
-			return nil, fmt.Errorf("postgres: scan reputation row: %w", err)
-		}
-		if finding, ok := reputationToFinding(rep); ok {
-			findings = append(findings, finding)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("postgres: iterate reputation findings: %w", err)
-	}
-	return findings, nil
+	return collectReputationFindings(rows)
 }
 
 func (s *Store) FindReputationFindings(ctx context.Context, ecosystem, name, source string) ([]domain.Finding, error) {
@@ -176,6 +164,10 @@ func (s *Store) FindReputationFindings(ctx context.Context, ecosystem, name, sou
 	}
 	defer ioutils.CloseSilently(rows)
 
+	return collectReputationFindings(rows)
+}
+
+func collectReputationFindings(rows pgx.Rows) ([]domain.Finding, error) {
 	findings := make([]domain.Finding, 0)
 	for rows.Next() {
 		rep, err := scanPackageReputation(rows)

@@ -270,31 +270,16 @@ func (s *Store) FindVulnerabilities(ctx context.Context, ecosystem, name, versio
 
 	var findings []domain.Finding
 	for rows.Next() {
-		var (
-			id           string
-			eco          string
-			pkg          string
-			rangesJSON   sql.NullString
-			versionsJSON sql.NullString
-			refsJSON     sql.NullString
-			severity     string
-			cvssScore    sql.NullFloat64
-			epssScore    sql.NullFloat64
-			cisaKEV      int
-			summary      sql.NullString
-			source       sql.NullString
-		)
-
-		if err := rows.Scan(&id, &eco, &pkg, &rangesJSON, &versionsJSON, &refsJSON, &severity,
-			&cvssScore, &epssScore, &cisaKEV, &summary, &source); err != nil {
+		row, err := scanLocalVulnerabilityRecord(rows)
+		if err != nil {
 			return nil, fmt.Errorf("sqlite: scan vulnerability row: %w", err)
 		}
 
 		// Check whether the requested version falls within any affected range
 		// or explicit affected-version list.
 		if version != "" {
-			constraintRanges, constraintVersions := db.NormalizeVersionConstraintJSON(nullableStringValue(rangesJSON), nullableStringValue(versionsJSON))
-			affected, matchErr := versionpkg.VersionAffected(version, constraintRanges, constraintVersions, eco)
+			constraintRanges, constraintVersions := db.NormalizeVersionConstraintJSON(nullableStringValue(row.rangesJSON), nullableStringValue(row.versionsJSON))
+			affected, matchErr := versionpkg.VersionAffected(version, constraintRanges, constraintVersions, row.eco)
 			if matchErr != nil {
 				// If we cannot parse ranges, treat the package as affected
 				// (fail-safe: do not silently hide vulnerabilities).
@@ -304,28 +289,28 @@ func (s *Store) FindVulnerabilities(ctx context.Context, ecosystem, name, versio
 			}
 		}
 
-		title := summary.String
+		title := row.summary.String
 		if title == "" {
-			title = id
+			title = row.id
 		}
-		resources := resourceLinksFromVulnerabilityReferences(id, refsJSON.String)
+		resources := resourceLinksFromVulnerabilityReferences(row.id, row.refsJSON.String)
 		primaryURL := ""
 		if len(resources) > 0 {
 			primaryURL = resources[0].URL
 		}
 
 		findings = append(findings, domain.Finding{
-			Name:         pkg,
+			Name:         row.pkg,
 			Version:      version,
-			Ecosystem:    domain.Ecosystem(eco),
+			Ecosystem:    domain.Ecosystem(row.eco),
 			Type:         domain.FindingTypeVulnerability,
-			Severity:     domain.Severity(severity),
-			AdvisoryID:   id,
+			Severity:     domain.Severity(row.severity),
+			AdvisoryID:   row.id,
 			Title:        title,
 			URL:          primaryURL,
 			Resources:    resources,
-			FixedVersion: versionpkg.ExtractFixedVersionConstraintFor(version, rangesJSON.String, ecosystem),
-			Source:       localFindingSource(source.String),
+			FixedVersion: versionpkg.ExtractFixedVersionConstraintFor(version, row.rangesJSON.String, ecosystem),
+			Source:       localFindingSource(row.source.String),
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -368,31 +353,16 @@ func (s *Store) findVulnerabilitiesBatchChunk(ctx context.Context, chunk localPa
 
 	var findings []domain.Finding
 	for rows.Next() {
-		var (
-			id           string
-			eco          string
-			pkg          string
-			rangesJSON   sql.NullString
-			versionsJSON sql.NullString
-			refsJSON     sql.NullString
-			severity     string
-			cvssScore    sql.NullFloat64
-			epssScore    sql.NullFloat64
-			cisaKEV      int
-			summary      sql.NullString
-			source       sql.NullString
-		)
-
-		if err := rows.Scan(&id, &eco, &pkg, &rangesJSON, &versionsJSON, &refsJSON, &severity,
-			&cvssScore, &epssScore, &cisaKEV, &summary, &source); err != nil {
+		record, err := scanLocalVulnerabilityRecord(rows)
+		if err != nil {
 			return nil, fmt.Errorf("sqlite: scan vulnerability batch row: %w", err)
 		}
 
 		row := localVulnerabilityRow{
-			id: id, ecosystem: eco, name: pkg, rangesJSON: rangesJSON.String, refsJSON: refsJSON.String,
-			severity: severity, summary: summary.String, source: source.String,
+			id: record.id, ecosystem: record.eco, name: record.pkg, rangesJSON: record.rangesJSON.String, refsJSON: record.refsJSON.String,
+			severity: record.severity, summary: record.summary.String, source: record.source.String,
 		}
-		versions := chunk.versionsByPackage[localPackageKey{ecosystem: eco, name: pkg}]
+		versions := chunk.versionsByPackage[localPackageKey{ecosystem: record.eco, name: record.pkg}]
 		if len(versions) == 0 {
 			findings = append(findings, localVulnerabilityFinding(row, ""))
 			continue
@@ -400,8 +370,8 @@ func (s *Store) findVulnerabilitiesBatchChunk(ctx context.Context, chunk localPa
 
 		for _, version := range versions {
 			if version != "" {
-				constraintRanges, constraintVersions := db.NormalizeVersionConstraintJSON(nullableStringValue(rangesJSON), nullableStringValue(versionsJSON))
-				affected, matchErr := versionpkg.VersionAffected(version, constraintRanges, constraintVersions, eco)
+				constraintRanges, constraintVersions := db.NormalizeVersionConstraintJSON(nullableStringValue(record.rangesJSON), nullableStringValue(record.versionsJSON))
+				affected, matchErr := versionpkg.VersionAffected(version, constraintRanges, constraintVersions, record.eco)
 				if matchErr == nil && !affected {
 					continue
 				}
@@ -414,6 +384,21 @@ func (s *Store) findVulnerabilitiesBatchChunk(ctx context.Context, chunk localPa
 	}
 
 	return findings, nil
+}
+
+type localVulnerabilityRecord struct {
+	id, eco, pkg, severity             string
+	rangesJSON, versionsJSON, refsJSON sql.NullString
+	cvssScore, epssScore               sql.NullFloat64
+	cisaKEV                            int
+	summary, source                    sql.NullString
+}
+
+func scanLocalVulnerabilityRecord(rows *sql.Rows) (localVulnerabilityRecord, error) {
+	var row localVulnerabilityRecord
+	err := rows.Scan(&row.id, &row.eco, &row.pkg, &row.rangesJSON, &row.versionsJSON, &row.refsJSON, &row.severity,
+		&row.cvssScore, &row.epssScore, &row.cisaKEV, &row.summary, &row.source)
+	return row, err
 }
 
 // localVulnerabilityRow holds the vulnerabilities_local columns a finding is
@@ -474,25 +459,12 @@ func (s *Store) FindMalicious(ctx context.Context, ecosystem, name, version stri
 
 	var findings []domain.Finding
 	for rows.Next() {
-		var (
-			id            string
-			eco           string
-			pkg           string
-			rangesRaw     sql.NullString
-			versionsRaw   sql.NullString
-			referencesRaw sql.NullString
-			riskType      string
-			severity      string
-			summary       sql.NullString
-			source        sql.NullString
-		)
-
-		if err := rows.Scan(&id, &eco, &pkg, &rangesRaw, &versionsRaw, &referencesRaw, &riskType,
-			&severity, &summary, &source); err != nil {
+		row, err := scanLocalMaliciousRecord(rows)
+		if err != nil {
 			return nil, fmt.Errorf("sqlite: scan malicious row: %w", err)
 		}
 
-		affected, err := localMaliciousAffectsVersion(id, eco, version, nullableStringValue(rangesRaw), nullableStringValue(versionsRaw))
+		affected, err := localMaliciousAffectsVersion(row.id, row.eco, version, nullableStringValue(row.rangesRaw), nullableStringValue(row.versionsRaw))
 		if err != nil {
 			return nil, err
 		}
@@ -501,8 +473,8 @@ func (s *Store) FindMalicious(ctx context.Context, ecosystem, name, version stri
 		}
 
 		findings = append(findings, localMaliciousFinding(localMaliciousRow{
-			id: id, ecosystem: eco, name: pkg, referencesRaw: referencesRaw.String, riskType: riskType,
-			severity: severity, summary: summary.String, source: source.String,
+			id: row.id, ecosystem: row.eco, name: row.pkg, referencesRaw: row.referencesRaw.String, riskType: row.riskType,
+			severity: row.severity, summary: row.summary.String, source: row.source.String,
 		}, version))
 	}
 	if err := rows.Err(); err != nil {
@@ -544,36 +516,23 @@ func (s *Store) findMaliciousBatchChunk(ctx context.Context, chunk localPackageP
 
 	var findings []domain.Finding
 	for rows.Next() {
-		var (
-			id            string
-			eco           string
-			pkg           string
-			rangesRaw     sql.NullString
-			versionsRaw   sql.NullString
-			referencesRaw sql.NullString
-			riskType      string
-			severity      string
-			summary       sql.NullString
-			source        sql.NullString
-		)
-
-		if err := rows.Scan(&id, &eco, &pkg, &rangesRaw, &versionsRaw, &referencesRaw, &riskType,
-			&severity, &summary, &source); err != nil {
+		record, err := scanLocalMaliciousRecord(rows)
+		if err != nil {
 			return nil, fmt.Errorf("sqlite: scan malicious batch row: %w", err)
 		}
 
 		row := localMaliciousRow{
-			id: id, ecosystem: eco, name: pkg, referencesRaw: referencesRaw.String, riskType: riskType,
-			severity: severity, summary: summary.String, source: source.String,
+			id: record.id, ecosystem: record.eco, name: record.pkg, referencesRaw: record.referencesRaw.String, riskType: record.riskType,
+			severity: record.severity, summary: record.summary.String, source: record.source.String,
 		}
-		requestedVersions := chunk.versionsByPackage[localPackageKey{ecosystem: eco, name: pkg}]
+		requestedVersions := chunk.versionsByPackage[localPackageKey{ecosystem: record.eco, name: record.pkg}]
 		if len(requestedVersions) == 0 {
 			findings = append(findings, localMaliciousFinding(row, ""))
 			continue
 		}
 
 		for _, version := range requestedVersions {
-			affected, err := localMaliciousAffectsVersion(id, eco, version, nullableStringValue(rangesRaw), nullableStringValue(versionsRaw))
+			affected, err := localMaliciousAffectsVersion(record.id, record.eco, version, nullableStringValue(record.rangesRaw), nullableStringValue(record.versionsRaw))
 			if err != nil {
 				return nil, err
 			}
@@ -588,6 +547,18 @@ func (s *Store) findMaliciousBatchChunk(ctx context.Context, chunk localPackageP
 	}
 
 	return findings, nil
+}
+
+type localMaliciousRecord struct {
+	id, eco, pkg, riskType, severity                       string
+	rangesRaw, versionsRaw, referencesRaw, summary, source sql.NullString
+}
+
+func scanLocalMaliciousRecord(rows *sql.Rows) (localMaliciousRecord, error) {
+	var row localMaliciousRecord
+	err := rows.Scan(&row.id, &row.eco, &row.pkg, &row.rangesRaw, &row.versionsRaw, &row.referencesRaw, &row.riskType,
+		&row.severity, &row.summary, &row.source)
+	return row, err
 }
 
 // localMaliciousRow holds the malicious_local columns a finding is built from;
@@ -680,37 +651,10 @@ func (s *Store) queryReputationFindings(ctx context.Context, ecosystem, name, ve
 
 	var findings []domain.Finding
 	for rows.Next() {
-		var (
-			id       string
-			eco      string
-			pkg      string
-			ver      string
-			typ      string
-			riskType string
-			severity string
-			summary  sql.NullString
-		)
-
-		if err := rows.Scan(&id, &eco, &pkg, &ver, &typ, &riskType, &severity, &summary); err != nil {
+		finding, err := scanLocalReputationFinding(rows)
+		if err != nil {
 			return nil, fmt.Errorf("sqlite: scan reputation finding row: %w", err)
 		}
-		title := summary.String
-		if title == "" {
-			title = id
-		}
-
-		finding := domain.Finding{
-			Name:       pkg,
-			Version:    ver,
-			Ecosystem:  domain.Ecosystem(eco),
-			Type:       domain.FindingType(typ),
-			Severity:   domain.Severity(severity),
-			AdvisoryID: id,
-			Title:      title,
-			RiskType:   riskType,
-			Source:     "reversinglabs",
-		}
-		finding.Severity = domain.NormalizeFindingSeverity(finding)
 		findings = append(findings, finding)
 	}
 	if err := rows.Err(); err != nil {
@@ -729,42 +673,49 @@ func (s *Store) findReputationFindingsBatch(ctx context.Context, chunk localRepu
 
 	var findings []domain.Finding
 	for rows.Next() {
-		var (
-			id       string
-			eco      string
-			pkg      string
-			ver      string
-			typ      string
-			riskType string
-			severity string
-			summary  sql.NullString
-		)
-
-		if err := rows.Scan(&id, &eco, &pkg, &ver, &typ, &riskType, &severity, &summary); err != nil {
+		finding, err := scanLocalReputationFinding(rows)
+		if err != nil {
 			return nil, fmt.Errorf("sqlite: scan reputation batch row: %w", err)
 		}
-		title := summary.String
-		if title == "" {
-			title = id
-		}
-		finding := domain.Finding{
-			Name:       pkg,
-			Version:    ver,
-			Ecosystem:  domain.Ecosystem(eco),
-			Type:       domain.FindingType(typ),
-			Severity:   domain.Severity(severity),
-			AdvisoryID: id,
-			Title:      title,
-			RiskType:   riskType,
-			Source:     "reversinglabs",
-		}
-		finding.Severity = domain.NormalizeFindingSeverity(finding)
 		findings = append(findings, finding)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("sqlite: iterate reputation batch rows: %w", err)
 	}
 	return findings, nil
+}
+
+func scanLocalReputationFinding(rows *sql.Rows) (domain.Finding, error) {
+	var (
+		id       string
+		eco      string
+		pkg      string
+		ver      string
+		typ      string
+		riskType string
+		severity string
+		summary  sql.NullString
+	)
+	if err := rows.Scan(&id, &eco, &pkg, &ver, &typ, &riskType, &severity, &summary); err != nil {
+		return domain.Finding{}, err
+	}
+	title := summary.String
+	if title == "" {
+		title = id
+	}
+	finding := domain.Finding{
+		Name:       pkg,
+		Version:    ver,
+		Ecosystem:  domain.Ecosystem(eco),
+		Type:       domain.FindingType(typ),
+		Severity:   domain.Severity(severity),
+		AdvisoryID: id,
+		Title:      title,
+		RiskType:   riskType,
+		Source:     "reversinglabs",
+	}
+	finding.Severity = domain.NormalizeFindingSeverity(finding)
+	return finding, nil
 }
 
 func reputationBatchQuery(chunk localReputationPackagePredicateChunk) string {

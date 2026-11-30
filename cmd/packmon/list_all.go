@@ -22,28 +22,7 @@ import (
 )
 
 // listAllPackage is one detected dependency row for the section-2 full list.
-type listAllPackage struct {
-	Name       string
-	Version    string
-	Ecosystem  domain.Ecosystem
-	LockFile   string
-	SourceType string
-	Dev        bool
-	Direct     bool
-	Indirect   bool
-	Optional   bool
-	Peer       bool
-	Via        []string
-	Parents    []domain.PackageParent
-	SourceRefs []string
-	// DeclaredVersion is the human-readable version hint next to an opaque
-	// pin (GitHub Actions "# v1.2.3" comment); local reporting only.
-	DeclaredVersion string
-	Scope           string
-	Relation        string
-	Flags           string
-	DockerRef       string
-}
+type listAllPackage inventoryPackage
 
 type listAllPackageReport struct {
 	Target            string
@@ -300,22 +279,7 @@ func listAllPackagesFromCollection(collection *scanner.PackageCollection) ([]lis
 			continue
 		}
 		seen[key] = struct{}{}
-		packages = append(packages, listAllPackage{
-			Name:            p.Name,
-			Version:         p.Version,
-			Ecosystem:       p.Ecosystem,
-			LockFile:        entry.SourceFile,
-			SourceType:      entry.SourceType,
-			Dev:             p.Dev,
-			Direct:          p.Direct,
-			Indirect:        p.Indirect,
-			Optional:        p.Optional,
-			Peer:            p.Peer,
-			Via:             append([]string(nil), p.Via...),
-			Parents:         append([]domain.PackageParent(nil), p.Parents...),
-			SourceRefs:      append([]string(nil), p.SourceRefs...),
-			DeclaredVersion: p.DeclaredVersion,
-		})
+		packages = append(packages, listAllPackage(inventoryPackageFromCollectionEntry(entry)))
 	}
 
 	return packages, warnings, nil

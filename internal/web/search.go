@@ -1,7 +1,6 @@
 package web
 
 import (
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -9,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/8linkz-sec/packmon/internal/db"
 	"github.com/8linkz-sec/packmon/internal/findinglinks"
 )
 
@@ -16,7 +16,6 @@ const (
 	maxSearchQueryLength = 128
 	minSearchQueryLength = 2
 	searchResultLimit    = 50
-	searchIDPreviewLimit = 5
 )
 
 // SearchData is the view model for the search template.
@@ -69,7 +68,7 @@ type VulnerabilityIDItem struct {
 // and attaches the canonical advisory URL for known ID prefixes. The
 // "+N more" remainder and unknown prefixes stay plain text (empty URL).
 func (r PackageSearchResult) VulnerabilityIDItems() []VulnerabilityIDItem {
-	parts := splitSearchVulnerabilityIDs(r.VulnerabilityIDs)
+	parts := db.SplitSearchVulnerabilityIDs(r.VulnerabilityIDs)
 	if len(parts) == 0 {
 		return nil
 	}
@@ -283,34 +282,8 @@ func matchedSearchRunes(text []rune, query string) []bool {
 
 func normalizeSearchResultPreviews(results []PackageSearchResult) {
 	for i := range results {
-		results[i].VulnerabilityIDs = formatSearchVulnerabilityIDPreview(results[i].VulnerabilityIDs, results[i].VulnerabilityCount)
+		results[i].VulnerabilityIDs = db.FormatSearchVulnerabilityIDPreview(results[i].VulnerabilityIDs, results[i].VulnerabilityCount)
 	}
-}
-
-func formatSearchVulnerabilityIDPreview(ids string, total int) string {
-	parts := splitSearchVulnerabilityIDs(ids)
-	if len(parts) == 0 {
-		return ""
-	}
-	if len(parts) > searchIDPreviewLimit {
-		parts = parts[:searchIDPreviewLimit]
-	}
-	if total > len(parts) {
-		parts = append(parts, fmt.Sprintf("+%d more", total-len(parts)))
-	}
-	return strings.Join(parts, ", ")
-}
-
-func splitSearchVulnerabilityIDs(ids string) []string {
-	raw := strings.Split(ids, ",")
-	out := make([]string, 0, len(raw))
-	for _, part := range raw {
-		part = strings.TrimSpace(part)
-		if part != "" {
-			out = append(out, part)
-		}
-	}
-	return out
 }
 
 func parseSearchPage(raw string) int {
