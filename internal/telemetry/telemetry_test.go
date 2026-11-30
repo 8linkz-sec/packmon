@@ -1015,6 +1015,18 @@ func (s *metricsStoreStub) DBPoolStats() db.DBPoolStats {
 
 var _ MetricsStore = (*metricsStoreStub)(nil)
 
+type metricsStoreWithoutOldest struct{ MetricsStore }
+
+type metricsStoreWithFailedOldest struct{ *metricsStoreStub }
+
+func (s *metricsStoreWithFailedOldest) OldestQueueJobs(ctx context.Context) (map[string]time.Time, error) {
+	s.recordContext(ctx)
+	s.mu.Lock()
+	s.oldestCalls++
+	s.mu.Unlock()
+	return nil, errors.New("oldest queue lookup failed")
+}
+
 type failingMetricsStore struct{}
 
 func (failingMetricsStore) ListFeedSyncStatuses(context.Context) ([]db.FeedSyncStatus, error) {
@@ -1395,6 +1407,64 @@ func TestMetricsHandlerUsesOldestQueueJobsProvider(t *testing.T) {
 	}
 }
 
+func TestMetricsHandlerFallsBackToListQueueJobs(t *testing.T) {
+	store := &metricsStoreStub{jobs: []db.RefreshJob{
+		{Source: "socket", Status: "pending", RequestedAt: time.Now().Add(-time.Minute)},
+	}}
+	rec := httptest.NewRecorder()
+	MetricsHandlerWithRegistry(NewRegistry(), metricsStoreWithoutOldest{store}, 7, nil)(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if store.listJobs != 1 || store.oldestCalls != 0 {
+		t.Fatalf("ListQueueJobs calls = %d, OldestQueueJobs calls = %d, want 1 and 0", store.listJobs, store.oldestCalls)
+	}
+	if !strings.Contains(rec.Body.String(), `packmon_queue_oldest_job_seconds{source="socket"}`) {
+		t.Fatalf("metrics output missing fallback oldest-job metric\n%s", rec.Body.String())
+	}
+}
+
+func TestMetricsHandlerRecordsOldestQueueProviderFailure(t *testing.T) {
+	store := &metricsStoreWithFailedOldest{metricsStoreStub: &metricsStoreStub{}}
+	rec := httptest.NewRecorder()
+	MetricsHandlerWithRegistry(NewRegistry(), store, 7, nil)(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if store.oldestCalls != 1 || store.listJobs != 0 {
+		t.Fatalf("OldestQueueJobs calls = %d, ListQueueJobs calls = %d, want 1 and 0", store.oldestCalls, store.listJobs)
+	}
+	if !strings.Contains(rec.Body.String(), `packmon_metrics_store_read_failures_total{operation="oldest_queue_jobs"} 1`) {
+		t.Fatalf("metrics output missing oldest-job failure counter\n%s", rec.Body.String())
+	}
+}
+
+func TestNilTelemetryDependenciesUseProcessRegistry(t *testing.T) {
+	const route = "GET /telemetry-default-registry"
+	key := httpMetricKey{Method: http.MethodGet, Route: route, Status: "200"}
+	before := Default().Snapshot().HTTPRequests[key].Count
+	mux := http.NewServeMux()
+	mux.HandleFunc(route, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	HTTPMiddleware(nil)(mux).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/telemetry-default-registry", nil))
+
+	rec := httptest.NewRecorder()
+	MetricsHandlerWithRegistry(nil, nil, 7, nil)(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metrics status = %d, want 200", rec.Code)
+	}
+	if got := Default().Snapshot().HTTPRequests[key].Count; got != before+1 {
+		t.Fatalf("default registry HTTP count = %d, want %d", got, before+1)
+	}
+	want := fmt.Sprintf("packmon_http_requests_total{method=\"GET\",route=%q,status=\"200\"} %d", route, before+1)
+	if !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("metrics output missing %q", want)
+	}
+}
+
 func TestMetricsHandlerDelegatesDashboardCacheAndCachesScanTotals(t *testing.T) {
 	store := &metricsStoreStub{
 		dash:  &db.DashboardStatsResult{TotalPackages: 3},
@@ -1515,19 +1585,17 @@ func TestRegistrySnapshotAndHelpersHandleEmptyInputs(t *testing.T) {
 func TestSortedHTTPMetricKeysOrdersByRouteMethodStatus(t *testing.T) {
 	keys := sortedHTTPMetricKeys(map[httpMetricKey]httpMetricSnapshot{
 		{Method: "POST", Route: "/b", Status: "200"}: {},
+		{Method: "POST", Route: "/a", Status: "200"}: {},
 		{Method: "GET", Route: "/a", Status: "500"}:  {},
 		{Method: "GET", Route: "/a", Status: "200"}:  {},
 	})
-	got := []string{
-		keys[0].Route + " " + keys[0].Method + " " + keys[0].Status,
-		keys[1].Route + " " + keys[1].Method + " " + keys[1].Status,
-		keys[2].Route + " " + keys[2].Method + " " + keys[2].Status,
+	got := make([]string, len(keys))
+	for i, key := range keys {
+		got[i] = key.Route + " " + key.Method + " " + key.Status
 	}
-	want := []string{"/a GET 200", "/a GET 500", "/b POST 200"}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("sorted key %d = %q, want %q (all: %v)", i, got[i], want[i], got)
-		}
+	want := []string{"/a GET 200", "/a GET 500", "/a POST 200", "/b POST 200"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("sorted keys = %v, want %v", got, want)
 	}
 }
 
@@ -1567,28 +1635,42 @@ func TestRegistryBuildInfoDefaultsAndNilReceiver(t *testing.T) {
 	if got := registry.BuildInfo(); got != want {
 		t.Fatalf("BuildInfo() = %+v, want %+v", got, want)
 	}
+
+	registry.SetBuildInfo(BuildInfo{Service: "packmon-server"})
+	want = BuildInfo{Service: "packmon-server", Version: "unknown", Commit: "unknown", Date: "unknown"}
+	if got := registry.BuildInfo(); got != want {
+		t.Fatalf("BuildInfo() with omitted fields = %+v, want %+v", got, want)
+	}
 }
 
 func TestMetricsClampFutureFeedAndQueueAges(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	future := now.Add(time.Hour)
-	status := db.FeedSyncStatus{FeedName: "osv", LastSyncAt: &future, UpdatedAt: future}
+	negativeDuration := -time.Second
+	status := db.FeedSyncStatus{
+		FeedName: "osv", LastSyncAt: &future, UpdatedAt: future,
+		LastSyncStatus: db.FeedSyncStatusSuccess, LastSyncDuration: &negativeDuration,
+	}
 	job := db.RefreshJob{Source: "socket", Status: "pending", RequestedAt: future}
 
 	var output strings.Builder
 	writer := bufio.NewWriter(&output)
-	writeFeedMetrics(writer, nil, []db.FeedSyncStatus{status}, now)
+	writeFeedMetrics(writer, nil, []db.FeedSyncStatus{status, {FeedName: " ", LastSyncStatus: db.FeedSyncStatusSuccess}}, now)
 	writeRefreshQueueMetrics(writer, nil, nil, []db.RefreshJob{job}, now)
 	if err := writer.Flush(); err != nil {
 		t.Fatalf("Flush() error = %v", err)
 	}
 	for _, want := range []string{
 		`packmon_feed_entries_age_seconds{feed="osv"} 0`,
+		`packmon_feed_sync_duration_seconds{feed="osv",status="success"} 0.000000000`,
 		`packmon_queue_oldest_job_seconds{source="socket"} 0`,
 	} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("metrics output missing %q:\n%s", want, output.String())
 		}
+	}
+	if strings.Contains(output.String(), `packmon_feed_sync_status{feed=" "`) {
+		t.Fatalf("metrics output contains a blank feed label:\n%s", output.String())
 	}
 }
 
