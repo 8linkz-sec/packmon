@@ -459,7 +459,8 @@ func assertRunPythonInstallFailures(t *testing.T) {
 
 func TestRunEnvironmentAndPostInstallChecks(t *testing.T) {
 	assertRunPathEnvironment(t)
-	assertRunPostInstallFailures(t)
+	assertRunPostInstallLookupFailure(t)
+	assertRunPostInstallVersionMismatch(t)
 	assertRunPythonPostInstallFailure(t)
 	assertRunSanitizedEnv(t)
 }
@@ -485,7 +486,7 @@ func assertRunPathEnvironment(t *testing.T) {
 	}
 }
 
-func assertRunPostInstallFailures(t *testing.T) {
+func assertRunPostInstallLookupFailure(t *testing.T) {
 	t.Helper()
 	installGen := &fakeGenerator{
 		tool:    "cyclonedx-npm",
@@ -504,7 +505,10 @@ func assertRunPostInstallFailures(t *testing.T) {
 	}, installGen); err == nil || !strings.Contains(err.Error(), "still not on PATH") {
 		t.Fatalf("ensureTool(post-install lookup failure) error = %v", err)
 	}
+}
 
+func assertRunPostInstallVersionMismatch(t *testing.T) {
+	t.Helper()
 	installed := false
 	versionGen := &fakeGenerator{
 		tool: "cyclonedx-npm",
