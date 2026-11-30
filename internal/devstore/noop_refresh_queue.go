@@ -26,9 +26,7 @@ func (s *Store) EnqueueRefreshWithAudit(_ context.Context, job *db.RefreshJob, a
 	}
 	if audit != nil {
 		entry := audit(created, position)
-		if err := s.insertAdminAuditLogLocked(&entry); err != nil {
-			return false, 0, fmt.Errorf("%w: %v", db.ErrAdminAuditLog, err)
-		}
+		s.insertAdminAuditLogLocked(&entry)
 	}
 	return created, position, nil
 }
@@ -342,9 +340,7 @@ func (s *Store) PurgeQueueWithAudit(_ context.Context, audit *db.AdminAuditEntry
 	if err := db.SetAdminAuditDetail(audit, "purged", fmt.Sprint(purged)); err != nil {
 		return 0, err
 	}
-	if err := s.insertAdminAuditLogLocked(audit); err != nil {
-		return 0, fmt.Errorf("%w: %v", db.ErrAdminAuditLog, err)
-	}
+	s.insertAdminAuditLogLocked(audit)
 	return s.purgeQueueLocked(), nil
 }
 
@@ -377,9 +373,7 @@ func (s *Store) UpdateQueueJobPriorityWithAudit(_ context.Context, jobID, priori
 	if err != nil {
 		return err
 	}
-	if err := s.insertAdminAuditLogLocked(audit); err != nil {
-		return fmt.Errorf("%w: %v", db.ErrAdminAuditLog, err)
-	}
+	s.insertAdminAuditLogLocked(audit)
 	s.refreshJobs[index].Priority = priority
 	return nil
 }
@@ -409,9 +403,7 @@ func (s *Store) RetryQueueJobWithAudit(_ context.Context, jobID int, audit *db.A
 	if err != nil {
 		return err
 	}
-	if err := s.insertAdminAuditLogLocked(audit); err != nil {
-		return fmt.Errorf("%w: %v", db.ErrAdminAuditLog, err)
-	}
+	s.insertAdminAuditLogLocked(audit)
 	s.refreshJobs[index].Status = db.RefreshStatusPending
 	s.refreshJobs[index].RequestedAt = time.Now().UTC()
 	s.refreshJobs[index].ProcessedAt = nil
@@ -451,9 +443,7 @@ func (s *Store) PauseQueueJobWithAudit(_ context.Context, jobID int, audit *db.A
 	if err != nil {
 		return err
 	}
-	if err := s.insertAdminAuditLogLocked(audit); err != nil {
-		return fmt.Errorf("%w: %v", db.ErrAdminAuditLog, err)
-	}
+	s.insertAdminAuditLogLocked(audit)
 	s.refreshJobs[index].Status = db.RefreshStatusPaused
 	return nil
 }
@@ -487,9 +477,7 @@ func (s *Store) ResumeQueueJobWithAudit(_ context.Context, jobID int, audit *db.
 	if err != nil {
 		return err
 	}
-	if err := s.insertAdminAuditLogLocked(audit); err != nil {
-		return fmt.Errorf("%w: %v", db.ErrAdminAuditLog, err)
-	}
+	s.insertAdminAuditLogLocked(audit)
 	s.refreshJobs[index].Status = db.RefreshStatusPending
 	s.refreshJobs[index].ProcessedAt = nil
 	s.refreshJobs[index].Error = ""
@@ -532,9 +520,7 @@ func (s *Store) ClearQueueWithAudit(_ context.Context, statuses []string, audit 
 	if err := db.SetAdminAuditDetail(audit, "cleared", fmt.Sprint(cleared)); err != nil {
 		return 0, err
 	}
-	if err := s.insertAdminAuditLogLocked(audit); err != nil {
-		return 0, fmt.Errorf("%w: %v", db.ErrAdminAuditLog, err)
-	}
+	s.insertAdminAuditLogLocked(audit)
 	return s.clearQueueWithAllowedLocked(allowed), nil
 }
 

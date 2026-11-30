@@ -26,9 +26,7 @@ func (s *Store) UpsertManualAdvisoryWithAudit(_ context.Context, advisory *db.Ma
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.insertAdminAuditLogLocked(audit); err != nil {
-		return err
-	}
+	s.insertAdminAuditLogLocked(audit)
 	return s.upsertManualAdvisoryLocked(advisory)
 }
 
@@ -71,9 +69,7 @@ func (s *Store) DeleteManualAdvisoryWithAudit(_ context.Context, id string, audi
 	if _, ok := s.manualAdvisoryByIDLocked(id); !ok {
 		return fmt.Errorf("manual advisory %s not found", id)
 	}
-	if err := s.insertAdminAuditLogLocked(audit); err != nil {
-		return err
-	}
+	s.insertAdminAuditLogLocked(audit)
 	return s.deleteManualAdvisoryLocked(id)
 }
 
