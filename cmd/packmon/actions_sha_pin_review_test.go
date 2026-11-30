@@ -89,3 +89,30 @@ func TestResolveOutdatedLatestGitHubActionSHAMatchesListAllPath(t *testing.T) {
 		})
 	}
 }
+
+func TestGitHubActionTagCommitRejectsUnsafeIdentityAndInvalidCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action string
+		commit string
+		calls  int
+	}{
+		{name: "unsafe action name", action: "../checkout", commit: "abcdef1234567"},
+		{name: "short commit", action: "actions/checkout", commit: "abcdef", calls: 1},
+		{name: "non-hex commit", action: "actions/checkout", commit: "zzzzzzz", calls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			commit, ok := githubActionTagCommit(context.Background(), tc.action, "v4", func(_ context.Context, remote, tag string) (string, bool) {
+				calls++
+				if remote != "https://github.com/actions/checkout.git" || tag != "v4" {
+					t.Fatalf("tag lookup = (%q, %q), want the canonical action remote and v4", remote, tag)
+				}
+				return tc.commit, true
+			})
+			if ok || commit != "" || calls != tc.calls {
+				t.Fatalf("githubActionTagCommit() = (%q, %t), calls = %d; want no commit and %d calls", commit, ok, calls, tc.calls)
+			}
+		})
+	}
+}

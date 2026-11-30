@@ -270,6 +270,31 @@ func TestLocalCheckerFailurePathsAreBoundedAndReleaseResources(t *testing.T) {
 	t.Run("history path resolution failure is non-fatal", assertHistoryPathFailureNonFatal)
 }
 
+func TestRunScanTargetsStopsAfterDatabasePreflightFailure(t *testing.T) {
+	isolateCLIConfigDiscovery(t)
+	unsetHomeDirectory(t)
+	t.Setenv("PACKMON_DB_PATH", "")
+
+	first := t.TempDir()
+	second := t.TempDir()
+	secondOutput := filepath.Join(t.TempDir(), "second-result.json")
+	targets := []scanTarget{{Name: "first", Path: first}, {Name: "second", Path: second}}
+	settings := []scanSettings{
+		{Path: first, Mode: "local", FailOn: "CRITICAL", MaxDepth: 1, Timeout: 1, Quiet: true, OmitRepoMetadata: true},
+		{Path: second, Mode: "auto", FailOn: "CRITICAL", MaxDepth: 1, Timeout: 1, Quiet: true, OmitRepoMetadata: true, OutputJSON: secondOutput},
+	}
+	_, err := runScanTargets(context.Background(), targets, settings, true)
+	if err == nil || !strings.Contains(err.Error(), "PACKMON_DB_PATH or db.path") {
+		t.Fatalf("runScanTargets() error = %v, want the first target's database-path diagnostic", err)
+	}
+	if got := exitCodeForError(err); got != ExitOperational {
+		t.Fatalf("exit code = %d, want operational exit %d", got, ExitOperational)
+	}
+	if _, statErr := os.Stat(secondOutput); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("second target output exists or could not be checked: %v", statErr)
+	}
+}
+
 func assertEagerLocalPathFailure(t *testing.T) {
 	t.Helper()
 	isolateCLIConfigDiscovery(t)

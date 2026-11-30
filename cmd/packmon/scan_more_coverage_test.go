@@ -475,6 +475,16 @@ func TestResolveScanSettingsRejectsInvalidLogLevelInputs(t *testing.T) {
 		}
 	})
 
+	t.Run("config", func(t *testing.T) {
+		t.Setenv("PACKMON_LOG_LEVEL", "")
+		flagLogLevel = "INFO"
+		cfg := &cliConfig{Log: cliLogConfig{Level: "verbose"}}
+		_, err := resolveScanSettings(newScanCmd(), cfg, target, flags)
+		if err == nil || !strings.Contains(err.Error(), `invalid log level "verbose"`) {
+			t.Fatalf("resolveScanSettings(config log level) error = %v, want invalid config value", err)
+		}
+	})
+
 	t.Run("flag", func(t *testing.T) {
 		t.Setenv("PACKMON_LOG_LEVEL", "")
 		cmd := newScanCmd()
@@ -514,6 +524,11 @@ func TestResolveScanSettingsRejectsInvalidLogFormatEnv(t *testing.T) {
 	_, err := resolveScanSettings(newScanCmd(), nil, target, flags)
 	if err == nil || !strings.Contains(err.Error(), "PACKMON_LOG_FORMAT") {
 		t.Fatalf("resolveScanSettings() error = %v, want invalid PACKMON_LOG_FORMAT rejection", err)
+	}
+	t.Setenv("PACKMON_LOG_FORMAT", "")
+	_, err = resolveScanSettings(newScanCmd(), &cliConfig{Log: cliLogConfig{Format: "xml"}}, target, flags)
+	if err == nil || !strings.Contains(err.Error(), `invalid log format "xml"`) {
+		t.Fatalf("resolveScanSettings(config log format) error = %v, want invalid config value", err)
 	}
 }
 
@@ -608,6 +623,46 @@ func TestRunScanCommandReturnsTypedOperationalError(t *testing.T) {
 	}
 	if codeErr.Code() != ExitOperational {
 		t.Fatalf("exit code = %d, want %d", codeErr.Code(), ExitOperational)
+	}
+}
+
+func TestRunScanCommandRejectsConfigAndTargetSelectionBeforeScanning(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T)
+		flags scanFlagValues
+		want  string
+	}{
+		{
+			name: "malformed config",
+			setup: func(t *testing.T) {
+				t.Helper()
+				if err := os.WriteFile(".packmon.yaml", []byte("repos: ["), 0o600); err != nil {
+					t.Fatalf("write malformed config: %v", err)
+				}
+			},
+			want: "parse .packmon.yaml",
+		},
+		{
+			name:  "conflicting target selectors",
+			flags: scanFlagValues{All: true, Repo: "app"},
+			want:  "--all and --repo",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateCLIConfigDiscovery(t)
+			if tc.setup != nil {
+				tc.setup(t)
+			}
+			cmd := newScanCmd()
+			err := runScanCommand(cmd, nil, tc.flags)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("runScanCommand() error = %v, want %q", err, tc.want)
+			}
+			if got := exitCodeForError(err); got != ExitOperational {
+				t.Fatalf("exit code = %d, want operational exit %d", got, ExitOperational)
+			}
+		})
 	}
 }
 
