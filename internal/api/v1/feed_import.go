@@ -165,7 +165,7 @@ func (h *FeedImportHandler) HandleImport(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		var decodeErr *feedImportDecodeError
 		if errors.As(err, &decodeErr) {
-			bodyName := feedImportBodyName(decodeErr.bodyName)
+			bodyName := decodeErr.bodyName
 			message := "invalid JSON body: " + decodeErr.Error()
 			h.logger.Warn("feed import: invalid "+bodyName+" body", "feed", feed, "error", decodeErr.Unwrap(), "correlation_id", correlationID)
 			if statusErr := h.recordRejectedFeedImportStatus(r, feed, message, 1, correlationID); statusErr != nil {
@@ -223,13 +223,6 @@ func (h *FeedImportHandler) HandleImport(w http.ResponseWriter, r *http.Request)
 		"correlation_id", correlationID,
 	)
 	writeJSONForRequest(w, r, http.StatusOK, resp)
-}
-
-func feedImportBodyName(name string) string {
-	if name == "" {
-		return "request"
-	}
-	return name
 }
 
 func (h *FeedImportHandler) recordRejectedFeedImportStatus(r *http.Request, feed, reason string, entriesTotal int, correlationID string) error {
