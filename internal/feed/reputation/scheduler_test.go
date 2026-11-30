@@ -270,6 +270,34 @@ func TestSchedulerAsyncDoesNotRunAfterBackgroundContextCanceled(t *testing.T) {
 	}
 }
 
+func TestSchedulerAsyncAcceptsNilContextAndRetryStopsOnCancellation(t *testing.T) {
+	t.Parallel()
+
+	var nilScheduler *Scheduler
+	nilScheduler.ScheduleReversingLabsAsync(nil, nil, nil) //nolint:staticcheck // SA1012: the nil-context fallback is under test.
+	store := &schedulerStore{markCalled: make(chan struct{}, 1)}
+	scheduler := NewScheduler(store, slog.Default(), Config{
+		ReversingLabsActive: true, ReversingLabsMaxSchedulePerCheck: 1,
+	})
+	scheduler.ScheduleReversingLabsAsync(nil, []domain.Package{ //nolint:staticcheck // SA1012: the nil-context fallback is under test.
+		{Name: "left-pad", Version: "1.3.0", Ecosystem: domain.EcosystemNPM},
+	}, nil)
+	select {
+	case <-store.markCalled:
+	case <-time.After(time.Second):
+		t.Fatal("async scheduler did not process a valid package with a nil context")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if waitBeforeStoreRetry(ctx, 1) {
+		t.Fatal("store retry continued after cancellation")
+	}
+	if got := boundedPanicDiagnostic("short panic"); got != "short panic" {
+		t.Fatalf("boundedPanicDiagnostic(short) = %q", got)
+	}
+}
+
 func TestSchedulerConfigureDefaultsAndCoverageHelpers(t *testing.T) {
 	t.Parallel()
 

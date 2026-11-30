@@ -57,6 +57,21 @@ func TestBuildReversingLabsPURLRejectsOverlongCoordinates(t *testing.T) {
 	}
 }
 
+func TestBuildReversingLabsPURLRejectsEmptyScopedAndMavenSegments(t *testing.T) {
+	for _, tc := range []struct {
+		ecosystem string
+		name      string
+	}{
+		{ecosystem: "npm", name: "@"},
+		{ecosystem: "maven", name: ":artifact"},
+		{ecosystem: "maven", name: "group:"},
+	} {
+		if got, ok := BuildReversingLabsPURL(tc.ecosystem, tc.name, "1.0.0"); ok || got != "" {
+			t.Errorf("BuildReversingLabsPURL(%q, %q) = %q, %v; want unsupported coordinate", tc.ecosystem, tc.name, got, ok)
+		}
+	}
+}
+
 func TestBuildReversingLabsPURLExactUnicodeByteLimits(t *testing.T) {
 	exactName := strings.Repeat("é", 255) + "ab"
 	exactVersion := strings.Repeat("é", 127) + "ab"

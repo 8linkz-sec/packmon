@@ -72,3 +72,13 @@ func TestRepeatedErrorLoggerSummarizesSuppressedErrorsAfterWindow(t *testing.T) 
 		t.Fatalf("logs missing suppressed summary count: %s", output)
 	}
 }
+
+func TestRepeatedErrorLoggerAcceptsDefaultLogger(t *testing.T) {
+	t.Parallel()
+
+	throttle := NewRepeatedErrorLogger(time.Hour)
+	throttle.Warn(nil, "worker warning", nil)
+	if throttle.lastError.IsZero() {
+		t.Fatal("Warn(nil logger) did not record the first warning")
+	}
+}
