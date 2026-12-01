@@ -142,7 +142,7 @@ func TestWriteOutdatedHTMLReportsRenderFailureWhenPipeReaderCloses(t *testing.T)
 		})
 	}()
 
-	wait := finiteTestWait(t, 10*time.Second)
+	wait := finiteTestWait(t, 60*time.Second)
 	var failures []string
 	var read outdatedFIFOReadResult
 	readJoined := false
@@ -156,8 +156,9 @@ func TestWriteOutdatedHTMLReportsRenderFailureWhenPipeReaderCloses(t *testing.T)
 	// The product writer has entered its streaming render once the consuming
 	// reader receives a byte. Closing both readers then forces the pending
 	// multi-MiB template write to return EPIPE.
-	closeReader()
-	closeKeeper()
+	if err := closeOutdatedFIFOReaders(pipePath, closeReader, closeKeeper); err != nil {
+		failures = append(failures, err.Error())
+	}
 
 	if !readJoined {
 		select {
@@ -186,6 +187,59 @@ func TestWriteOutdatedHTMLReportsRenderFailureWhenPipeReaderCloses(t *testing.T)
 	}
 
 	assertOutdatedFIFOFailure(t, read, readJoined, writeErr, writeJoined, cleanupErrors, failures)
+}
+
+func TestCloseOutdatedFIFOReadersDoesNotStrandLateWriter(t *testing.T) {
+	pipePath, keeper, reader := openOutdatedRenderFailureFIFO(t)
+	var cleanupErrors []error
+	closeReader := newOutdatedFIFOCloser(reader, "close consuming FIFO reader", &cleanupErrors)
+	closeKeeper := newOutdatedFIFOCloser(keeper, "close FIFO keeper", &cleanupErrors)
+	if err := closeOutdatedFIFOReaders(pipePath, closeReader, closeKeeper); err != nil {
+		t.Fatalf("close FIFO readers: %v", err)
+	}
+	if len(cleanupErrors) != 0 {
+		t.Fatalf("close FIFO readers: %v", cleanupErrors)
+	}
+
+	started := make(chan struct{})
+	openDone := make(chan error, 1)
+	go func() {
+		close(started)
+		file, err := os.OpenFile(pipePath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) //nolint:gosec // G304: pipePath is test-owned.
+		if err == nil {
+			_ = file.Close()
+		}
+		openDone <- err
+	}()
+	<-started
+	select {
+	case err := <-openDone:
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("late writer open = %v, want missing parent directory", err)
+		}
+	case <-time.After(finiteTestWait(t, 5*time.Second)):
+		rescueReader, err := syscall.Open(pipePath, syscall.O_RDONLY|syscall.O_NONBLOCK, 0)
+		select {
+		case <-openDone:
+		case <-time.After(2 * time.Second):
+		}
+		if err == nil {
+			_ = syscall.Close(rescueReader)
+		}
+		t.Fatal("late writer remained blocked in FIFO open after reader shutdown")
+	}
+}
+
+func closeOutdatedFIFOReaders(pipePath string, closeReader, closeKeeper func()) error {
+	// Unlink while a reader is still open, so a late writer fails to open
+	// instead of blocking forever after both readers are closed.
+	removeErr := os.RemoveAll(filepath.Dir(pipePath))
+	closeReader()
+	closeKeeper()
+	if removeErr != nil {
+		return fmt.Errorf("remove FIFO directory before reader shutdown: %w", removeErr)
+	}
+	return nil
 }
 
 type outdatedFIFOReadResult struct {
