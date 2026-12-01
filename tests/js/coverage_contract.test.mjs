@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
-test("the Node job supplies first-party browser coverage to Sonar", () => {
-  const ci = readFileSync(new URL("../../.gitlab-ci.yml", import.meta.url), "utf8");
+test("the Node job supplies first-party browser coverage to Sonar", (t) => {
+  const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
+  const templatesRoot = resolve(repoRoot, process.env.CI_TEMPLATES_REPO || "../ci-templates");
+  const privateCIPath = resolve(templatesRoot, "projects", "packmon.yml");
+  if (!process.env.CI_TEMPLATES_REPO && !existsSync(privateCIPath)) {
+    t.skip("private CI contract checks require a local ci-templates checkout or CI_TEMPLATES_REPO");
+    return;
+  }
+  const ci = readFileSync(privateCIPath, "utf8");
   const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
 
   assert.match(pkg.scripts["test:js"], /--experimental-test-coverage/);
@@ -24,5 +33,5 @@ test("the Node job supplies first-party browser coverage to Sonar", () => {
   for (const path of coverageOnlyExclusions) {
     assert.ok(!sourceExclusions.includes(path), `${path} must stay in source analysis`);
   }
-  assert.deepEqual(coverageExclusions.split(","), coverageOnlyExclusions);
+  assert.deepEqual(coverageExclusions.trim().split(","), coverageOnlyExclusions);
 });

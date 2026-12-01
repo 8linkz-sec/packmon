@@ -28,8 +28,8 @@ type integrationPostgresJob struct {
 func TestIntegrationPostgresUsesGeneratedDisposablePassword(t *testing.T) {
 	t.Parallel()
 	var pipeline map[string]yaml.Node
-	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".gitlab-ci.yml")), &pipeline); err != nil {
-		t.Fatalf("parse .gitlab-ci.yml: %v", err)
+	if err := yaml.Unmarshal([]byte(readPrivateGitLabCI(t)), &pipeline); err != nil {
+		t.Fatalf("parse private CI config: %v", err)
 	}
 	var job integrationPostgresJob
 	integrationNode := pipeline["go-test-integration"]
@@ -178,8 +178,8 @@ func TestGitLabTaggedJobsPinTheirGuards(t *testing.T) {
 	t.Parallel()
 
 	var pipeline map[string]yaml.Node
-	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".gitlab-ci.yml")), &pipeline); err != nil {
-		t.Fatalf("parse .gitlab-ci.yml: %v", err)
+	if err := yaml.Unmarshal([]byte(readPrivateGitLabCI(t)), &pipeline); err != nil {
+		t.Fatalf("parse private CI config: %v", err)
 	}
 	e2e := jobScriptLines(t, pipeline, "go-test-e2e")
 	for _, want := range []string{
@@ -219,8 +219,8 @@ func TestGitLabImportsTaggedDatabaseCoverage(t *testing.T) {
 	t.Parallel()
 
 	var pipeline map[string]yaml.Node
-	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".gitlab-ci.yml")), &pipeline); err != nil {
-		t.Fatalf("parse .gitlab-ci.yml: %v", err)
+	if err := yaml.Unmarshal([]byte(readPrivateGitLabCI(t)), &pipeline); err != nil {
+		t.Fatalf("parse private CI config: %v", err)
 	}
 	assertIntegrationCoverageProducer(t, pipeline)
 	assertSonarIntegrationArtifact(t, pipeline)
@@ -301,8 +301,8 @@ func TestGitLabExcludesTestOnlyPOSIXHelperFromCoverageOnly(t *testing.T) {
 	t.Parallel()
 
 	var pipeline map[string]yaml.Node
-	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".gitlab-ci.yml")), &pipeline); err != nil {
-		t.Fatalf("parse .gitlab-ci.yml: %v", err)
+	if err := yaml.Unmarshal([]byte(readPrivateGitLabCI(t)), &pipeline); err != nil {
+		t.Fatalf("parse private CI config: %v", err)
 	}
 	var variables struct {
 		SonarExtraArgs string `yaml:"SONAR_EXTRA_ARGS"`
@@ -338,13 +338,13 @@ func jobScriptLines(t *testing.T, pipeline map[string]yaml.Node, job string) []s
 	t.Helper()
 	node, ok := pipeline[job]
 	if !ok {
-		t.Fatalf(".gitlab-ci.yml has no job %s", job)
+		t.Fatalf("private CI config has no job %s", job)
 	}
 	var definition struct {
 		Script []string `yaml:"script"`
 	}
 	if err := node.Decode(&definition); err != nil {
-		t.Fatalf("decode .gitlab-ci.yml job %s: %v", job, err)
+		t.Fatalf("decode private CI config job %s: %v", job, err)
 	}
 	var lines []string
 	for _, entry := range definition.Script {

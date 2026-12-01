@@ -84,8 +84,8 @@ func TestGitLabTaggedJobsUseTheTaggedInventory(t *testing.T) {
 	t.Parallel()
 
 	var pipeline map[string]yaml.Node
-	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".gitlab-ci.yml")), &pipeline); err != nil {
-		t.Fatalf("parse .gitlab-ci.yml: %v", err)
+	if err := yaml.Unmarshal([]byte(readPrivateGitLabCI(t)), &pipeline); err != nil {
+		t.Fatalf("parse private CI config: %v", err)
 	}
 	for job, wants := range map[string][]string{
 		"go-vet-tagged":       {taggedPackagesScript + " integration e2e", "go vet -tags integration,e2e"},
@@ -94,21 +94,21 @@ func TestGitLabTaggedJobsUseTheTaggedInventory(t *testing.T) {
 	} {
 		node, ok := pipeline[job]
 		if !ok {
-			t.Fatalf(".gitlab-ci.yml has no job %s", job)
+			t.Fatalf("private CI config has no job %s", job)
 		}
 		var definition struct {
 			Script []string `yaml:"script"`
 		}
 		if err := node.Decode(&definition); err != nil {
-			t.Fatalf("decode .gitlab-ci.yml job %s: %v", job, err)
+			t.Fatalf("decode private CI config job %s: %v", job, err)
 		}
 		script := strings.Join(definition.Script, "\n")
 		if script == "" {
-			t.Fatalf(".gitlab-ci.yml has no script for job %s", job)
+			t.Fatalf("private CI config has no script for job %s", job)
 		}
 		for _, want := range wants {
 			if !strings.Contains(script, want) {
-				t.Fatalf(".gitlab-ci.yml job %s script misses %q:\n%s", job, want, script)
+				t.Fatalf("private CI config job %s script misses %q:\n%s", job, want, script)
 			}
 		}
 	}

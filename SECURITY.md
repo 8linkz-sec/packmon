@@ -1225,8 +1225,9 @@ protect. The GitLab pipeline below builds and Trivy-scans both images on every
 `main` push; a local Trivy filesystem scan still covers the repository
 lockfiles (see `docs/runbook.md` -> "Container image vulnerability scans").
 
-Since November 2026 a self-hosted GitLab pipeline (`.gitlab-ci.yml`, see
-`DESIGN.md` -> "CI/CD Integration") runs gitleaks as a blocking job, and
+Since November 2026 a self-hosted GitLab pipeline (the root `.gitlab-ci.yml`
+includes the pinned private `ci-templates` Packmon config; see "CI/CD
+Integration" in `DESIGN.md`) runs gitleaks as a blocking job, and
 `main` reaches GitHub only through that pipeline's last job, after every
 blocking job passed; it pushes fast-forward only with a write deploy key
 scoped to this one repository and never overwrites a diverged branch. The

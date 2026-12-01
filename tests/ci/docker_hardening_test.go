@@ -818,11 +818,6 @@ func TestDeploymentAndIntegrationContainerImagesAreDigestPinned(t *testing.T) {
 			rel:  filepath.Join("tests", "integration", "compose_runtime_contract_test.go"),
 			want: `composeRuntimePostgresImage = "` + hardenedPostgresImage + `"`,
 		},
-		{
-			// The go-test-integration job's services replace the containers the harnesses above start.
-			rel:  ".gitlab-ci.yml",
-			want: "&packmon-test-postgres-image " + hardenedPostgresImage + "\n",
-		},
 	} {
 		path := filepath.Join("..", "..", tc.rel)
 		data, err := os.ReadFile(path) //nolint:gosec // static repository fixture path
@@ -839,6 +834,13 @@ func TestDeploymentAndIntegrationContainerImagesAreDigestPinned(t *testing.T) {
 			}
 		}
 	}
+	t.Run("private integration service image", func(t *testing.T) {
+		// The go-test-integration job's services replace the containers the harnesses above start.
+		const marker = "&packmon-test-postgres-image " + hardenedPostgresImage
+		if !strings.Contains(readPrivateGitLabCI(t), marker) {
+			t.Fatalf("private CI config missing digest-pinned image marker %q", marker)
+		}
+	})
 }
 
 func TestDockerComposeAllowsDigestPinnedPostgresImageMirrorOverride(t *testing.T) {

@@ -264,14 +264,14 @@ func TestGitLabGolangCILintImageFollowsMakefilePinLine(t *testing.T) {
 			Image string `yaml:"image"`
 		} `yaml:"golangci-lint"`
 	}
-	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".gitlab-ci.yml")), &pipeline); err != nil {
-		t.Fatalf("parse .gitlab-ci.yml: %v", err)
+	if err := yaml.Unmarshal([]byte(readPrivateGitLabCI(t)), &pipeline); err != nil {
+		t.Fatalf("parse private CI config: %v", err)
 	}
 	if want := "golangci/golangci-lint:" + parts[0] + "." + parts[1]; pipeline.Lint.Image != want {
-		t.Fatalf(".gitlab-ci.yml golangci-lint image = %q, want line tag %q without digest", pipeline.Lint.Image, want)
+		t.Fatalf("private CI config golangci-lint image = %q, want line tag %q without digest", pipeline.Lint.Image, want)
 	}
 	if got := pipeline.Tools.Variables["GOLANGCI_LINT_VERSION"]; got != makePin {
-		t.Fatalf(".gitlab-ci.yml GOLANGCI_LINT_VERSION = %q, want Makefile pin %q", got, makePin)
+		t.Fatalf("private CI config GOLANGCI_LINT_VERSION = %q, want Makefile pin %q", got, makePin)
 	}
 }
 

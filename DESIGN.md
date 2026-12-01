@@ -1750,9 +1750,11 @@ with the hosted CI setup. The GitLab shared CI template
 (`ci/gitlab/.packmon-scan.yml`) is still in the repository but is not run by
 any pipeline here.
 
-Since November 2026 the root `.gitlab-ci.yml` runs this repository's own
-checks on the operator's self-hosted GitLab instance. It includes the
-operator's shared CI templates: `go vet`, `go test` with and without `-race`,
+Since November 2026 GitLab CI runs this repository's own checks on the
+operator's self-hosted instance. The public root `.gitlab-ci.yml` contains
+only an immutable include of `projects/packmon.yml` in the private
+`8linkz-sec/ci-templates` repository. That file defines Packmon's jobs and
+includes the shared templates: `go vet`, `go test` with and without `-race`,
 `golangci-lint`, `govulncheck`, the web asset lint and build scripts from
 `package.json`, `npm audit`, gitleaks, a SonarQube analysis that blocks on
 the quality gate (only code the push changed counts), a CycloneDX SBOM upload

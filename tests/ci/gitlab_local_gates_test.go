@@ -1,6 +1,9 @@
 package ci
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,9 +16,18 @@ func TestGitLabSupplyChainReferencesAreImmutable(t *testing.T) {
 		Include []struct {
 			Project string `yaml:"project"`
 			Ref     string `yaml:"ref"`
+			File    string `yaml:"file"`
 		} `yaml:"include"`
 	}
-	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".gitlab-ci.yml")), &pipeline); err != nil {
+	publicCI := readRepoFile(t, ".gitlab-ci.yml")
+	var publicJobs map[string]yaml.Node
+	if err := yaml.Unmarshal([]byte(publicCI), &publicJobs); err != nil {
+		t.Fatalf("parse .gitlab-ci.yml: %v", err)
+	}
+	if len(publicJobs) != 1 {
+		t.Fatalf("public GitLab config has %d top-level entries, want only include", len(publicJobs))
+	}
+	if err := yaml.Unmarshal([]byte(publicCI), &pipeline); err != nil {
 		t.Fatalf("parse .gitlab-ci.yml: %v", err)
 	}
 	if len(pipeline.Include) != 1 {
@@ -24,19 +36,26 @@ func TestGitLabSupplyChainReferencesAreImmutable(t *testing.T) {
 	if got := pipeline.Include[0].Project; got != "8linkz-sec/ci-templates" {
 		t.Errorf("shared CI template project = %q, want 8linkz-sec/ci-templates", got)
 	}
-	const templateCommit = "50d2489e28d9a712ee29724d9e2269ff3c775407"
-	if got := pipeline.Include[0].Ref; got != templateCommit {
-		t.Errorf("shared CI template ref = %q, want immutable commit %s", got, templateCommit)
+	if got := pipeline.Include[0].File; got != "projects/packmon.yml" {
+		t.Errorf("private CI config file = %q, want projects/packmon.yml", got)
 	}
+	const templateCommit = "1dbfd1ad8273d45095fd2d99db2d62ca1b5ec5a9"
+	if got := pipeline.Include[0].Ref; got != templateCommit {
+		t.Errorf("private CI config ref = %q, want verified commit %s", got, templateCommit)
+	}
+}
+
+func TestGitLabPrivateSupplyChainReferencesAreImmutable(t *testing.T) {
+	t.Parallel()
 	const trivyImage = "aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb"
-	if got := gitLabJobs(t)["trivy-fs"].Image; got != trivyImage {
+	if got := gitLabJobs(t, readPrivateGitLabCI(t))["trivy-fs"].Image; got != trivyImage {
 		t.Errorf("Trivy job image = %q, want immutable image %s", got, trivyImage)
 	}
 }
 
 func TestGitLabRaceJobUsesTwentyMinutePackageTimeout(t *testing.T) {
 	t.Parallel()
-	jobs := gitLabJobs(t)
+	jobs := gitLabJobs(t, readPrivateGitLabCI(t))
 	raceScript := strings.Join(jobs["go-test-race"].Script, "\n")
 	if !strings.Contains(raceScript, "-race -count=1 -timeout=20m") {
 		t.Fatalf("go-test-race must allow 20 minutes per package under runner load: %s", raceScript)
@@ -54,7 +73,7 @@ func TestGitLabLocalGateJobsMatchMakefilePins(t *testing.T) {
 	t.Parallel()
 
 	pins := makefileAssignments(t, "SHELLCHECK_IMAGE", "HADOLINT_IMAGE", "PSSCRIPTANALYZER_VERSION", "COVERAGE_MIN")
-	jobs := gitLabJobs(t)
+	jobs := gitLabJobs(t, readPrivateGitLabCI(t))
 	for _, tc := range []struct {
 		job   string
 		image string
@@ -76,20 +95,20 @@ func TestGitLabLocalGateJobsMatchMakefilePins(t *testing.T) {
 	} {
 		job, ok := jobs[tc.job]
 		if !ok {
-			t.Fatalf(".gitlab-ci.yml has no job %s", tc.job)
+			t.Fatalf("private CI config has no job %s", tc.job)
 		}
 		if tc.image != "" && job.Image != tc.image {
-			t.Fatalf(".gitlab-ci.yml job %s image = %q, want the Makefile pin %q", tc.job, job.Image, tc.image)
+			t.Fatalf("private CI config job %s image = %q, want the Makefile pin %q", tc.job, job.Image, tc.image)
 		}
 		script := strings.Join(job.Script, "\n")
 		for _, want := range tc.wants {
 			if !strings.Contains(script, want) {
-				t.Fatalf(".gitlab-ci.yml job %s script misses %q:\n%s", tc.job, want, script)
+				t.Fatalf("private CI config job %s script misses %q:\n%s", tc.job, want, script)
 			}
 		}
 	}
 	if script := strings.Join(jobs["npm-audit"].Script, "\n"); strings.Contains(script, "--omit=dev") {
-		t.Fatalf(".gitlab-ci.yml npm-audit omits dev dependencies, unlike make security:\n%s", script)
+		t.Fatalf("private CI config npm-audit omits dev dependencies, unlike make security:\n%s", script)
 	}
 }
 
@@ -99,11 +118,11 @@ type gitLabJob struct {
 }
 
 // gitLabJobs decodes the repository's own job definitions; an image may be a string or a {name: ...} map.
-func gitLabJobs(t *testing.T) map[string]gitLabJob {
+func gitLabJobs(t *testing.T, config string) map[string]gitLabJob {
 	t.Helper()
 	var pipeline map[string]yaml.Node
-	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".gitlab-ci.yml")), &pipeline); err != nil {
-		t.Fatalf("parse .gitlab-ci.yml: %v", err)
+	if err := yaml.Unmarshal([]byte(config), &pipeline); err != nil {
+		t.Fatalf("parse private CI config: %v", err)
 	}
 	jobs := make(map[string]gitLabJob)
 	for name, node := range pipeline {
@@ -115,7 +134,7 @@ func gitLabJobs(t *testing.T) map[string]gitLabJob {
 			Script []string  `yaml:"script"`
 		}
 		if err := node.Decode(&raw); err != nil {
-			t.Fatalf("decode .gitlab-ci.yml job %s: %v", name, err)
+			t.Fatalf("decode private CI config job %s: %v", name, err)
 		}
 		job := gitLabJob{Script: raw.Script}
 		switch raw.Image.Kind {
@@ -126,13 +145,37 @@ func gitLabJobs(t *testing.T) map[string]gitLabJob {
 				Name string `yaml:"name"`
 			}
 			if err := raw.Image.Decode(&image); err != nil {
-				t.Fatalf("decode .gitlab-ci.yml job %s image: %v", name, err)
+				t.Fatalf("decode private CI config job %s image: %v", name, err)
 			}
 			job.Image = image.Name
 		}
 		jobs[name] = job
 	}
 	return jobs
+}
+
+func readPrivateGitLabCI(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("resolve repository root: %v", err)
+	}
+	templatesRoot := os.Getenv("CI_TEMPLATES_REPO")
+	explicitRoot := templatesRoot != ""
+	if !explicitRoot {
+		templatesRoot = filepath.Join(root, "..", "ci-templates")
+	} else if !filepath.IsAbs(templatesRoot) {
+		templatesRoot = filepath.Join(root, templatesRoot)
+	}
+	path := filepath.Join(templatesRoot, "projects", "packmon.yml")
+	data, err := os.ReadFile(path) //nolint:gosec // local sibling or explicit test checkout.
+	if errors.Is(err, os.ErrNotExist) && !explicitRoot {
+		t.Skip("private CI contract checks require a local ci-templates checkout or CI_TEMPLATES_REPO")
+	}
+	if err != nil {
+		t.Fatalf("read private CI config %s: %v", path, err)
+	}
+	return string(data)
 }
 
 func makefileAssignments(t *testing.T, names ...string) map[string]string {
