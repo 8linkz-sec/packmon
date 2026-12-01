@@ -194,11 +194,25 @@ func TestCloseOutdatedFIFOReadersDoesNotStrandLateWriter(t *testing.T) {
 	var cleanupErrors []error
 	closeReader := newOutdatedFIFOCloser(reader, "close consuming FIFO reader", &cleanupErrors)
 	closeKeeper := newOutdatedFIFOCloser(keeper, "close FIFO keeper", &cleanupErrors)
-	if err := closeOutdatedFIFOReaders(pipePath, closeReader, closeKeeper); err != nil {
+	firstCloseObserved := false
+	closeReaderChecked := func() {
+		firstCloseObserved = true
+		if _, err := os.Stat(filepath.Dir(pipePath)); !os.IsNotExist(err) {
+			t.Errorf("FIFO directory stat at first close = %v, want os.ErrNotExist", err)
+		}
+		closeReader()
+	}
+	if err := closeOutdatedFIFOReaders(pipePath, closeReaderChecked, closeKeeper); err != nil {
 		t.Fatalf("close FIFO readers: %v", err)
+	}
+	if !firstCloseObserved {
+		t.Fatal("FIFO reader close callback was not called")
 	}
 	if len(cleanupErrors) != 0 {
 		t.Fatalf("close FIFO readers: %v", cleanupErrors)
+	}
+	if t.Failed() {
+		return
 	}
 
 	started := make(chan struct{})
