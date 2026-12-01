@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
@@ -7,12 +8,16 @@ import { fileURLToPath } from "node:url";
 test("the Node job supplies first-party browser coverage to Sonar", (t) => {
   const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
   const templatesRoot = resolve(repoRoot, process.env.CI_TEMPLATES_REPO || "../ci-templates");
-  const privateCIPath = resolve(templatesRoot, "projects", "packmon.yml");
-  if (!process.env.CI_TEMPLATES_REPO && !existsSync(privateCIPath)) {
+  if (!process.env.CI_TEMPLATES_REPO && !existsSync(templatesRoot)) {
     t.skip("private CI contract checks require a local ci-templates checkout or CI_TEMPLATES_REPO");
     return;
   }
-  const ci = readFileSync(privateCIPath, "utf8");
+  const publicCI = readFileSync(new URL("../../.gitlab-ci.yml", import.meta.url), "utf8");
+  const refs = [...publicCI.matchAll(/^[ \t]*ref:[ \t]*([0-9a-f]{40})[ \t]*\r?$/gm)];
+  assert.equal(refs.length, 1, "public CI config must pin one full commit SHA");
+  const ci = execFileSync("git", ["-C", templatesRoot, "show", `${refs[0][1]}:projects/packmon.yml`], {
+    encoding: "utf8",
+  });
   const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
 
   assert.match(pkg.scripts["test:js"], /--experimental-test-coverage/);

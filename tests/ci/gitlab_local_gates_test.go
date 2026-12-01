@@ -3,7 +3,9 @@ package ci
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -156,6 +158,23 @@ func gitLabJobs(t *testing.T, config string) map[string]gitLabJob {
 
 func readPrivateGitLabCI(t *testing.T) string {
 	t.Helper()
+	var publicConfig struct {
+		Include []struct {
+			Project string `yaml:"project"`
+			Ref     string `yaml:"ref"`
+			File    string `yaml:"file"`
+		} `yaml:"include"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".gitlab-ci.yml")), &publicConfig); err != nil {
+		t.Fatalf("parse public CI config: %v", err)
+	}
+	if len(publicConfig.Include) != 1 || publicConfig.Include[0].Project != "8linkz-sec/ci-templates" || publicConfig.Include[0].File != "projects/packmon.yml" {
+		t.Fatal("public CI config must include the private Packmon project file")
+	}
+	ref := publicConfig.Include[0].Ref
+	if !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(ref) {
+		t.Fatalf("public CI config ref %q is not a full commit SHA", ref)
+	}
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatalf("resolve repository root: %v", err)
@@ -167,13 +186,17 @@ func readPrivateGitLabCI(t *testing.T) string {
 	} else if !filepath.IsAbs(templatesRoot) {
 		templatesRoot = filepath.Join(root, templatesRoot)
 	}
-	path := filepath.Join(templatesRoot, "projects", "packmon.yml")
-	data, err := os.ReadFile(path) //nolint:gosec // local sibling or explicit test checkout.
+	_, err = os.Stat(templatesRoot) // #nosec G703 -- read-only test checkout path selected by the operator.
 	if errors.Is(err, os.ErrNotExist) && !explicitRoot {
 		t.Skip("private CI contract checks require a local ci-templates checkout or CI_TEMPLATES_REPO")
 	}
 	if err != nil {
-		t.Fatalf("read private CI config %s: %v", path, err)
+		t.Fatalf("inspect ci-templates checkout %s: %v", templatesRoot, err)
+	}
+	cmd := exec.Command("git", "-C", templatesRoot, "show", ref+":projects/packmon.yml") // #nosec G204 G702 -- fixed command, validated SHA, read-only test checkout.
+	data, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("read private CI config at %s: %v: %s", ref, err, data)
 	}
 	return string(data)
 }
