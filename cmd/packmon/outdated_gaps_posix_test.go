@@ -234,7 +234,8 @@ func TestCloseOutdatedFIFOReadersDoesNotStrandLateWriter(t *testing.T) {
 	case <-time.After(finiteTestWait(t, 5*time.Second)):
 		rescueReader, err := syscall.Open(pipePath, syscall.O_RDONLY|syscall.O_NONBLOCK, 0)
 		select {
-		case <-openDone:
+		case openErr := <-openDone:
+			t.Logf("late writer completed only after timeout: %v", openErr)
 		case <-time.After(2 * time.Second):
 		}
 		if err == nil {
