@@ -1,4 +1,4 @@
 include:
   - project: 8linkz-sec/ci-templates
-    ref: 1dbfd1ad8273d45095fd2d99db2d62ca1b5ec5a9
+    ref: ad8a03d0f04e7b55834a3ac749c71be3599baae1
     file: projects/packmon.yml

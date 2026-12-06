@@ -1818,9 +1818,12 @@ before every test. Tests that need a Docker daemon are skipped by name from
 test-integration` still runs them on a host with Docker.
 `scripts/tagged-test-packages.sh` derives the package lists, so a new tagged
 test package runs without a pipeline edit. Further jobs repeat the remaining
-gates of `make verify` with the Makefile's pins: `shellcheck`, `hadolint`,
+gates of `make verify` with the Makefile's pins: `hadolint`,
 `non-go-format`, `psscriptanalyzer`, `go-coverage-gate` (the 79.5 % total
-floor on `go-test`'s profile), `gosec`, and `trivy-fs`. The tagged
+floor on `go-test`'s profile), `gosec`, and `trivy-fs`. ShellCheck has no
+blocking job (operator decision 2026-12-06): the shared report-only
+`shellcheck-report` job runs it over every `*.sh` and SonarQube imports the
+findings; `make lint-shell` stays a local gate. The tagged
 golangci-lint pass of `make lint` stays local until its existing findings are
 fixed.
 

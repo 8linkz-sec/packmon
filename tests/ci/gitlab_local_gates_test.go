@@ -41,7 +41,7 @@ func TestGitLabSupplyChainReferencesAreImmutable(t *testing.T) {
 	if got := pipeline.Include[0].File; got != "projects/packmon.yml" {
 		t.Errorf("private CI config file = %q, want projects/packmon.yml", got)
 	}
-	const templateCommit = "1dbfd1ad8273d45095fd2d99db2d62ca1b5ec5a9"
+	const templateCommit = "ad8a03d0f04e7b55834a3ac749c71be3599baae1"
 	if got := pipeline.Include[0].Ref; got != templateCommit {
 		t.Errorf("private CI config ref = %q, want verified commit %s", got, templateCommit)
 	}
@@ -68,20 +68,20 @@ func TestGitLabRaceJobUsesTwentyMinutePackageTimeout(t *testing.T) {
 	}
 }
 
-// The GitLab jobs that repeat a `make verify` gate (lint-shell, lint-docker, lint-powershell, lint-nongo,
+// The GitLab jobs that repeat a `make verify` gate (lint-docker, lint-powershell, lint-nongo,
 // security, the coverage check of `make test`) must use the Makefile's pins and flags, so the local gate and
-// the pipeline cannot drift apart.
+// the pipeline cannot drift apart. lint-shell has no CI twin: ShellCheck runs report only there (shellcheck-report,
+// operator decision 2026-12-06).
 func TestGitLabLocalGateJobsMatchMakefilePins(t *testing.T) {
 	t.Parallel()
 
-	pins := makefileAssignments(t, "SHELLCHECK_IMAGE", "HADOLINT_IMAGE", "PSSCRIPTANALYZER_VERSION", "COVERAGE_MIN")
+	pins := makefileAssignments(t, "HADOLINT_IMAGE", "PSSCRIPTANALYZER_VERSION", "COVERAGE_MIN")
 	jobs := gitLabJobs(t, readPrivateGitLabCI(t))
 	for _, tc := range []struct {
 		job   string
 		image string
 		wants []string
 	}{
-		{job: "shellcheck", image: pins["SHELLCHECK_IMAGE"], wants: []string{"shellcheck scripts/*.sh scripts/lib/*.sh deploy/n8n/*.sh"}},
 		{job: "hadolint", image: pins["HADOLINT_IMAGE"], wants: []string{"hadolint - < Dockerfile"}},
 		{job: "psscriptanalyzer", wants: []string{
 			"sha256sum -c",
